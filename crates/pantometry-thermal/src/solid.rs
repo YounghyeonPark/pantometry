@@ -455,6 +455,35 @@ fn crossing(coefficient: f64, a: (f64, f64), b: (f64, f64), air: Option<(f64, f6
     crossing_counted(coefficient, a, b, air).0
 }
 
+/// One end of a clearance pair as [`crossing`] reads it, given its half cell, W/K, its centre, K,
+/// and the clearance's air on its face, W/K, and its temperature — `h` zero for none: the
+/// resistance from its source to its surface, K/W, the source, K, the air's share of the surface
+/// and the half cell's. `None` for a surface nothing reaches, which carries nothing.
+///
+/// **One function, two callers**: what crosses, and the stability limit's charge for it, read the
+/// same path, so that a term one of them gains cannot be missing from the other.
+#[inline(always)]
+fn clearance_end(half: f64, centre: f64, h: f64, ambient: f64) -> Option<(f64, f64, f64, f64)> {
+    if h == 0.0 {
+        if half <= 0.0 {
+            return None;
+        }
+        let r = if half.is_finite() { 1.0 / half } else { 0.0 };
+        return Some((r, centre, 0.0, 1.0));
+    }
+    // Air without limit holds the surface at its own temperature, whatever is behind it: the
+    // half cell carries none of what crosses. Written out because `∞/∞` is not a share.
+    if h == f64::INFINITY {
+        return Some((0.0, ambient, 1.0, 0.0));
+    }
+    if !half.is_finite() {
+        return Some((0.0, centre, 0.0, 1.0));
+    }
+    let through = half + h;
+    let (w, f) = (h / through, half / through);
+    Some((1.0 / through, centre - w * (centre - ambient), w, f))
+}
+
 /// [`crossing`], and how many steps it took — which the unit tests below hold to its bound.
 fn crossing_counted(
     coefficient: f64,
@@ -471,31 +500,10 @@ fn crossing_counted(
         surfaces: (0.0, 0.0),
         behind: (0.0, 0.0),
     };
-    // Each end: the resistance from its source to its surface, the source, the air's share of
-    // it and the half cell's — or `None` for a surface nothing reaches, which carries nothing.
-    let side = |half: f64, centre: f64| -> Option<(f64, f64, f64, f64)> {
-        if h == 0.0 {
-            if half <= 0.0 {
-                return None;
-            }
-            let r = if half.is_finite() { 1.0 / half } else { 0.0 };
-            return Some((r, centre, 0.0, 1.0));
-        }
-        // Air without limit holds the surface at its own temperature, whatever is behind it: the
-        // half cell carries none of what crosses. Written out because `∞/∞` is not a share.
-        if h == f64::INFINITY {
-            return Some((0.0, ambient, 1.0, 0.0));
-        }
-        if !half.is_finite() {
-            return Some((0.0, centre, 0.0, 1.0));
-        }
-        let through = half + h;
-        let (w, f) = (h / through, half / through);
-        Some((1.0 / through, centre - w * (centre - ambient), w, f))
-    };
-    let (Some((ra, sa, wa, fa)), Some((rb, sb, wb, fb))) =
-        (side(half_a, centre_a), side(half_b, centre_b))
-    else {
+    let (Some((ra, sa, wa, fa)), Some((rb, sb, wb, fb))) = (
+        clearance_end(half_a, centre_a, h, ambient),
+        clearance_end(half_b, centre_b, h, ambient),
+    ) else {
         return (nothing, 0);
     };
     // The sources' difference, from whichever form subtracts the smaller terms, since what each
@@ -4734,8 +4742,8 @@ impl Solid3D {
 
     /// The stability rate with every cell's row charged at the capacity it has now — the slope of
     /// its enthalpy: conduction, plus each exposed cell's loss conductance at that cell's own
-    /// temperature, plus each clearance end's pairs at the hotter of each pair — all of a cell's
-    /// added into its one row.
+    /// temperature, plus each clearance end's pairs, each its tangent at the hotter of the two
+    /// surfaces' sources in series with the paths to them — all of a cell's added into its one row.
     ///
     /// State-dependent on purpose, which is what [`Domain::max_stable_dt`] means by "the
     /// largest step this domain can take **from `now`**". A block cooling from 1000 °C is
@@ -4759,22 +4767,29 @@ impl Solid3D {
             return conducting;
         }
         let mut worst = conducting;
-        // A gap's radiative conductance, linearised at the **hotter** of the pair, which is the
-        // conservative end: `dq/dT = 4σA T³/(1/ε₁+1/ε₂−1)` grows with temperature, so the hotter
-        // cell's tangent bounds the pair's. Charged to both cells, because either could be the
-        // one the step is too long for.
+        // **A pair charged as the path it is**: each end's row `f²/(r_a + r_b + 1/K)`, `K` the
+        // radiative tangent `4C·T*³` at the hotter of the two surfaces' sources, `r` each end's
+        // resistance from its source to its surface and `f` the share of that surface its own half
+        // cell carries — what `crossing` reads, from `clearance_end`. A step leaves an end a
+        // weighted mean of the two cells and the air while `dt·(G_s + f²J)/C ≤ 1`, `G_s` its air
+        // behind its half cell and `J` the two halves of the path in series with the secant the
+        // surfaces send at; the surfaces lie between the two sources, so `K` bounds that secant,
+        // and a series grows with each of its terms, so this bounds `J`. Charged to both ends,
+        // because either could be the one the step is too long for. The sources and not the air
+        // itself, which bounds them too and is far looser: air at 1500 K and 50 W/m²·K over ends
+        // at 600 K and 400 K, in cells of 1 mm and `k = 0.6`, gives a tangent 15.6 times the
+        // centres', where the hotter source gives 1.19 — the air is read only by the bound below.
         //
-        // **And of the two surfaces' sources, when air hotter than both centres is beside them.**
-        // The pair radiates between its two surfaces, and both lie between the two sources `T*`
-        // that hold them — each `T_c + w·(T_air − T_c)`, `w = H/(G + H)`, see `crossing` — so the
-        // tangent at the hotter source bounds the secant between them. Air hotter than both
-        // centres holds both sources above them, where the centres' tangent does not bound it;
-        // air no hotter cannot, and then this is the centres' tangent to the bit. The sources and
-        // not the air itself, which bounds them too and is far looser: air at 1500 K and
-        // 50 W/m²·K over ends at 600 K and 400 K, in cells of 1 mm and `k = 0.6`, would charge the
-        // pair 15.6 times the centres' tangent, where its hotter source charges it 1.19. The half
-        // cells only add resistance to the path, so this charges more than the pair carries, never
-        // less.
+        // **It charged `K` alone, beside the half cells rather than in series with them**, and at
+        // the hotter of the two centres unless air hotter than both held the sources above them:
+        // more than the pair carries, never less, and by as much as the half cells resist. A black
+        // pair of 1 mm insulators, `k = 0.05`, at 3000 K and 300 K, was stepped at 0.0078 of what
+        // its rows allow, where this steps it at 0.96; from a conductor to an insulator in air at
+        // 3000 K, 0.11 where this is 0.47; ends of `k = 0.6` at 900 K and 600 K, 0.53 to 0.78
+        // where this is 0.64 to 0.84 — what is left is the tangent at the hotter source against
+        // the secant at the surfaces. Where the half cells conduct well the two readings agree: in
+        // the two shipped scenes with clearances, of aluminium at 8 mm and copper at 4 mm, a pair
+        // is 3.0e-4 and 1.7e-5 of its row.
         //
         // **Added into each end's row, with everything else that leaves the cell** — its faces,
         // its film and its air — because the limit is a row's: `θᵢ = dt·ΣG/Cᵢ ≤ 1`. Each pair was
@@ -4793,39 +4808,66 @@ impl Solid3D {
         let dx = self.dx.to_si();
         let area = dx * dx;
         // The clearance's air as `crossing_at` reads it: W/K a face, and its temperature.
-        let air = self
+        let (h, ambient) = self
             .air
-            .and_then(|(ambient, h)| (h > 0.0).then_some((h * area, ambient)));
+            .and_then(|(ambient, h)| (h > 0.0).then_some((h * area, ambient)))
+            .unwrap_or((0.0, 0.0));
+        let half = |c: usize| 2.0 * self.derived[c].0 * area / dx;
+        // The hottest a source can be beside its centre: the air's, where there is air.
+        let warm = if h > 0.0 { ambient } else { f64::NEG_INFINITY };
         for end in &self.gap_ends {
             let c = end.cell;
             if self.capacity[c] > 0.0 {
-                let radiated: f64 = self.gap_end_pairs[end.first..end.first + end.count]
-                    .iter()
-                    .map(|n| {
-                        let (a, b, coefficient) = self.gaps[*n];
-                        let centres = self.cells[a].max(self.cells[b]);
-                        let mut hot = centres;
-                        if let Some((h, ambient)) = air.filter(|(_, ambient)| *ambient > centres) {
-                            for end in [a, b] {
-                                let half = 2.0 * self.derived[end].0 * area / dx;
-                                let w = if half.is_finite() {
-                                    h / (half + h)
-                                } else {
-                                    0.0
-                                };
-                                let t = self.cells[end];
-                                hot = hot.max(t + w * (ambient - t));
-                            }
-                        }
-                        4.0 * coefficient * hot * hot * hot
-                    })
-                    .sum();
+                let pairs = &self.gap_end_pairs[end.first..end.first + end.count];
                 let loss = if end.outer || self.air.is_some() {
                     self.loss_conductance_at(Temperature::from_si(self.cells[c]), end.at)
                 } else {
                     0.0
                 };
-                worst = worst.max(self.mobility[c] * (self.face_sum[c] + (loss + radiated) / dx));
+                let row =
+                    |radiated: f64| self.mobility[c] * (self.face_sum[c] + (loss + radiated) / dx);
+                // **Each pair read in full only where it could set the limit.** The bare tangent
+                // at the hottest of the two centres and the air bounds what the series below
+                // charges — `f ≤ 1`, a series is no more than any of its terms, and both sources
+                // lie between their centres and the air — so a row that bound leaves below the
+                // block's limit, by more than the rounding between the two, cannot raise it, and
+                // the limit is what reading it in full gives, to the bit. Read in full at every end
+                // of a slit through a block of aluminium, 1 mm, where no end's row sets the limit,
+                // a step cost 8.6% to 10.6% more at 16³ and 4.4% to 6.3% at 32³, over two pinned
+                // runs; on this bound, from 3.5% less to 1.2% more than before either change, over
+                // two more — what two builds of the same code have differed by — and the same bits.
+                let bound: f64 = pairs
+                    .iter()
+                    .map(|n| {
+                        let (a, b, coefficient) = self.gaps[*n];
+                        let hot = self.cells[a].max(self.cells[b]).max(warm);
+                        4.0 * coefficient * hot * hot * hot
+                    })
+                    .sum();
+                if row(bound) * (1.0 + 1e-12) <= worst {
+                    continue;
+                }
+                let radiated: f64 = pairs
+                    .iter()
+                    .map(|n| {
+                        let (a, b, coefficient) = self.gaps[*n];
+                        let (Some((ra, sa, _, fa)), Some((rb, sb, _, fb))) = (
+                            clearance_end(half(a), self.cells[a], h, ambient),
+                            clearance_end(half(b), self.cells[b], h, ambient),
+                        ) else {
+                            // Nothing reaches one of the two surfaces, and nothing crosses: an end
+                            // that conducts nothing, with no air beside it. Listed all the same,
+                            // since a pair is listed by what its ends radiate, and charged its
+                            // tangent, which shortened its other end's step for nothing.
+                            return 0.0;
+                        };
+                        let hot = sa.max(sb);
+                        let tangent = 4.0 * coefficient * hot * hot * hot;
+                        let f = if c == a { fa } else { fb };
+                        f * f / (ra + rb + 1.0 / tangent)
+                    })
+                    .sum();
+                worst = worst.max(row(radiated));
             }
         }
         // **Only the cells on an exposed face, and with air the solid cells facing the void**: any

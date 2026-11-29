@@ -658,6 +658,77 @@ protects nothing.
 
 ### Fixed
 
+- **A clearance's pair was charged in the stability limit as though nothing stood between its
+  surfaces and its cells** (`pantometry-thermal`). Since 33cea28 a pair radiates between its two
+  surfaces, each behind its own half cell and beside the clearance's air, and the step moves each
+  cell by its half cell's share of what crosses. The limit charged each end the bare radiative
+  tangent `4C·T³`, at the hotter of the two centres, beside the half cells rather than in series
+  with them: more than the pair carries, never less, and by as much as the half cells resist.
+  Measured on the pair cases of `a_clearance_radiates_between_its_surfaces.rs`, 1 mm cells: a
+  black pair of insulators, `k = 0.05`, at 3000 K and 300 K was stepped at 0.0078 of what its rows
+  allow; a conductor facing an insulator in air at 3000 K at 0.11; ends of `k = 0.6` at 900 K and
+  600 K at 0.53 to 0.78. And a pair to an end that conducts nothing, with no air, carries nothing
+  and was charged its tangent all the same, since a pair is listed by what its ends radiate.
+
+  What changed: each end's row is charged `f²/(r_a + r_b + 1/K)` for each of its pairs — `K` the
+  tangent at the hotter of the two surfaces' sources, `r` each end's resistance from its source to
+  its surface and `f` the share of that surface its own half cell carries — read by the one
+  function, `clearance_end`, that `crossing` reads them by; nothing for a pair one of whose
+  surfaces nothing reaches. A step leaves an end a weighted mean of the two cells and the air while
+  `dt·(G_s + f²J)/C ≤ 1`, `J` the two halves of the path in series with the secant the surfaces send
+  at; the surfaces lie between the two sources, so `K` bounds that secant, and a series grows with
+  each of its terms, so this bounds `J` — and is never shorter than what it replaces. The limits
+  those cases report: the black pair 123.5 times longer, 0.65 s to 80.65 s, at 0.96 of what its
+  rows allow; the conductor facing the insulator 4.23 times, at 0.47; the ends of `k = 0.6` 1.08
+  to 1.27 times, at 0.64 to 0.84 — what is left is the tangent at the hotter source against the
+  secant at the surfaces, which only solving the surfaces in the limit as well would close, at a
+  `crossing` a pair every step.
+
+  **Read in full, the series cost a step what it saved nowhere.** Four to six divisions a pair at
+  every end of a slit through a block of aluminium, 1 mm, where no end's row sets the limit: 8.6%
+  to 10.6% more at 16³ and 4.4% to 6.3% at 32³, over two pinned runs, and 1.1% to 7.5% with air in
+  the slit. So each end's pairs are first bounded as the limit charged them, by the bare tangent —
+  at the hottest of the two centres and the air, between which both sources lie — and read in full
+  only where that bound could raise the block's limit, by more than the rounding between the two.
+  Elsewhere the limit is what reading them in full gives, to the bit: the bench wrote the same
+  bits from every build, and the step cost from 3.5% less to 1.2% more than before either change,
+  over two more pinned runs — what two builds of the same code have differed by.
+
+  Where the half cells conduct well the two readings agree: in the two shipped scenes with
+  clearances, aluminium at 8 mm and copper at 4 mm, a pair is 3.0e-4 and 1.7e-5 of its row, and
+  all 34 scenes write the frames they wrote before, to the byte.
+
+  Held by the tests that pinned the old charge, now reading the new one to 1e-14: one step of a
+  pair, with what it is told apart from — the tangent alone beside the half cells, and with air the
+  series at the hotter centre — and, from the other side, the theorem's lower bound: the row that
+  sets the limit no further below `θ = 1` than the secant at the surfaces is below the tangent,
+  which the old charge failed for the black pair, 0.0078 against 0.17, across a vacuum and across
+  air; a clearance end's whole row, its seven cases with pairs rewritten and three more; and the
+  melted ends' pairs, in series with their phase's half cells. The three: a clearance to a cell
+  that conducts nothing, whose other end's row is its one face; and two ends that the bound has to
+  let through, each lifted above a neighbour's conduction only by its pair — one by air at 3000 K,
+  which holds its surface's source at 1650 K, the other by a far end at 3000 K — which a bound
+  without the air, or at the colder centre, passes over, stepping the end at 1.133 and 1.2345 of
+  what its row allows. The cube whose centre faces six clearances is rebuilt with a centre holding a
+  quarter of the rest's heat: a pair in series with its half cells carries less than a face of the
+  same stuff would, so six pairs can no longer outweigh six faces. Every march at the new limits
+  stays inside the range it starts in, and `θ ≤ 1` holds row by row.
+
+  A sabotage harness took the change apart 20 ways, each run against every test of the crate: 17
+  are caught, each by the panic lines it was claimed to give and by no others, and three survive
+  for a reason. The series written `K/(1 + rK)` is the same: no `r` there is infinite, a surface
+  nothing reaches having returned before it, so the two round apart by an ulp. Every row read in
+  full is the same too, which is what the bound claims. And the bound without its margin passes
+  over a row only where the two readings tie to within their rounding, which no case here comes
+  near. The limit as it was, word for word, fails all three files and the lower bound. Three are
+  unsafe as well as wrong, and the theorem's checks say so: the tangent at the colder source steps
+  a row at `θ = 1.89`, and the other end's share and the end's own source each take a row past
+  `θ = 1` or a march out of its range. An end nothing reaches charged its tangent, and a bound
+  without the air, are each caught only by the case added for them; a bound at the colder centre
+  by the other added case, by three of the melted ends and by the pair from an insulator to a
+  conductor — a row past `θ = 1` at its second step — wherever one end's pair has raised the
+  limit before the other end's bound is read against it.
+
 - **A level near absolute zero was read off what rounding left of it, and stepped on a slope next
   to nothing** (`pantometry-thermal`). Three defects in `Solid3D::steady_state` at the edge of
   what its balance can read, found measuring the four layouts e8dba4a recorded as answered worse

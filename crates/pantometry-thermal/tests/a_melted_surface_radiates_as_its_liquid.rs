@@ -38,7 +38,7 @@
 //! `k·(u⁴ − v⁴)`, `k = σA/(1/ε₁ + 1/ε₂ − 1)`, between their two facing surfaces, each behind its
 //! own half cell of its own phase's conductivity — so a melted end's half cell is the liquid's —
 //! and found here by bisection; the limit is the smaller capacity over the derivative at the
-//! hotter end, `4k·T³`, which the half cells, in series with it, leave a bound; and a step moves
+//! hotter end, `4k·T³`, in series with the two half cells, each its own phase's; and a step moves
 //! `dt` times what crosses from one to the other. For two cells of liquid; a liquid facing a solid, derived in full; an end melted between
 //! steps, and one 30% melted, from each end and along each axis; both ends melted by a step, and
 //! an end refilled with other matter, each of which the block derives in full; and a pair whose
@@ -180,6 +180,13 @@ fn film(k: f64, emissivity: f64, t: f64, ambient: f64) -> (f64, f64) {
 /// The parallel-plate exchange coefficient for one cell's face, W/K⁴.
 fn pair(ea: f64, eb: f64) -> f64 {
     SIGMA * DX * DX / (1.0 / ea + 1.0 / eb - 1.0)
+}
+
+/// What the limit charges a clearance's two ends, W/K: the pair's tangent `4k·T³` at the hotter end
+/// in series with the two half cells, `2k·A/dx` each of its own conductivity, that bring the
+/// surfaces what they send.
+fn charged(k: f64, ka: f64, kb: f64, hot: f64) -> f64 {
+    1.0 / (1.0 / (2.0 * ka * DX) + 1.0 / (2.0 * kb * DX) + 1.0 / (4.0 * k * hot * hot * hot))
 }
 
 /// What crosses a clearance between two cells at `ta` and `tb`, W: the pair coefficient `k`
@@ -661,12 +668,12 @@ fn a_melted_surface_radiates_across_a_clearance_as_its_liquid() {
             block.melted_fraction_at(b.0, b.1, b.2),
         );
 
-        let hot = ta.max(tb);
-        let want = ca.min(cb) / (4.0 * k * hot * hot * hot);
+        let want = ca.min(cb) / charged(k, ka, kb, ta.max(tb));
         let limit = block.max_stable_dt(Time::from_si(0.0)).to_si();
         if off((limit / want - 1.0).abs(), 1e-14) {
             wrong.push(format!(
-                "{name}: the limit is min(C)/(4kT³) = {want:.6} s, and the block reports {limit:.6} s"
+                "{name}: the limit is min(C) over 4kT³ in series with the half cells = \
+                 {want:.6} s, and the block reports {limit:.6} s"
             ));
         }
 
@@ -779,11 +786,12 @@ fn a_pair_that_radiates_only_once_melted_comes_and_goes_with_the_phase() {
     }
     let k = pair(MIRROR_LIQUID, MIRROR_LIQUID);
     let c = mass() * LIQUID.1;
-    let want = c / (4.0 * k * 900.0 * 900.0 * 900.0);
+    let want = c / charged(k, LIQUID.0, LIQUID.0, 900.0);
     let limit = b.max_stable_dt(Time::from_si(0.0)).to_si();
     if off((limit / want - 1.0).abs(), 1e-14) {
         wrong.push(format!(
-            "both ends melted: the limit is C/(4kT³) = {want:.6} s, and the block reports {limit:.6} s"
+            "both ends melted: the limit is C over 4kT³ in series with the half cells = {want:.6} \
+             s, and the block reports {limit:.6} s"
         ));
     }
     let dt = 0.25 * if limit > 0.0 { limit.min(want) } else { want };

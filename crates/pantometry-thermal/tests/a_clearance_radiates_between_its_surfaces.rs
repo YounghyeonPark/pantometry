@@ -37,7 +37,10 @@
 //! limit to where it is going, every step between the coolest and the hottest of the cells and the
 //! air — a theorem for a step at `θ ≤ 1`, not a tolerance — and `θ ≤ 1` itself checked row by row
 //! before every step, with the secant the surfaces send at, which is what the limit has to bound
-//! rather than a second copy of how it bounds it.
+//! rather than a second copy of how it bounds it. And from the other side: at the limit, the row
+//! that sets it no further below `θ = 1` than the secant at the surfaces is below the tangent the
+//! limit charges — which the limit as it was, the tangent beside the half cells rather than in
+//! series with them, was not, stepping the black pair at 0.0078 of what its rows allow.
 //!
 //! **Air without limit.** It holds both surfaces at its own temperature, so a block in it has a
 //! steady state with nothing crossing; `∞/∞` taken for a share made both surfaces not a number.
@@ -383,8 +386,9 @@ fn one_step_moves_what_the_surfaces_send() {
         let [q, u, v] = crossed(pair, (ga, ta), (gb, tb), face, air);
 
         // The limit: each end's row is the air on its face, behind its half cell, and the pair's
-        // tangent at the hotter of the two centres and — with air hotter than both — the two
-        // surfaces' sources, which the air holds above the centres.
+        // tangent at the hotter of the two surfaces' sources — between which both surfaces lie —
+        // in series with each end's path from its source to its surface, times the square of the
+        // share of its surface its own half cell carries.
         let behind = |g: f64| {
             if face > 0.0 && g > 0.0 {
                 1.0 / (1.0 / face + 1.0 / g)
@@ -392,14 +396,21 @@ fn one_step_moves_what_the_surfaces_send() {
                 0.0
             }
         };
-        let source = |g: f64, t: f64| (g * t + face * air) / (g + face);
-        let centres = ta.max(tb);
-        let hot = if face > 0.0 && air > centres {
-            centres.max(source(ga, ta)).max(source(gb, tb))
-        } else {
-            centres
+        let source = |g: f64, t: f64| {
+            if face > 0.0 {
+                (g * t + face * air) / (g + face)
+            } else {
+                t
+            }
         };
-        let row = |g: f64, hot: f64| capacity / (behind(g) + 4.0 * pair * hot * hot * hot);
+        let share = |g: f64| g / (g + face);
+        let path = |g: f64| 1.0 / (g + face);
+        let hot = source(ga, ta).max(source(gb, tb));
+        let tangent = |hot: f64| 4.0 * pair * hot * hot * hot;
+        let row = |g: f64, hot: f64| {
+            let series = 1.0 / (path(ga) + path(gb) + 1.0 / tangent(hot));
+            capacity / (behind(g) + share(g) * share(g) * series)
+        };
         let want = row(ga, hot).min(row(gb, hot));
         let limit = block.max_stable_dt(Time::ZERO).to_si();
         let missed = (limit / want - 1.0).abs();
@@ -409,11 +420,22 @@ fn one_step_moves_what_the_surfaces_send() {
                 "{name}: the limit is {want:.9e} s, and the block reports {limit:.9e} s"
             ));
         }
-        if hot != centres {
-            let under = row(ga, centres).min(row(gb, centres));
-            if (under / want - 1.0).abs() <= 1e-9 {
+        // **What the limit is told apart from**: the tangent charged alone, beside the half cells
+        // rather than in series with them, as it was; and with air, the series at the hotter of the
+        // two centres, which the air's sources are not.
+        let bare = |g: f64| capacity / (behind(g) + tangent(hot));
+        let mut readings = vec![("the bare tangent", bare(ga).min(bare(gb)))];
+        if face > 0.0 {
+            let centres = ta.max(tb);
+            readings.push((
+                "the centres' series",
+                row(ga, centres).min(row(gb, centres)),
+            ));
+        }
+        for (what, other) in readings {
+            if (other / want - 1.0).abs() <= 1e-9 {
                 wrong.push(format!(
-                    "{name}: the centres' tangent gives {under:e} s, too close to tell apart"
+                    "{name}: {what} gives {other:e} s, too close to {want:e} s to tell apart"
                 ));
             }
         }
@@ -432,12 +454,29 @@ fn one_step_moves_what_the_surfaces_send() {
         };
         // An ulp's worth of rounding in either reading, and nothing more.
         let most = 1.0 + 1e-12;
-        for (end, at) in ["near", "far"].iter().zip(theta(ta, tb, limit)) {
+        let rows = theta(ta, tb, limit);
+        for (end, at) in ["near", "far"].iter().zip(rows) {
             if off(at, most) {
                 wrong.push(format!(
                     "{name}: at its own limit of {limit:.6e} s the {end} end's row is θ = {at:.6}"
                 ));
             }
+        }
+        // **And short of `θ = 1` by no more than its tangent is loose.** The end whose row sets the
+        // limit is at `θ = (G_s + f²J)/(G_s + f²S)`, `S` the series the limit charges and `J` the
+        // one the surfaces send at; that is at least `J/S`, and `J/S = (r + 1/K)/(r + 1/s)` is at
+        // least `s/K`, the secant at the surfaces over the tangent at the hotter source, since
+        // `s ≤ K`. The tangent beside the half cells, as the limit charged it, stepped a black pair
+        // on insulators at θ = 0.0078 where the secant is 0.17 of the tangent, and two ends of
+        // `k = 0.6` across a vacuum at 0.53 where it is 0.60.
+        let loose = pair * (u + v) * (u * u + v * v) / tangent(hot);
+        let at = rows[0].max(rows[1]);
+        // Written so that a `NaN` on either side fails it.
+        if at.is_nan() || loose.is_nan() || at < loose * (1.0 - 1e-12) {
+            wrong.push(format!(
+                "{name}: at its own limit the row that sets it is at θ = {at:.6}, where the secant \
+                 at the surfaces is {loose:.6} of the tangent it is charged at"
+            ));
         }
 
         // A quarter of the smaller of the two limits, so a block whose own limit is wrong still

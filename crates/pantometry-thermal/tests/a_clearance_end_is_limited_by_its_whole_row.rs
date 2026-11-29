@@ -17,13 +17,18 @@
 //! # What is checked against what
 //!
 //! The limit against the smallest row's closed form, `minᵢ Cᵢ/ΣGᵢ`, with each pair's `G` its
-//! tangent `4kT³` at the hotter end, `k = σA/(1/ε₁ + 1/ε₂ − 1)`: for the three cells, whose middle
-//! row is two pairs; the same with air in the clearances, two pairs and two faces of air; for the
-//! conducting pairs, a face and a pair; for a cell with a film and a pair; for the centre of a cube
-//! that faces a cell across void in each of the six directions; for a clearance between two
-//! materials, whose row is the lighter end's; for two clearances one of which goes when an end
-//! freezes, so the ends are grouped again from a list that changed; and for a block whose
-//! clearances are filled in again, which has no pairs left to add.
+//! tangent `4kT³` at the hotter of its surfaces' sources, `k = σA/(1/ε₁ + 1/ε₂ − 1)`, in series
+//! with the two half cells, and with air times the square of the half cell's share of its
+//! surface — the path the pair is carried along: for the three cells, whose middle row is two
+//! pairs; the same with air in the clearances, two pairs and two faces of air; for the conducting
+//! pairs, a face and a pair; for a cell with a film and a pair; for the centre of a cube that faces
+//! a cell across void in each of the six directions; for a clearance between two materials, whose
+//! row is the lighter end's; for two clearances one of which goes when an end freezes, so the ends
+//! are grouped again from a list that changed; for a clearance to a cell that conducts nothing,
+//! which carries nothing and adds nothing to its other end's row; for a clearance end that hot air
+//! lifts above a neighbour's conduction only through its pair, and one that a far end ten times as
+//! hot lifts there, which is where the limit has to read a pair in full rather than pass over it on
+//! a bound; and for a block whose clearances are filled in again, which has no pairs left to add.
 //!
 //! And then forty steps at the limit the block reports. A step at `θ ≤ 1` is a weighted mean of a
 //! cell, what it sees and the room, so it keeps every cell within the range the block and its
@@ -88,14 +93,43 @@ fn light() -> Substance {
     })
 }
 
+/// `grey` at `k`, holding `share` of what `grey` does per cell, under its own name.
+fn holding(name: &'static str, k: f64, share: f64) -> Substance {
+    Substance::bulk(name, Density::from_si(RHO_C.0 * share)).with_thermal(ThermalProps {
+        conductivity: ThermalConductivity::w_per_m_k(k),
+        specific_heat: SpecificHeat::j_per_kg_k(RHO_C.1),
+        expansion: ThermalExpansion::ppm_per_k(10.0),
+        emissivity: EMISSIVITY,
+    })
+}
+
 fn cube(t: f64) -> f64 {
     t * t * t
 }
 
-/// One clearance pair's tangent conductance, W/K, with its hotter end at `hot`.
-fn pair(dx: f64, hot: f64) -> f64 {
+/// One clearance pair's radiative tangent, W/K, at `hot`: `4kT³`.
+fn tangent(dx: f64, hot: f64) -> f64 {
     let k = SIGMA * dx * dx / (2.0 / EMISSIVITY - 1.0);
     4.0 * k * cube(hot)
+}
+
+/// What one clearance pair adds to an end's row, W/K: its tangent at the hotter of the two
+/// surfaces' sources, in series with each end's path from its source to its surface — its half
+/// cell, `2k·dx`, beside the air on its face, if any — times the square of the share of the end's
+/// surface its own half cell carries. Each end is `(conductivity, temperature)`, the one whose row
+/// this is first; `air` the clearance's `(h, temperature)`.
+fn pair(dx: f64, ends: [(f64, f64); 2], air: Option<(f64, f64)>) -> f64 {
+    let (h, ambient) = air.unwrap_or((0.0, 0.0));
+    let face = h * dx * dx;
+    let [(ra, sa, fa), (rb, sb, _)] = ends.map(|(k, t)| {
+        let half = 2.0 * k * dx;
+        (
+            1.0 / (half + face),
+            (half * t + face * ambient) / (half + face),
+            half / (half + face),
+        )
+    });
+    fa * fa / (ra + rb + 1.0 / tangent(dx, sa.max(sb)))
 }
 
 /// A film's conductance as the limit charges it: convection and the radiative tangent at the
@@ -142,7 +176,7 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a cell between two clearances",
         block: three.clone(),
         capacity: c,
-        row: 2.0 * pair(dx, 900.0),
+        row: 2.0 * pair(dx, [(1.0, 890.0), (1.0, 900.0)], None),
         range: (890.0, 900.0),
     });
 
@@ -155,7 +189,7 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a cell between two clearances full of air",
         block: three.air_in(Temperature::from_si(890.0), h_air),
         capacity: c,
-        row: 2.0 * air + 2.0 * pair(dx, 900.0),
+        row: 2.0 * air + 2.0 * pair(dx, [(1.0, 890.0), (1.0, 900.0)], Some((h_air, 890.0))),
         range: (890.0, 900.0),
     });
 
@@ -175,15 +209,17 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a clearance between two materials",
         block: two,
         capacity: c * LIGHT,
-        row: pair(dx, 900.0),
+        row: pair(dx, [(1.0, 890.0), (1.0, 900.0)], None),
         range: (890.0, 900.0),
     });
 
-    // Two pairs of 10 mm cells across one clearance, each face conducting what the pair radiates
-    // at 900 K, so the face and the pair are equal terms and their sum is twice either.
+    // Two pairs of 10 mm cells across one clearance, each face conducting what the pair's tangent
+    // is at 900 K. In series with the two half cells, each twice the face, the pair carries about
+    // half of that, so the row is the face and half again, where the larger of the two alone is the
+    // face.
     let dx = 1e-2;
     let c = RHO_C.0 * RHO_C.1 * dx * dx * dx;
-    let k = pair(dx, 900.0) / dx;
+    let k = tangent(dx, 900.0) / dx;
     let mut four = Solid3D::new(
         "four",
         grey(k),
@@ -199,14 +235,15 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a clearance end that conducts",
         block: four,
         capacity: c,
-        row: k * dx + pair(dx, 895.0),
+        row: k * dx + pair(dx, [(k, 895.0), (k, 890.0)], None),
         range: (885.0, 900.0),
     });
 
     // One cell with a film on its outer face and a clearance on its inner one, 10 mm: the row is
     // the film and the pair, and nothing conducts. The room 20 K below the block rather than at
-    // 300 K, so that the march has a range an overshoot can leave: at 300 K the old limit, 1.77
-    // times this row's, stayed inside 300 K to 900 K, and at 880 K it leaves 880 K to 900 K. The
+    // 300 K, so that the march has a range an overshoot can leave: at 300 K the limit this test was
+    // written for, 1.77 times the row as it was then charged, stayed inside 300 K to 900 K, and at
+    // 880 K it leaves 880 K to 900 K. The
     // film's tangent is taken at the hotter of the cell and the room, 900 K either way, so the row
     // is the same.
     let (h, ambient) = (20.0, 880.0);
@@ -231,13 +268,15 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a clearance end with a film",
         block: filmed,
         capacity: c,
-        row: film(h, dx, k, 900.0, ambient) + pair(dx, 900.0),
+        row: film(h, dx, k, 900.0, ambient) + pair(dx, [(k, 900.0), (k, 880.0)], None),
         range: (ambient, 900.0),
     });
 
     // The centre of a 5×5×5 cube, 1 mm, whose six neighbours are void: it faces a cell across a
-    // clearance in every direction, and conducts nowhere. A conductivity small enough that no
-    // cell's faces come near six pairs, so the centre is the row that sets the limit.
+    // clearance in every direction, and conducts nowhere. In series with its half cells a pair
+    // carries less than a face of the same stuff would, so six pairs cannot outweigh six faces of
+    // it: the centre holds a quarter of what the rest does, and the rest conducts at 1e-3 W/m·K,
+    // so that its six pairs over its capacity are 7.9 times any other cell's row.
     let dx = 1e-3;
     let c = RHO_C.0 * RHO_C.1 * dx * dx * dx;
     let mut cross = Solid3D::new(
@@ -251,12 +290,13 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         let off: Vec<usize> = [i, j, k].into_iter().filter(|x| *x != 2).collect();
         off == [1] || off == [3]
     });
+    cross.fill(light(), |i, j, k| (i, j, k) == (2, 2, 2));
     cross.set_temperature(2, 2, 2, Temperature::from_si(900.0));
     cases.push(Case {
         name: "a cell facing six clearances",
         block: cross,
-        capacity: c,
-        row: 6.0 * pair(dx, 900.0),
+        capacity: c * LIGHT,
+        row: 6.0 * pair(dx, [(1.0, 900.0), (1e-3, 890.0)], None),
         range: (890.0, 900.0),
     });
 
@@ -278,8 +318,86 @@ fn a_clearance_end_is_given_the_step_its_whole_row_allows() {
         name: "a clearance that goes while another stays",
         block: one_left,
         capacity: c,
-        row: pair(dx, 900.0),
+        row: pair(dx, [(1.0, 900.0), (1.0, 600.0)], None),
         range: (400.0, 900.0),
+    });
+
+    // A clearance to a cell that conducts nothing, with no air: nothing reaches that end's surface,
+    // so nothing crosses, and the pair is no part of its other end's row, which is its one face.
+    // The limit charged such a pair its tangent all the same, 0.13 of the face at 895 K, since a
+    // pair is listed by what its ends radiate.
+    let mut dead_end = Solid3D::new(
+        "dead end",
+        grey(1.0),
+        (4, 1, 1),
+        Length::from_si(dx),
+        Temperature::from_si(900.0),
+    )
+    .empty(|i, _, _| i == 2);
+    dead_end.fill(grey(0.0), |i, _, _| i == 3);
+    dead_end.set_temperature(1, 0, 0, Temperature::from_si(895.0));
+    dead_end.set_temperature(3, 0, 0, Temperature::from_si(600.0));
+    cases.push(Case {
+        name: "a clearance to a cell that conducts nothing",
+        block: dead_end,
+        capacity: c,
+        row: 1.0 * dx,
+        range: (600.0, 900.0),
+    });
+
+    // A clearance end whose own pair sets the limit, which the bare tangent at its centres does
+    // not: air at 3000 K holds its surface's source at 1650 K, half way from its centre at 300 K,
+    // so the pair is charged thirteen times that tangent. Beside it a cell holding 0.85 of what
+    // the rest does, conducting both ways, whose row is above the end's bound at the centres and
+    // below its row read in full; and across the clearance an end that conducts at 10 W/m·K and
+    // holds four times as much, so that its row is no rival. The limit reads a pair in full only
+    // where its bound could set it, and this is the case whose bound has to read the air to see
+    // that it can: left at the centres, the bound skips the end, and the limit is 1.133 times what
+    // its row allows.
+    let (h_hot, hot_air) = (200.0, 3000.0);
+    let mut lifted = Solid3D::new(
+        "lifted",
+        grey(0.1),
+        (5, 1, 1),
+        Length::from_si(dx),
+        Temperature::from_si(300.0),
+    )
+    .empty(|i, _, _| i == 3);
+    lifted.fill(holding("lighter", 0.1, 0.85), |i, _, _| i == 1);
+    lifted.fill(holding("heavier", 10.0, 4.0), |i, _, _| i == 4);
+    let behind = 1.0 / (1.0 / (h_hot * dx * dx) + dx / (2.0 * 0.1 * dx * dx));
+    cases.push(Case {
+        name: "a clearance end whose pair, held up by hot air, sets the limit",
+        block: lifted.air_in(Temperature::from_si(hot_air), h_hot),
+        capacity: c,
+        row: 0.1 * dx + behind + pair(dx, [(0.1, 300.0), (10.0, 300.0)], Some((h_hot, hot_air))),
+        range: (300.0, hot_air),
+    });
+
+    // And the same without air, whose bound has to read the hotter of the two centres: the end at
+    // 300 K faces one at 3000 K, so its pair is charged by the far end's tangent, in series, 0.65
+    // of a face of 5 W/m·K, where the tangent at its own centre is a thousandth of the far end's.
+    // Beside it a cell holding 1.5 times
+    // what the rest does, its two faces above the end's bound at its own centre and below its row;
+    // across the clearance an end of 50 W/m·K holding four times as much. Left at the colder
+    // centre, the bound skips the end, and the limit is 1.2345 times what its row allows.
+    let mut facing = Solid3D::new(
+        "facing",
+        grey(5.0),
+        (5, 1, 1),
+        Length::from_si(dx),
+        Temperature::from_si(300.0),
+    )
+    .empty(|i, _, _| i == 3);
+    facing.fill(holding("heavier", 5.0, 1.5), |i, _, _| i == 1);
+    facing.fill(holding("heaviest", 50.0, 4.0), |i, _, _| i == 4);
+    facing.set_temperature(4, 0, 0, Temperature::from_si(3000.0));
+    cases.push(Case {
+        name: "a clearance end whose pair, from a far end ten times as hot, sets the limit",
+        block: facing,
+        capacity: c,
+        row: 5.0 * dx + pair(dx, [(5.0, 300.0), (50.0, 3000.0)], None),
+        range: (300.0, 3000.0),
     });
 
     // Two clearances filled in again, so the block has no void and no pairs: the limit is the faces'
