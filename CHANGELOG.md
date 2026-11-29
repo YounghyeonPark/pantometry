@@ -658,6 +658,58 @@ protects nothing.
 
 ### Fixed
 
+- **A scene's heater, beam, lamp or winding could be stated as a source of nothing, and ran as
+  one without a word** (`pantometry-world`). A heater, a beam and a lamp clamp their watts and
+  their reserve with `max(0.0)`, a winding its reserve, and the scene passed each straight
+  through. Measured before the change, each feeding a bar:
+  - a heater of −5 W, a beam of −4 W, a lamp of −100 W: the bar stayed at 20 °C, and each source's
+    tank read at the end the 6 J, 0.4 J and 12 J it started with;
+  - a reserve of −1 J, −0.4 J or −12 J ran as an empty tank, and a winding reported its 11.93 W
+    dissipating every frame beside 0 J spent;
+  - a stage turning a heater from 5 W to −3 W at 1 s turned it off for the rest of the run, with
+    1 J of its 6 unspent;
+  - a lamp at a colour of `0`, `2.8` — kilokelvin written as kelvin — or `-3200` K, or anything
+    below about 18.7 K, absorbed nothing of its 100 W and kept its tank: a blackbody that cold puts
+    nothing in the visible range the lamp is integrated over, 0 W absorbed at 18.6 K and 3.2 W at
+    18.8 K. At `NaN` or `+∞` it absorbed as `NaN` and spent all 12 J in its first 0.1 s step.
+
+  A block's `dissipation` below zero is a sink, and the same minus sign on a source was nothing.
+  `NaN` and `±∞` cannot be written in a scene file — the parser refuses `1e999` — but a program
+  can put them in the scene's types, and `max` takes the number from `NaN`.
+
+  What changed: the three kinds' `watts` and the four kinds' `reserve_j` are refused at build
+  unless finite and zero or more, by name and by field — "lamp: watts is -100, and a lamp's power
+  must be finite and zero or more — a source takes nothing out, which a block's dissipation below
+  zero does" — and a stage setting a heater's watts below zero is refused by `check_stages`,
+  wherever it is in the profile. A lamp is refused by its `colour_k` where what it absorbs is not
+  a number, or is nothing while it has watts: asked of the outcome rather than of a threshold, so
+  the 18.7 K is the optics' and not a guess. Zero is an element that is off, and runs, as does a
+  lamp of no watts at any colour that is a number; volts below zero are a conductor's other
+  polarity, and still run. The domains still clamp, as a consumer's own domains may, and their
+  constructors and `Heater::set_watts` say that `NaN` goes with it and that a scene refuses both
+  first.
+
+  Held by a new test of four parts. Each kind, as the second source of its scene, after the same
+  scene has run as written, refused for each field at −5, −1e-300, `NaN`, `+∞` and `−∞` with its
+  exact words, and run at zero; which kinds those are is read from the templates, one a kind, and
+  held equal to the test's list — the first version of the test listed three, and the winding was
+  found by unearned-pass-hunter. The lamp refused at colours of 0, 2.8, −3200, 18.6, `NaN` and
+  `+∞`, run at 18.8, run with no watts at 0, refused with no watts at `NaN`. A stage of −3 W or
+  −1e-300 W refused alone, first and last, every stage on the run's own steps so the watts are
+  what is refused; a stage at 0 W runs, and a conductor reversed by a stage is seen to reverse,
+  its signed current positive through 5 s and negative after. A sabotage harness of 24 cases
+  caught every one exactly, by the 138 panic lines claimed of 12 pinned tests, the tree clean
+  before and after: each kind's watts or reserve unchecked; below zero, without limit or a
+  rounding below zero let through; zero refused; the two reasons swapped; the stage check
+  dropped, letting a rounding through, asked only after a first stage, refusing zero, or held
+  over every drive; a conductor's volts clamped or skipped where they are applied; the lamp's
+  colour unchecked, refused only at `NaN`, refused with no watts, or held to a threshold; and the
+  test's own list without the winding.
+
+  Found on the way, separate: the Python bindings' `add_heater` clamps the same two numbers the
+  same way, a puck's `bar` below zero is neither refused nor tested, and a beam's `waist_fraction`
+  of `NaN` or below zero is clamped to 1e-6, a wrong shape rather than nothing.
+
 - **Watts that are not a number were dropped without a word wherever no solid cell took them**
   (`pantometry-thermal`). `Solid3D::dissipating` refuses `NaN`, `+∞` or `−∞` watts by the cell
   they are in, at the next `step` and from `steady_state`; and it keeps them in a cell only when

@@ -672,6 +672,15 @@ impl Scene {
                 if !value.is_finite() {
                     return Err(format!("{who}: a stage sets {field} to {value}"));
                 }
+                // A heater turned below zero was turned off, and its tank kept what it had left:
+                // a source takes nothing out. Volts below zero are the other polarity.
+                if field == "watts" && value < 0.0 {
+                    return Err(format!(
+                        "{who}: a stage sets watts to {value}, and a heater's power must be zero \
+                         or more — a source takes nothing out, which a block's dissipation below \
+                         zero does"
+                    ));
+                }
                 if !stage.at_s.is_finite() || stage.at_s < 0.0 {
                     return Err(format!("{who}: a stage is at {} s", stage.at_s));
                 }
@@ -1144,9 +1153,9 @@ pub enum DomainSpec {
     Heater {
         /// Domain name.
         name: String,
-        /// Element power.
+        /// Element power: finite and zero or more, or the scene is refused.
         watts: f64,
-        /// Joules it has to spend before it goes quiet.
+        /// Joules it has to spend before it goes quiet: finite and zero or more.
         reserve_j: f64,
     },
     /// A beam that heats *where it lands*, over a shared boundary.
@@ -1164,9 +1173,9 @@ pub enum DomainSpec {
         faces: usize,
         /// Area of one face.
         face_area_mm2: f64,
-        /// Beam power.
+        /// Beam power: finite and zero or more, or the scene is refused.
         watts: f64,
-        /// Joules it has to spend.
+        /// Joules it has to spend: finite and zero or more.
         reserve_j: f64,
         /// Gaussian waist, as a fraction of the boundary's span.
         waist_fraction: f64,
@@ -1266,13 +1275,15 @@ pub enum DomainSpec {
     Light {
         /// Domain name.
         name: String,
-        /// Lamp power over the visible range.
+        /// Lamp power over the visible range: finite and zero or more, or the scene is refused.
         watts: f64,
-        /// Colour temperature of the blackbody, in kelvin. 3200 is tungsten.
+        /// Colour temperature of the blackbody, in kelvin. 3200 is tungsten. A colour at which the
+        /// lamp's watts absorb as nothing — at or below zero, or below about 18.7 K — is refused
+        /// unless it has none, and one that is not a number always.
         colour_k: f64,
         /// The surface. Only `aluminium` for now, whose reflectance falls off in the blue.
         finish: String,
-        /// Joules it may spend before it goes dark.
+        /// Joules it may spend before it goes dark: finite and zero or more.
         reserve_j: f64,
     },
     /// A one-dimensional conducting bar.
@@ -1643,6 +1654,7 @@ pub enum DomainSpec {
         at_c: f64,
         /// Joules it may dissipate before it goes quiet. Not optional: without it the winding
         /// supplies energy from nowhere and the audit cannot see that, so the domain refuses.
+        /// Finite and zero or more, or the scene is refused.
         reserve_j: f64,
         /// If set, the winding's temperature is refreshed from a thermal network node between
         /// frames — `"network/node"`, e.g. `"motor/winding"`.
@@ -2280,6 +2292,30 @@ impl DomainSpec {
         }
     }
 
+    /// Refuse a source's power or its budget where no element can have it: not a number, without
+    /// limit, or below zero.
+    ///
+    /// A heater, a beam and a lamp each clamp both to zero, and a winding its reserve, so a
+    /// scene's `-5` watts ran as an element of nothing with its tank untouched, and a stage
+    /// turning a heater to `-3` turned it off for the rest of the run; nothing said so, and a full
+    /// tank at the end was the only sign.
+    /// A source takes nothing out — a sink is a block's `dissipation` below zero — and a budget
+    /// without limit leaves the audit nothing to close.
+    fn supply_fault(name: &str, field: &str, value: f64, what: &str) -> Result<(), String> {
+        if value.is_finite() && value >= 0.0 {
+            return Ok(());
+        }
+        let why = if field == "watts" {
+            "a source takes nothing out, which a block's dissipation below zero does"
+        } else {
+            "a tank below zero spends nothing, and one without limit leaves the audit nothing \
+             to close"
+        };
+        Err(format!(
+            "{name}: {field} is {value}, and {what} must be finite and zero or more — {why}"
+        ))
+    }
+
     /// Construct the domain this describes.
     ///
     /// Returns a box, which is what a builder chosen at run time can produce, and
@@ -2347,7 +2383,11 @@ impl DomainSpec {
                 name,
                 watts,
                 reserve_j,
-            } => Box::new(Heater::new(name.clone(), *watts, *reserve_j)),
+            } => {
+                DomainSpec::supply_fault(name, "watts", *watts, "a heater's power")?;
+                DomainSpec::supply_fault(name, "reserve_j", *reserve_j, "the joules it spends")?;
+                Box::new(Heater::new(name.clone(), *watts, *reserve_j))
+            }
             DomainSpec::Compartments {
                 name,
                 volumes,
@@ -2669,13 +2709,17 @@ impl DomainSpec {
                 watts,
                 reserve_j,
                 waist_fraction,
-            } => Box::new(Beam::new(
-                name.clone(),
-                Interface::uniform(onto.clone(), *faces, Area::from_si(face_area_mm2 * 1e-6)),
-                *watts,
-                *reserve_j,
-                *waist_fraction,
-            )),
+            } => {
+                DomainSpec::supply_fault(name, "watts", *watts, "a beam's power")?;
+                DomainSpec::supply_fault(name, "reserve_j", *reserve_j, "the joules it spends")?;
+                Box::new(Beam::new(
+                    name.clone(),
+                    Interface::uniform(onto.clone(), *faces, Area::from_si(face_area_mm2 * 1e-6)),
+                    *watts,
+                    *reserve_j,
+                    *waist_fraction,
+                ))
+            }
             DomainSpec::Orbit {
                 name,
                 central_kg,
@@ -2813,8 +2857,10 @@ impl DomainSpec {
                 colour_k,
                 finish,
                 reserve_j,
-            } => Box::new(
-                Light::new(
+            } => {
+                DomainSpec::supply_fault(name, "watts", *watts, "a lamp's power")?;
+                DomainSpec::supply_fault(name, "reserve_j", *reserve_j, "the joules it spends")?;
+                let lamp = Light::new(
                     name.clone(),
                     *watts,
                     *colour_k,
@@ -2829,8 +2875,23 @@ impl DomainSpec {
                         }
                     },
                 )
-                .with_reserve(*reserve_j),
-            ),
+                .with_reserve(*reserve_j);
+                // **A lamp of nothing by its colour**, asked of what it absorbs rather than of a
+                // threshold: a blackbody at or below zero is nothing, and one below about 18.7 K
+                // puts nothing in the visible range the lamp is integrated over, so `0`, `2.8`
+                // (kilokelvin written as kelvin) and `-3200` heated nothing with the tank kept,
+                // as a lamp of no watts does; `NaN` spent the whole tank in its first step. A lamp
+                // of no watts absorbs nothing at any colour, and runs.
+                let absorbed = lamp.absorbed_power().to_si();
+                if !absorbed.is_finite() || (*watts > 0.0 && absorbed <= 0.0) {
+                    return Err(format!(
+                        "{name}: colour_k is {colour_k}, at which the lamp's {watts} W absorb as \
+                         {absorbed} W — a blackbody that cold, or not a temperature, puts nothing \
+                         in the visible range; colour_k is in kelvin, 3200 for tungsten"
+                    ));
+                }
+                Box::new(lamp)
+            }
             DomainSpec::Lump {
                 name,
                 volume_cm3,
@@ -2857,16 +2918,21 @@ impl DomainSpec {
                 at_c,
                 reserve_j,
                 tracks: _,
-            } => Box::new(
-                pantometry::electrical::Winding::of_copper(
-                    name.clone(),
-                    Length::m(*length_m),
-                    cross_section_mm2 * 1e-6,
-                    Temperature::celsius(*at_c),
+            } => {
+                // `with_reserve` clamps as a heater's tank does: below zero, a winding reported
+                // its I²R dissipating every frame beside nothing spent.
+                DomainSpec::supply_fault(name, "reserve_j", *reserve_j, "the joules it spends")?;
+                Box::new(
+                    pantometry::electrical::Winding::of_copper(
+                        name.clone(),
+                        Length::m(*length_m),
+                        cross_section_mm2 * 1e-6,
+                        Temperature::celsius(*at_c),
+                    )
+                    .driven_at(Current::a(*amps))
+                    .with_reserve(*reserve_j),
                 )
-                .driven_at(Current::a(*amps))
-                .with_reserve(*reserve_j),
-            ),
+            }
             DomainSpec::Network {
                 name,
                 nodes,

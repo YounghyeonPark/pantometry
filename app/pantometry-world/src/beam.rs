@@ -34,6 +34,9 @@ pub struct Beam {
 
 impl Beam {
     /// A beam of `watts` with `reserve` joules to spend, landing on `boundary`.
+    ///
+    /// Each is clamped to zero below it, and `NaN` with it, as a heater's are; a scene refuses
+    /// both before it gets here, naming the field.
     pub fn new(
         name: impl Into<String>,
         boundary: Interface,

@@ -25,6 +25,10 @@ pub struct Heater {
 
 impl Heater {
     /// An element of `watts` with `reserve` joules to spend.
+    ///
+    /// Each is clamped to zero below it, and `NaN` with it, since `max` takes the number: an
+    /// element of nothing, its tank untouched, and nothing says so. A scene refuses both before
+    /// it gets here, naming the field.
     pub fn new(name: impl Into<String>, watts: f64, reserve: f64) -> Heater {
         Heater {
             name: name.into(),
@@ -47,7 +51,9 @@ impl Heater {
     /// every stage boundary, and the audit would be right to refuse it.
     ///
     /// Negative is clamped to zero, as in [`Heater::new`]: an element that absorbed would be a
-    /// sink wearing a source's name, and the ledger it publishes has one sign.
+    /// sink wearing a source's name, and the ledger it publishes has one sign. A scene's stage
+    /// below zero is refused before it gets here, since clamped it turned the heater off for the
+    /// rest of the run.
     pub fn set_watts(&mut self, watts: f64) {
         self.watts = watts.max(0.0);
     }

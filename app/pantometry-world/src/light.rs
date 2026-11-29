@@ -60,6 +60,10 @@ pub struct Light {
 
 impl Light {
     /// A blackbody lamp of `watts` at `colour_k`, falling on a mirror of this reflectance.
+    ///
+    /// `watts` is clamped to zero below it, and `NaN` with it, as a heater's is, and so is the
+    /// budget [`with_reserve`](Light::with_reserve) gives; a scene refuses both before it gets
+    /// here, naming the field.
     pub fn new(name: impl Into<String>, watts: f64, colour_k: f64, finish: Spectrum) -> Light {
         let lamp = SpectralPower::new(
             Spectrum::blackbody(colour_k),
