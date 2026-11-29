@@ -14,7 +14,9 @@
 //!   it were fine. A cell size or a cell length of zero or `NaN` was refused as a substance with no
 //!   diffusivity, which sent its caller to a substance that was fine.
 //! - **A source.** `+∞` or `−∞` watts in a block's cell stepped it there and answered `Ok`. `NaN`
-//!   made the cell `NaN`, which the block's warmest and coldest readings step over.
+//!   made the cell `NaN`, which the block's warmest and coldest readings step over. Any of the
+//!   three asked only of a cell emptied before, or of no cell at all, answered `Ok` and generated
+//!   nothing, filled after or not — found later, and refused since.
 //! - **A heat.** `NaN` or `+∞` joules on the channel, or on one of a bar's faces, stepped every
 //!   domain to `NaN` or `+∞`. A network with no node to absorb heat refused it after taking it off
 //!   the bus and counting it as absorbed.
@@ -35,7 +37,7 @@
 //! one it started at, bit for bit, the heat waiting on the bus is still there, on the channel and on
 //! the faces, and nothing is counted as taken, lost or generated. **Wherever the number is**: on
 //! the second node, in a cell other than the first, in a source written after another, on a face
-//! other than the first.
+//! other than the first — and a source in a void cell, or in none.
 //!
 //! **Every question refuses what the step refuses, with the same refusal**: the same words, the same
 //! site and the same value. The step is the reference because it is the one that was already right
@@ -684,6 +686,125 @@ fn a_source_that_is_not_a_number_is_refused_by_the_cell_it_is_in() {
     let dt = a_step(&b);
     b.step(Time::ZERO, dt, &mut Exchange::new())
         .expect("a source written over with a number runs");
+    assert_eq!(b.generated_energy().to_si(), 1e-3 * dt.to_si());
+    b.steady_state()
+        .expect("and has a balance, its film carrying the milliwatt away");
+}
+
+/// **Watts that are not a number are refused where no solid cell was given them**: asked only of
+/// a cell emptied before, or of no cell at all. Each answered `Ok` from the step and from
+/// `steady_state` and generated nothing, filled after or not, where the same watts asked of one
+/// solid cell more were refused. Each behind a good source in another cell, as above.
+#[test]
+fn a_source_that_is_not_a_number_is_refused_where_no_solid_cell_took_it() {
+    let refused = |why: &str, b: &mut Solid3D, named: &str, watts: f64| {
+        let refusal = refused_block(why, b, &mut waiting(WAITING), STEP);
+        names(why, &refusal, "block", named, watts);
+        identical(
+            why,
+            "steady_state",
+            &b.steady_state().unwrap_err(),
+            &refusal,
+        );
+    };
+    let good = || block(1e-3).dissipating(1e-3, |i, _, _| i == 0);
+    for watts in [NAN, INF, -INF] {
+        let why = format!("{watts} asked of an emptied cell alone");
+        let mut b = good()
+            .empty(|i, _, _| i == 3)
+            .dissipating(watts, |i, _, _| i == 3);
+        refused(&why, &mut b, "the source in cell (3, 0, 0)", watts);
+
+        // Filled, the cell is solid and holds what it was asked.
+        let why = format!("{watts} asked of an emptied cell, then filled");
+        let mut b = good()
+            .empty(|i, _, _| i == 3)
+            .dissipating(watts, |i, _, _| i == 3);
+        b.fill(fine(), |i, _, _| i == 3);
+        refused(&why, &mut b, "the source in cell (3, 0, 0)", watts);
+
+        // The void cell of a selection that reached a solid one too holds it as well, and a later
+        // source over the solid cell alone does not write it over.
+        let why = format!("{watts} asked of a solid and an emptied cell, the solid written over");
+        let mut b = good()
+            .empty(|i, _, _| i == 3)
+            .dissipating(watts, |i, _, _| i >= 2)
+            .dissipating(1e-3, |i, _, _| i == 2);
+        refused(&why, &mut b, "the source in cell (3, 0, 0)", watts);
+
+        let why = format!("{watts} asked of no cell");
+        let mut b = good().dissipating(watts, |_, _, _| false);
+        refused(&why, &mut b, "a source that selects no cell", watts);
+
+        // Nothing writes over a source that selected nothing: not one over every cell after it.
+        let why = format!("{watts} asked of no cell, then a source over every cell");
+        let mut b = good()
+            .dissipating(watts, |_, _, _| false)
+            .dissipating(1e-3, |_, _, _| true);
+        refused(&why, &mut b, "a source that selects no cell", watts);
+    }
+
+    // The first of two that selected nothing, which no later call took the place of.
+    let why = "+inf asked of no cell, then NaN";
+    let mut b = good()
+        .dissipating(INF, |_, _, _| false)
+        .dissipating(NAN, |_, _, _| false);
+    refused(why, &mut b, "a source that selects no cell", INF);
+
+    // A cell's is named first, having a cell to be named by.
+    let why = "NaN asked of no cell, then -inf of the third";
+    let mut b = good()
+        .dissipating(NAN, |_, _, _| false)
+        .dissipating(-INF, |i, _, _| i == 2);
+    refused(why, &mut b, "the source in cell (2, 0, 0)", -INF);
+
+    // Nor does a later number write it over where that chooses no solid cell either: of no cell,
+    // or of an emptied cell alone. And a number of no cell before it is not what is kept.
+    let why = "NaN asked of no cell, then 5 W of no cell";
+    let mut b = good()
+        .dissipating(NAN, |_, _, _| false)
+        .dissipating(5.0, |_, _, _| false);
+    refused(why, &mut b, "a source that selects no cell", NAN);
+    let why = "NaN asked of no cell, then 1 W of an emptied cell";
+    let mut b = good()
+        .empty(|i, _, _| i == 3)
+        .dissipating(NAN, |_, _, _| false)
+        .dissipating(1.0, |i, _, _| i == 3);
+    refused(why, &mut b, "a source that selects no cell", NAN);
+    let why = "5 W asked of no cell, then NaN";
+    let mut b = good()
+        .dissipating(5.0, |_, _, _| false)
+        .dissipating(NAN, |_, _, _| false);
+    refused(why, &mut b, "a source that selects no cell", NAN);
+
+    // The first cell in the block's order, void or not: here an emptied cell, before the two
+    // solid ones the same watts were asked of.
+    let why = "+inf asked of an emptied cell and the two after it";
+    let mut b = good()
+        .empty(|i, _, _| i == 1)
+        .dissipating(INF, |i, _, _| i >= 1);
+    refused(why, &mut b, "the source in cell (1, 0, 0)", INF);
+
+    // Written over with a number, the emptied cell holds nothing: the block runs, and generates
+    // the good source alone, filled after as before.
+    let mut b = good()
+        .empty(|i, _, _| i == 3)
+        .dissipating(NAN, |i, _, _| i == 3)
+        .dissipating(1.0, |i, _, _| i == 3);
+    b.fill(fine(), |i, _, _| i == 3);
+    let dt = a_step(&b);
+    b.step(Time::ZERO, dt, &mut Exchange::new())
+        .expect("an emptied cell's NaN written over with a number runs");
+    assert_eq!(b.generated_energy().to_si(), 1e-3 * dt.to_si());
+    b.steady_state()
+        .expect("and has a balance, its film carrying the milliwatt away");
+
+    // And watts that are a number, asked of no cell, are what a block built cell by cell passes
+    // through: it runs, and generates the good source alone.
+    let mut b = good().dissipating(5.0, |_, _, _| false);
+    let dt = a_step(&b);
+    b.step(Time::ZERO, dt, &mut Exchange::new())
+        .expect("a source that is a number and selects no cell runs");
     assert_eq!(b.generated_energy().to_si(), 1e-3 * dt.to_si());
     b.steady_state()
         .expect("and has a balance, its film carrying the milliwatt away");

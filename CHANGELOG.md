@@ -658,6 +658,58 @@ protects nothing.
 
 ### Fixed
 
+- **Watts that are not a number were dropped without a word wherever no solid cell took them**
+  (`pantometry-thermal`). `Solid3D::dissipating` refuses `NaN`, `+∞` or `−∞` watts by the cell
+  they are in, at the next `step` and from `steady_state`; and it keeps them in a cell only when
+  the cell is solid. Measured before the change, on four 1 mm cells of aluminium with a film, for
+  each of the three:
+  - asked only of a cell emptied before, the call left the cell nothing, and both answered `Ok`,
+    generating nothing — filled after as well, where a cell given them and *then* emptied was
+    refused;
+  - asked of no cell at all, the same: the predicate chose nothing and the watts went with it;
+  - asked of a solid cell and an emptied one, refused, by the solid cell.
+
+  What changed: a void cell a call selects is left the watts when they are not a number, as the
+  solid cells beside it are, so the step refuses them by the first cell in the block's order they
+  were asked of, void or not, until a later call writes that cell over; a void cell asked a number
+  is still left nothing. Watts that are not a number and select no cell are kept on the block and
+  refused as "a source that selects no cell must still be finite, in watts", after any cell's —
+  the first such, since no later call can write over a call that selected nothing, as a substance
+  no cell holds is refused all the same. A source that is a number and selects no cell still runs.
+  `dissipating` says so, and a finite source takes the path it took. `generated_power` reads the
+  solid cells and so none of these, as its documentation now says; and `Coefficients::source` no
+  longer tells a kernel that the step refuses what is not a number, since only `Solid3D`'s own
+  step does: a device that steps those coefficients itself is not told, and a void cell's `NaN`
+  or `±∞` times its zero mobility is `NaN` there where it was nothing — the accelerator in `app/`
+  asks none of the block's refusals, which this did not change.
+
+  Held by a new test of twenty-one refusals, each behind a good source in another cell, the step
+  checked to move nothing and `steady_state` to refuse alike: each of the three asked of an emptied
+  cell alone, the same filled after, of a solid and an emptied cell with the solid written over,
+  of no cell, and of no cell before a source over every cell; `+∞` then `NaN` of no cell, which
+  carries `+∞`; `NaN` of no cell before 5 W of no cell and before 1 W of an emptied cell, neither
+  of which writes it over, and after 5 W of no cell, which is not what is kept; a cell's named
+  before one of no cell; an emptied cell named before the solid ones after it; and two that run —
+  an emptied cell's `NaN` written over with a number and filled, generating the good source alone,
+  and 5 W of no cell. unearned-pass-hunter found the four cases with a number beside the `NaN` and
+  the void cell first in order missing from the first version, each a wrong form it passed.
+
+  Seventeen defects planted one at a time, each run against every test of the crate, are each
+  caught by the panic lines claimed for it and by no others, thirty-three in all: the void cell
+  left nothing again, or left the watts when they are a number too, or left only a `NaN`, or
+  left nothing beside a solid cell; a source of no cell recorded where no solid cell was chosen,
+  or whatever the watts, or a number recorded and passed over at the refusal; the last kept, never
+  refused, or named before a cell's; cleared by a later source over any cell, of no cell, choosing
+  no solid cell, or of void cells alone; never asked; and the fault looked for in solid cells only,
+  or a solid cell's named before a void one's. The one cleared only by a source of void cells
+  alone is claimed by hand rather than from a run, since a test stops at its first failure and the
+  case it alone reaches comes after the one that catches its neighbour; the claimed run held it.
+
+  Open, found on the way and read, not run: `pantometry-world`'s heater, beam and light clamp
+  their watts and reserve with `max(0.0)`, so a scene's `−5` watts runs as an element of 0 W with
+  its reserve untouched, where a block's `dissipation` of −5 W is a sink and a non-finite one is
+  refused by name; and the accelerator mirrors a block without asking any of its refusals.
+
 - **A clearance's pair was charged in the stability limit as though nothing stood between its
   surfaces and its cells** (`pantometry-thermal`). Since 33cea28 a pair radiates between its two
   surfaces, each behind its own half cell and beside the clearance's air, and the step moves each

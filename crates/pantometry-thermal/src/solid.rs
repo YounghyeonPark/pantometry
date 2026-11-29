@@ -767,9 +767,11 @@ pub struct Coefficients<'a> {
     /// nothing moves in a cell that holds nothing.
     pub mobility: &'a [f64],
     /// Watts a source puts in each cell. A cell emptied after its source was spread keeps its share
-    /// here, until a later `dissipating` selects it and leaves it nothing, and generates none of
-    /// it, which a kernel multiplying by the cell's zero `mobility` makes nothing of so long as the
-    /// share is a number; the step refuses one that is not.
+    /// here, until a later `dissipating` selects it and leaves it nothing — or, asked watts that
+    /// are not a number, those — and generates none of it, which a kernel multiplying by the
+    /// cell's zero `mobility` makes nothing of so long as the share is a number. `Solid3D`'s own
+    /// step refuses one that is not; a kernel that steps these coefficients itself is not told,
+    /// and `0·NaN` and `0·∞` are `NaN`.
     pub source: &'a [f64],
 }
 
@@ -1021,6 +1023,9 @@ pub struct Solid3D {
     /// by [`Solid3D::dissipating`], the one place a source is written, so a step pays nothing to
     /// refuse it. See `input_fault`.
     bad_source: Option<(usize, f64)>,
+    /// The first source that was not a number of watts and selected no cell at all, which has no
+    /// cell to be kept in and which no later source can write over. See `input_fault`.
+    unplaced_source: Option<f64>,
     /// The cells whose source takes heat out, in order: with the bus, the only way a step within
     /// its limit can take a cell below absolute zero. Found by [`Solid3D::dissipating`].
     sinks: Vec<usize>,
@@ -1379,6 +1384,7 @@ impl Solid3D {
             facing_air: Vec::new(),
             source: vec![0.0; counts.0 * counts.1 * counts.2],
             bad_source: None,
+            unplaced_source: None,
             sinks: Vec::new(),
             unchecked: true,
             undo_melted: Vec::new(),
@@ -4484,6 +4490,14 @@ impl Solid3D {
                 watts,
             );
         }
+        // One that selected no cell is still a number somebody got wrong, as a substance no cell
+        // holds is. It answered `Ok`, generating nothing, as one asked only of void cells did.
+        if let Some(watts) = self.unplaced_source {
+            return refuse(
+                "a source that selects no cell must still be finite, in watts".to_string(),
+                watts,
+            );
+        }
         for (face, environment) in &self.exposed {
             if let Some((what, value)) = crate::environment_fault(environment, true) {
                 return refuse(format!("{face:?}: {what}"), value);
@@ -4601,6 +4615,14 @@ impl Solid3D {
     /// Selecting no solid cell is not an error here, because a caller building an assembly cell by
     /// cell passes through that state; the watts simply have nowhere to go and none are generated.
     /// A *scene* refuses it, because a scene saying 50 W and meaning none is a different mistake.
+    ///
+    /// **Watts that are not a number are refused wherever they were asked**, by
+    /// [`step`](Domain::step) and [`steady_state`](Solid3D::steady_state), by the first cell in
+    /// the block's order they were asked of, void or not, until a later call writes that cell
+    /// over; and, asked of no cell at all, as a source that selects no cell, which nothing writes
+    /// over. A void cell is left them rather than nothing for that. `NaN`, `+∞` or `−∞` asked
+    /// only of an emptied cell, or of no cell, answered `Ok` from both and generated nothing,
+    /// filled after or not, where the same watts asked of one solid cell more were refused.
     pub fn dissipating(
         mut self,
         watts: f64,
@@ -4608,6 +4630,7 @@ impl Solid3D {
     ) -> Solid3D {
         let (nx, ny, nz) = self.counts;
         let mut chosen = Vec::new();
+        let mut asked = false;
         for k in 0..nz {
             for j in 0..ny {
                 for i in 0..nx {
@@ -4615,13 +4638,19 @@ impl Solid3D {
                     if !where_(i, j, k) {
                         continue;
                     }
+                    asked = true;
                     if self.void[c] {
-                        self.source[c] = 0.0;
+                        // What a solid cell beside it is given, where that is not a number: the
+                        // share of `NaN` or `±∞` is the same `NaN` or `±∞`.
+                        self.source[c] = if watts.is_finite() { 0.0 } else { watts };
                     } else {
                         chosen.push(c);
                     }
                 }
             }
+        }
+        if !asked && !watts.is_finite() {
+            self.unplaced_source = self.unplaced_source.or(Some(watts));
         }
         // Not returned from when nothing solid is chosen, as it was: a void cell replaced above
         // may have held the fault or a sink that are looked for again below.
@@ -4682,6 +4711,10 @@ impl Solid3D {
     /// nothing there. This summed every cell: 5 W over four cells with the last emptied after read
     /// 5 W while each step made 3.75 W, so the one reading that could show watts going missing said
     /// none had — the books balance either way, since the joules are simply never made.
+    ///
+    /// It reads the solid cells and nothing else, so watts that are not a number, asked of a void
+    /// cell or of no cell, which the step refuses, are not in it: it reads what the solid cells
+    /// would make.
     pub fn generated_power(&self) -> Power {
         Power::from_si(self.made_watts())
     }
