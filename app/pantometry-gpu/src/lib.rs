@@ -89,6 +89,10 @@ pub struct GpuSolid {
     /// The solid cells whose source is below zero: the cells a step can take below absolute zero
     /// when the bus does not take heat out. The CPU domain's list, by the CPU domain's rule.
     sinks: Vec<usize>,
+    /// Whether a cell has been set or given heat since a step last asked the cells — at the start,
+    /// and after [`set_temperature`](GpuSolid::set_temperature) or
+    /// [`deposit`](GpuSolid::deposit). The CPU domain's flag, for the same refusal.
+    unchecked: bool,
     gpu: Context,
     /// The last state read back, as **deviations** from `reference`. See the crate docs.
     /// The block this mirrors, kept for one thing: [`ScalarField::at`].
@@ -103,6 +107,8 @@ pub struct GpuSolid {
     /// `&self` — see [`GpuSolid::sync`].
     mirror: std::cell::RefCell<Vec<f32>>,
     mirror_valid: std::cell::Cell<bool>,
+    /// How many times the grid has been read back. See [`GpuSolid::readbacks`].
+    readbacks: std::cell::Cell<usize>,
     /// `mirror` as `f64` kelvin, for `sample_with`. Rebuilt on each sync rather than on each
     /// sample: a panel asks for one value per cell and would otherwise convert the grid per point.
     kelvin: std::cell::RefCell<Vec<f64>>,
@@ -274,7 +280,6 @@ impl GpuSolid {
             .collect();
         let (fx, fy, fz, fm) = (down(kx), down(ky), down(kz), down(mobility));
 
-        let reference = cpu.mean_temperature().to_si();
         let capacity: Vec<f64> = (0..n)
             .map(|c| {
                 let (nx, ny, _) = counts;
@@ -283,6 +288,32 @@ impl GpuSolid {
                 cpu.cell_capacities()[c]
             })
             .collect();
+        // **The mean, when it is a number.** A solid cell of `NaN` or `±∞`, which the first step
+        // refuses by its place, makes the mean one too, and a reference of `NaN` made every cell
+        // `NaN` here: the refusal named cell (0, 0, 0) for a `NaN` set at (3, 4, 5). Then it is the
+        // mean of the solid cells that are numbers, or zero for a block with none, which nothing
+        // steps from — the reference sets only where `f32`'s resolution is spent.
+        let reference = {
+            let mean = cpu.mean_temperature().to_si();
+            if mean.is_finite() {
+                mean
+            } else {
+                let (nx, ny, _) = counts;
+                let (sum, held) = (0..n)
+                    .filter(|&c| capacity[c] > 0.0)
+                    .map(|c| {
+                        cpu.temperature_at(c % nx, (c / nx) % ny, c / (nx * ny))
+                            .to_si()
+                    })
+                    .filter(|t| t.is_finite())
+                    .fold((0.0, 0usize), |(s, k), t| (s + t, k + 1));
+                if held == 0 {
+                    0.0
+                } else {
+                    sum / held as f64
+                }
+            }
+        };
 
         // What a second of the rises above makes, in joules, as the kernel adds them: `Cᵢ` times the
         // `f32` rise, which is the stated watts to the rounding of that rise. A void cell has no
@@ -316,8 +347,15 @@ impl GpuSolid {
             // Zero is safe because the cell cannot move: its mobility is zero, so the kernel
             // writes back what it read. What it holds means nothing, and nothing reads it — the
             // CPU is the reference and answers the question about voids.
+            //
+            // **A solid cell that is not a number arrives as itself**, and the first step refuses
+            // it by its place, as the CPU's does. It arrived as zero, the void's placeholder, which
+            // with the reference above a number would put it at the reference, where the step
+            // could not see it.
             *slot = if t.is_finite() {
                 (t - reference) as f32
+            } else if capacity[c] > 0.0 {
+                t as f32
             } else {
                 0.0
             };
@@ -340,9 +378,11 @@ impl GpuSolid {
             made_watts,
             generates,
             sinks,
+            unchecked: true,
             gpu,
             mirror: std::cell::RefCell::new(mirror),
             mirror_valid: std::cell::Cell::new(true),
+            readbacks: std::cell::Cell::new(0),
         })
     }
 
@@ -368,19 +408,35 @@ impl GpuSolid {
     }
 
     /// Set one cell, for an initial condition.
+    ///
+    /// A temperature nothing can be at — not a number, or below absolute zero — is refused by the
+    /// next step, in the CPU domain's words, as `Solid3D::set_temperature`'s is: to single
+    /// precision, so one within 3.1e-5 K of 0 K, the resolution of a deviation of about −293 K,
+    /// can land on either side of it here.
+    ///
+    /// A void's placeholder is the block's, so a void set here is set on the block this mirrors
+    /// too: what the block held there is asked at each step beside what the device holds, and a
+    /// void set to a number here is put right on both.
     pub fn set_temperature(&mut self, i: usize, j: usize, k: usize, t: Temperature) {
         self.sync();
         let (nx, ny, nz) = self.counts;
         if i >= nx || j >= ny || k >= nz {
             return;
         }
+        if self.capacity[i + nx * (j + ny * k)] == 0.0 {
+            self.cpu.set_temperature(i, j, k, t);
+        }
         self.sync();
         self.mirror.get_mut()[i + nx * (j + ny * k)] = (t.to_si() - self.reference) as f32;
         self.gpu.upload(self.mirror.get_mut());
         self.mirror_valid.set(false);
+        self.unchecked = true;
     }
 
     /// Put joules into one cell, as heat that arrived there.
+    ///
+    /// Heat that leaves the cell at a temperature nothing can be at, or any heat in a void, which
+    /// has no capacity to hold it, is refused by the next step, as `Solid3D::deposit`'s is.
     pub fn deposit(
         &mut self,
         i: usize,
@@ -399,6 +455,7 @@ impl GpuSolid {
         self.absorbed += joules.to_si();
         self.gpu.upload(self.mirror.get_mut());
         self.mirror_valid.set(false);
+        self.unchecked = true;
     }
 
     /// Every cell as a **deviation** from the starting temperature, in index order. One transfer.
@@ -413,6 +470,15 @@ impl GpuSolid {
     /// Every cell as an absolute temperature in kelvin, in index order.
     pub fn cells(&self) -> Vec<f64> {
         self.current_kelvin().clone()
+    }
+
+    /// How many times this block's grid has been read back from the device, since it was built.
+    ///
+    /// A transfer is the cost the device's speed is paid in, and the claims about what costs one
+    /// — a step that takes heat out reads back, a step after a cell was set reads back to ask it,
+    /// a step that changed nothing reads nothing — are only claims until something counts them.
+    pub fn readbacks(&self) -> usize {
+        self.readbacks.get()
     }
 
     /// What this block is running on, as the adapter names itself.
@@ -455,6 +521,7 @@ impl GpuSolid {
     fn sync(&self) {
         if !self.mirror_valid.get() {
             self.gpu.download(&mut self.mirror.borrow_mut());
+            self.readbacks.set(self.readbacks.get() + 1);
             self.mirror_valid.set(true);
             let reference = self.reference;
             let mirror = self.mirror.borrow();
@@ -518,6 +585,24 @@ impl Domain for GpuSolid {
     }
 
     fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+        // **What the CPU domain refuses before anything moves, asked of it**: the numbers the block
+        // was given, the step, the heat on the bus, this block's cells when one has been set or
+        // given heat since a step last asked, and a conduction rate that is not a number — in the
+        // CPU's order and its words, from the block this mirrors. None of it was asked: a source of
+        // `NaN`, a cell at −10 K, a step of `NaN` seconds, `NaN` joules on the bus and a
+        // conductivity of −1 each answered `Ok` here, and a scene's block started at −300 °C ran
+        // at −300 °C. The cells asked are the device's, read back, once after each change — and a
+        // void's, the block's too, since the device holds its voids at zero.
+        let fault = {
+            let kelvin = self.unchecked.then(|| self.current_kelvin());
+            self.cpu
+                .refusal(dt, bus, kelvin.as_deref().map(|k| k.as_slice()))
+        };
+        if let Some(fault) = fault {
+            return Err(fault);
+        }
+        self.unchecked = false;
+
         let f = self.fourier_number(dt);
         if f > STABLE_FOURIER_3D + 1e-12 {
             return Err(Violation {

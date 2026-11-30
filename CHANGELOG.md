@@ -23,6 +23,15 @@ protects nothing.
 
 ### Added
 
+- **`Solid3D::refusal`** (`pantometry-thermal`): what a block's step refuses before anything in it
+  moves, for a step of `dt` with `bus` waiting and the cells a caller holds, or `None` — the first
+  of a number no block can have, a step or a heat that is not a number, a cell nothing can be at,
+  and a conduction rate that is not a number, in the step's order and its words. For an
+  accelerator that steps `coefficients` itself; `step` asks the same call, so the two cannot drift,
+  and a test holds sixteen refusals asked equal to the step's. The cells are given — kelvin in the
+  block's order, as `sample_with` takes them — and `None` asks none; a void is asked of the block's
+  own placeholder too, since a copy may hold its voids at a number of its own.
+
 - **`Exchange::peek_share`** (`pantometry-core`): the share `take_share` would give a substep, to
   the bit, without taking it. For a domain that works its step out before it knows whether the step
   stands, so a step it refuses leaves the bus as it found it. `take_share` and it read one private
@@ -657,6 +666,74 @@ protects nothing.
       holds erfc to 3.5 ulp at its 438 reference points, and fails only the table test.
 
 ### Fixed
+
+- **The device asked none of what the CPU refuses before a step** (`pantometry-gpu`). `GpuSolid`
+  checked the Fourier number and nothing else. Measured before the change, each answering `Ok`
+  on the device where the CPU refuses it by name:
+  - a source of `NaN`, after which the mean read `NaN` and the peak and the coldest 20 °C, since a
+    fold over `f32` steps over one; a source of `+∞`; a source of `NaN` in a void, whose rise is
+    `NaN · 0`, so the books were `NaN` from the first step;
+  - a cell set to −10 K, the coldest −207 °C a step later; a cell of `NaN`, every cell `NaN`;
+  - a step of `NaN` seconds or of −1 ms; `NaN` or `+∞` joules on the bus; a conductivity of −1;
+  - a scene's block started at −300 °C, which ran on the device at −300 °C for the whole run.
+
+  What changed: the device's step asks `Solid3D::refusal` of the block it mirrors before anything
+  moves — new, and the one copy of those refusals, which `Solid3D`'s own step now asks too — with
+  the device's own cells, read back, at the first step and the first after each `set_temperature`
+  or `deposit`, and none at the steps between. A void is asked of the block's placeholder as well
+  as of the device's, which holds its voids at zero, and a void set on the device is set on the
+  block it mirrors, so a void the block was told `NaN` before the device took it is refused there
+  and put right by a number set there. `GpuSolid::readbacks` counts the grid's transfers.
+
+  Found by the tests, and fixed with them:
+  - a CPU block with a solid cell of `NaN` made the mirror's reference `NaN` — the mean of the
+    cells — so every cell on the device was `NaN` and the refusal named cell (0, 0, 0) for a `NaN`
+    set at (3, 4, 5). The reference is the mean of the solid cells that are numbers when the mean
+    is not, zero for a block with none, and a solid cell that is not a number is uploaded as
+    itself, not as zero, the void's placeholder, which would have put it at the reference;
+  - a void the block held as `NaN` before the device took it stepped on the device, its voids
+    uploaded as zero — found by unearned-pass-hunter, who also found that nothing held the
+    device to reading the cells only after a change, that the refusals' order was pinned nowhere,
+    that the fallback reference was reached by no test, and that the device's values were
+    compared within `f32`'s room where they are the CPU's exactly. invariant-guard found
+    `Coefficients::source` still saying a kernel stepping it is not told.
+
+  Held by two new tests. In the library: sixteen blocks, steps and buses — a source of `NaN`,
+  `+∞`, `NaN` in a void and `NaN` in no cell, a conductivity of −1, a cell size of −1 mm, a cell at
+  −10 K or `NaN`, a block at −300 °C, a step of `NaN`, −1 ms and `+∞`, `NaN` and `+∞` joules on
+  the bus, a joint of `NaN`, and three at once — each asked and each stepped, the two refusals
+  equal to the character; the order held at each of its boundaries by the words each must give,
+  in five cases; `None` asks no cell, the cells asked are the ones given and not the block's, a
+  void given is asked only to be a number and a void the block holds as `NaN` is asked whatever
+  is given, and a slice of ten cells is refused at the eleventh as `NaN`. On the device: fifteen
+  of those refused with the CPU's refusal to the character, but for a cell set to −10 K, held to
+  the 3.1e-5 K `f32` holds a deviation of 303 K to, and refused again at the next step from cells
+  that did not move; a cell set on the device to −10 K or `NaN` refused as the CPU's is and
+  stepped once put right; a joule out of a cell holding 0.71 J and heat in a void refused as on
+  the CPU; a block of nothing stepped on both; five steps that changed nothing read the grid back
+  no time, and the step after a set once; and the −300 °C scene refused, its block seen to be on
+  the device.
+
+  Two sabotage harnesses. In the library, ten cases over 46 pinned tests: nine caught exactly, by
+  25 claimed panic lines — `refusal` asking no cell it is given, or the block's own instead; a
+  void's own placeholder not asked, or a void given asked as a temperature; a short slice read as
+  zero; the cells asked before the step and the bus, or the rate before the cells; the step never
+  asking its cells, or clearing them as asked before it has — and the tenth, the step asking its
+  cells at every step, surviving as predicted, since every change to a cell goes through
+  `cells_moved` and it refuses nothing more. On the device, eleven over 26 pinned tests, each
+  control seen to reach the device, all caught exactly by 34: the refusal not acted on; the
+  device's cells never given, given at every step, or never marked asked; the cells taken as asked
+  at the start; a cell set, or heat given, not marked; a void set on the device and not on the
+  block; the mean taken as the reference when it is not a number; the fallback's no-cell case left
+  to 0/0; and a solid cell that is not a number uploaded as zero.
+
+  Near absolute zero the device asks a cell to single precision, as its step's own check after
+  the dispatch does: one set within 3.1e-5 K of 0 K can land on either side there.
+  `GpuSolid::set_temperature` says so.
+
+  It closes the item this section left open twice: "the device asks none of the CPU's other
+  refusals before a step", and "`GpuSolid::mirroring` asks a block nothing and its step asks no
+  step, heat or size". Construction still asks nothing; the first step asks all of it.
 
 - **No scene with a source could run on the device, and a step that took a cell below absolute
   zero answered `Ok` there** (`pantometry-gpu`). `GpuSolid::ledger` recorded the heat the block

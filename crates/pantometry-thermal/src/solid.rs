@@ -770,8 +770,8 @@ pub struct Coefficients<'a> {
     /// here, until a later `dissipating` selects it and leaves it nothing — or, asked watts that
     /// are not a number, those — and generates none of it, which a kernel multiplying by the
     /// cell's zero `mobility` makes nothing of so long as the share is a number. `Solid3D`'s own
-    /// step refuses one that is not; a kernel that steps these coefficients itself is not told,
-    /// and `0·NaN` and `0·∞` are `NaN`.
+    /// step refuses one that is not, and a kernel that steps these coefficients itself is told by
+    /// asking [`Solid3D::refusal`] — it must, since `0·NaN` and `0·∞` are `NaN`.
     pub source: &'a [f64],
 }
 
@@ -1612,6 +1612,9 @@ impl Solid3D {
     /// It also fixes what a uniform-coefficient kernel cannot. `f·(Σ T_n − 6T)` has no per-cell
     /// `f`, so it conserves `Σ Cᵢ Tᵢ` only when every capacity is the same — which is why the GPU
     /// port could do one material and nothing else until it took these.
+    ///
+    /// What they do not carry is what this block's step refuses: an accelerator stepping them asks
+    /// [`refusal`](Solid3D::refusal) first, with its own cells, and refuses what it refuses.
     pub fn coefficients(&self) -> Coefficients<'_> {
         Coefficients {
             kx: &self.kx,
@@ -4563,8 +4566,31 @@ impl Solid3D {
     /// into, whose capacity of nothing makes any heat infinite, stepped its neighbour to `NaN` and
     /// answered `Ok`, which the block's warmest and coldest readings step over.
     fn cell_fault(&self) -> Option<Violation> {
+        self.cells_fault(&self.cells)
+    }
+
+    /// The same of `cells`, kelvin in this block's index order held somewhere else, as
+    /// [`sample_with`](Solid3D::sample_with) takes them: the void cells are this block's. A slice
+    /// shorter than the grid is asked as `NaN` beyond its end, which is refused by the first cell
+    /// it does not reach.
+    ///
+    /// **A void is asked of this block's placeholder as well as of the one given**, the first that
+    /// is not a number, so for this block's own cells it is the one question. A void given `NaN`
+    /// or heat here before its cells were held elsewhere is a mistake still in the block, which a
+    /// copy that holds its voids at a number of its own would otherwise not carry: a block mirrored
+    /// to a device whose void held `NaN` stepped there, and was refused here.
+    fn cells_fault(&self, cells: &[f64]) -> Option<Violation> {
+        let at = |c: usize| cells.get(c).copied().unwrap_or(f64::NAN);
+        let held = |c: usize| {
+            let own = self.cells[c];
+            if self.void[c] && !own.is_finite() {
+                own
+            } else {
+                at(c)
+            }
+        };
         let c = (0..self.cells.len()).find(|&c| {
-            let t = self.cells[c];
+            let t = held(c);
             if self.void[c] {
                 !t.is_finite()
             } else {
@@ -4580,14 +4606,74 @@ impl Solid3D {
                     "cell ({i}, {j}, {k}) is void, and what it holds must be a number: a face that \
                      carries nothing still multiplies it"
                 ),
-                self.cells[c],
+                held(c),
             ));
         }
-        crate::state_fault(
-            &format!("cell ({i}, {j}, {k})'s temperature"),
-            self.cells[c],
-        )
-        .map(|(what, value)| Violation::at(&self.name, what, value))
+        crate::state_fault(&format!("cell ({i}, {j}, {k})'s temperature"), held(c))
+            .map(|(what, value)| Violation::at(&self.name, what, value))
+    }
+
+    /// What [`step`](Domain::step) refuses before anything in it moves, for a step of `dt` with
+    /// `bus` waiting and the cells at `cells`, or `None`. **The cells asked are the ones given, not
+    /// the block's**: `step` asks its own only when one has been set since a step last read them,
+    /// so a block whose cell was set to −10 K is refused by its step and asked nothing here with
+    /// `None`. The first of, in the step's own order and in its words:
+    ///
+    /// - a number this block was given that no block can have: a substance, the cell size, a
+    ///   source, a film, a mounting, the air;
+    /// - a step, or heat waiting on the bus, that is not a number of seconds or of joules;
+    /// - a cell nothing can be at, of `cells` — kelvin in this block's index order, as
+    ///   [`sample_with`](Solid3D::sample_with) takes them, a slice shorter than the grid asked as
+    ///   `NaN` beyond its end, and a void asked of this block's own placeholder too, which is what
+    ///   was said of it before its cells were held elsewhere. `None` asks no cell: a caller gives
+    ///   its cells at its first step and at the first after each one it sets, as `step` asks its
+    ///   own, and `None` at the steps between;
+    /// - a block whose conduction rate is not a number.
+    ///
+    /// What it does not ask is what only the step can find: the Fourier number, against the limit
+    /// of the scheme that is stepping, and heat taken out that takes a cell below absolute zero,
+    /// which is asked of the cells the step makes.
+    ///
+    /// # Why this is public
+    ///
+    /// `pantometry-gpu` runs this block's operator on a device from
+    /// [`coefficients`](Solid3D::coefficients), and asked none of these: measured, a source of
+    /// `NaN`, a cell at −10 K, a step of `NaN` seconds, `NaN` joules on the bus and a conductivity
+    /// of −1 each answered `Ok` there and were refused here, and a scene's block started at
+    /// −300 °C ran there at −300 °C. A second copy of the refusals would be a second chance at
+    /// their words and their order. This is the one copy, and `step` asks it too.
+    pub fn refusal(&self, dt: Time, bus: &Exchange, cells: Option<&[f64]>) -> Option<Violation> {
+        self.before_a_step(dt, bus, cells).err()
+    }
+
+    /// [`refusal`](Solid3D::refusal), and the stability ratio the step goes on to judge when there
+    /// is none — computed once, since a two-phase block's limit is not free.
+    fn before_a_step(
+        &self,
+        dt: Time,
+        bus: &Exchange,
+        cells: Option<&[f64]>,
+    ) -> Result<f64, Violation> {
+        // Before the limit, because most of what this refuses leaves the limit looking fine: an
+        // insulator's is infinite, and a negative capacity's is too.
+        if let Some(fault) = self.input_fault() {
+            return Err(fault);
+        }
+        // The step and the heat waiting for it, before anything moves: the heat goes in after the
+        // sweep, and a refusal there would leave a block swept with its heat still on the bus.
+        if let Some((what, value)) = crate::step_fault(dt).or_else(|| crate::heat_fault(bus)) {
+            return Err(Violation::at(&self.name, what, value));
+        }
+        // The cells a caller set since a step last read them, before the limit reads them too: a
+        // block started at −10 K, or given −50 K by `set_temperature`, stepped on from there.
+        if let Some(fault) = cells.and_then(|cells| self.cells_fault(cells)) {
+            return Err(fault);
+        }
+        let ratio = self.stability_ratio(dt);
+        if ratio.is_nan() {
+            return Err(self.unsteppable());
+        }
+        Ok(ratio)
     }
 
     /// Generate `watts` **spread evenly over the cells `where_` selects**, replacing whatever
@@ -6172,28 +6258,12 @@ impl Domain for Solid3D {
     }
 
     fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
-        // Before the limit, because most of what this refuses leaves the limit looking fine: an
-        // insulator's is infinite, and a negative capacity's is too.
-        if let Some(fault) = self.input_fault() {
-            return Err(fault);
-        }
-        // The step and the heat waiting for it, before anything moves: the heat goes in after the
-        // sweep, and a refusal there would leave a block swept with its heat still on the bus.
-        if let Some((what, value)) = crate::step_fault(dt).or_else(|| crate::heat_fault(bus)) {
-            return Err(Violation::at(&self.name, what, value));
-        }
-        // The cells a caller set since a step last read them, before the limit reads them too: a
-        // block started at −10 K, or given −50 K by `set_temperature`, stepped on from there.
-        if self.unchecked {
-            if let Some(fault) = self.cell_fault() {
-                return Err(fault);
-            }
-            self.unchecked = false;
-        }
-        let ratio = self.stability_ratio(dt);
-        if ratio.is_nan() {
-            return Err(self.unsteppable());
-        }
+        // What is refused before anything moves — see `refusal`, the same call for a caller that
+        // steps this operator elsewhere — with the cells asked only when a caller has set one since
+        // a step last read them.
+        let cells = self.unchecked.then_some(&self.cells[..]);
+        let ratio = self.before_a_step(dt, bus, cells)?;
+        self.unchecked = false;
         // Reported in Fourier-number units, which is `dt/(6·max_stable_dt)` — the classic
         // `α·dt/dx²` for a block of one material with two cells on every axis, and the number the
         // limit is expressed in for every other block.

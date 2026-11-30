@@ -196,6 +196,12 @@ A step that took a cell below absolute zero, which the CPU refuses, answered `Ok
 take heat out — a sink, or the bus taking it — reads the grid back before and after each step to
 ask; one that takes nothing out does not pay for it.
 
+`tests/what_the_cpu_refuses_the_device_refuses.rs` holds the device to the CPU's refusals before a
+step, which it asked none of: a source, a step, the bus's heat or a cell that was not a number, a
+cell below absolute zero — a scene's block started at −300 °C ran on the device at −300 °C — and a
+conductivity of −1 each answered `Ok`. The step asks `Solid3D::refusal` of the block it mirrors,
+with the device's own cells after anything has set one, and each refusal is the CPU's word for word.
+
 ## Why this is a different computation, not a faster one
 
 WGSL has no `f64`. This is single precision against the domain's double, so the two cannot agree —
