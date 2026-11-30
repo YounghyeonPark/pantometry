@@ -667,6 +667,35 @@ protects nothing.
 
 ### Fixed
 
+- **The device read a void as a temperature** (`pantometry-gpu`). `GpuSolid`'s `peak`, `mean` and
+  `coldest`, and its `mean_temperature` and `peak_temperature`, were taken over every cell; the
+  CPU domain's skip the voids, which hold a placeholder and not a temperature. The device's voids
+  sit at the reference, or wherever the bus's share took them, since its spread adds to every
+  cell. Measured before the change, on a step both domains accepted — eight void cells in a
+  corner of a 12³ block, under solid cells taken to 93.15 K by the bus — the device read a coldest
+  of −280 °C against the CPU's −180 °C and a mean of −180.46 °C against −180.00 °C; and a block of
+  nothing read absolute zero, −273.15 °C, as its peak and its mean, where the CPU reads `f64::MIN`
+  and `NaN`.
+
+  What changed: the three are folded over the solid cells, by the block's own mask of its voids
+  rather than by a capacity of zero, which a cell of a substance with no thermal properties also
+  has until a step refuses it — the CPU's rule and its folds, so a block of nothing reads `NaN`,
+  `f64::MIN` and `f64::MAX` on both. The mean stays the reference and the mean deviation.
+
+  Held by a new test of two parts: solid cells warmer than the voids with one warmer still,
+  colder than them with one less cold, and all at 393.15 K before and after the bus takes 300 K
+  out, each read on both label for label to 1e-9 K — every deviation an integer `f32` holds
+  exactly, the rest the reference's own 9e-12 K — with `mean_temperature` and `peak_temperature`
+  asked by name, and the void seen below absolute zero on the device so the readings had it to
+  skip; and a block of nothing read as the CPU reads it. unearned-pass-hunter found that the
+  first version could not see the peak alone taking a void in, since every void sat colder than
+  every solid cell, and that the bound's comment left out the reference's own error. A sabotage
+  harness of nine cases over 28 pinned tests, each control seen to reach the device, caught every
+  one exactly by 15 claimed panic lines: the readings taken over every cell; the peak alone taken
+  over every cell, in `peak_temperature` or in the readings; the mean of no cell read as the
+  reference; the peak or the coldest folded from an infinity; `mean_temperature` and
+  `peak_temperature` answering each other; and the readings' peak and coldest swapped.
+
 - **The device asked none of what the CPU refuses before a step** (`pantometry-gpu`). `GpuSolid`
   checked the Fourier number and nothing else. Measured before the change, each answering `Ok`
   on the device where the CPU refuses it by name:

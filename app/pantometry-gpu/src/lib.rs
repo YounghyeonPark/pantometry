@@ -109,6 +109,10 @@ pub struct GpuSolid {
     mirror_valid: std::cell::Cell<bool>,
     /// How many times the grid has been read back. See [`GpuSolid::readbacks`].
     readbacks: std::cell::Cell<usize>,
+    /// Which cells are void, from the block itself — the CPU domain's own mask, which its readings
+    /// skip, rather than a capacity of zero, which a solid cell of a substance with no thermal
+    /// properties also has until a step refuses it.
+    void: Vec<bool>,
     /// `mirror` as `f64` kelvin, for `sample_with`. Rebuilt on each sync rather than on each
     /// sample: a panel asks for one value per cell and would otherwise convert the grid per point.
     kelvin: std::cell::RefCell<Vec<f64>>,
@@ -323,6 +327,12 @@ impl GpuSolid {
             .zip(&rise)
             .fold(0.0, |total, (c, r)| total + c * *r as f64);
         let generates = source.iter().any(|w| *w != 0.0);
+        let void: Vec<bool> = {
+            let (nx, ny, _) = counts;
+            (0..n)
+                .map(|c| cpu.is_void(c % nx, (c / nx) % ny, c / (nx * ny)))
+                .collect()
+        };
         let sinks = (0..n)
             .filter(|&c| source[c] < 0.0 && capacity[c] > 0.0)
             .collect();
@@ -383,6 +393,7 @@ impl GpuSolid {
             mirror: std::cell::RefCell::new(mirror),
             mirror_valid: std::cell::Cell::new(true),
             readbacks: std::cell::Cell::new(0),
+            void,
         })
     }
 
@@ -489,20 +500,46 @@ impl GpuSolid {
         &self.gpu.shared.adapter
     }
 
-    /// Mean over every cell, summed **on the CPU in index order**.
+    /// Mean over the **solid** cells, summed on the CPU in index order, as `Solid3D`'s is: a void
+    /// holds a placeholder, not a temperature. `NaN` for a block with no solid cell.
     pub fn mean_temperature(&mut self) -> Temperature {
-        self.sync();
-        let cells = self.current();
-        let n = cells.len() as f64;
-        Temperature::from_si(self.reference + cells.iter().map(|v| *v as f64).sum::<f64>() / n)
+        Temperature::from_si(self.over_what_is_there().1)
     }
 
-    /// The hottest cell.
+    /// The hottest **solid** cell, as `Solid3D`'s is.
     pub fn peak_temperature(&mut self) -> Temperature {
-        self.sync();
-        Temperature::from_si(
-            self.reference + self.current().iter().fold(f32::MIN, |m, v| m.max(*v)) as f64,
-        )
+        Temperature::from_si(self.over_what_is_there().0)
+    }
+
+    /// Peak, mean and coldest, in kelvin, over the **solid** cells — the CPU domain's rule and its
+    /// folds.
+    ///
+    /// A void holds a placeholder, not a temperature, and the device's sit at the reference, or
+    /// wherever the bus's share took them, since the spread adds it to every cell. Taken over every
+    /// cell, a step both domains accepted — eight void cells in a corner, under solid cells taken
+    /// to 93.15 K — read a coldest of −280 °C here against −180 °C on the CPU, and a mean of
+    /// −180.46 °C against −180.00 °C.
+    ///
+    /// The mean is the reference and the mean deviation, summed in index order, which keeps the
+    /// digits a sum of absolute kelvin would spend on the offset. With no solid cell the mean is
+    /// `NaN`, the peak `f64::MIN` and the coldest `f64::MAX`, as the CPU's are.
+    fn over_what_is_there(&self) -> (f64, f64, f64) {
+        let cells = self.current();
+        let (sum, n, peak, coldest) = cells
+            .iter()
+            .zip(&self.void)
+            .filter(|(_, void)| !**void)
+            .map(|(d, _)| *d as f64)
+            .fold((0.0, 0usize, f64::MIN, f64::MAX), |(s, n, hi, lo), d| {
+                let t = self.reference + d;
+                (s + d, n + 1, hi.max(t), lo.min(t))
+            });
+        let mean = if n == 0 {
+            f64::NAN
+        } else {
+            self.reference + sum / n as f64
+        };
+        (peak, mean, coldest)
     }
 
     /// Bring the mirror up to date, from `&self`.
@@ -772,12 +809,10 @@ impl Domain for GpuSolid {
         false
     }
 
+    /// Peak, mean and coldest over the **solid** cells, as `Solid3D`'s are, what it has absorbed,
+    /// and what it generated when it has a source.
     fn readings(&self) -> Vec<Reading> {
-        let cells = self.current();
-        let n = cells.len().max(1) as f64;
-        let mean = self.reference + cells.iter().map(|v| *v as f64).sum::<f64>() / n;
-        let peak = self.reference + cells.iter().fold(f32::MIN, |m, v| m.max(*v)) as f64;
-        let coldest = self.reference + cells.iter().fold(f32::MAX, |m, v| m.min(*v)) as f64;
+        let (peak, mean, coldest) = self.over_what_is_there();
         let mut out = vec![
             Reading::new(&self.name, "peak", peak - 273.15, "C"),
             Reading::new(&self.name, "mean", mean - 273.15, "C"),
