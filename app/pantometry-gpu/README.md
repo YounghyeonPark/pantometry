@@ -189,6 +189,13 @@ refuses a panel kind it does not know rather than skipping it.
 readings** — which is how `coldest` was found missing from the device's four scalars, so a run on
 the device had been writing a CSV with a column absent and nothing saying it was absent.
 
+`tests/a_block_that_generates_or_takes_out.rs` does the same for a block with a source and one with
+a sink. The device's books counted the heat it held and not the heat it made, so every scene with a
+source was stopped as energy created while the CPU ran it, and `generated` was missing beside it.
+A step that took a cell below absolute zero, which the CPU refuses, answered `Ok`. A block that can
+take heat out — a sink, or the bus taking it — reads the grid back before and after each step to
+ask; one that takes nothing out does not pay for it.
+
 ## Why this is a different computation, not a faster one
 
 WGSL has no `f64`. This is single precision against the domain's double, so the two cannot agree —

@@ -658,6 +658,74 @@ protects nothing.
 
 ### Fixed
 
+- **No scene with a source could run on the device, and a step that took a cell below absolute
+  zero answered `Ok` there** (`pantometry-gpu`). `GpuSolid::ledger` recorded the heat the block
+  held and not the heat it made: the CPU domain's books are `stored + lost − supplied`, and the
+  device's were `stored`. Measured before the change:
+  - 4 W in two planes of a 12³ block of aluminium, 200 steps at half its limit: the CPU's books
+    moved by 2.3e-12 J, the device's from −3.8e-11 J to 0.966 J, the whole of what it generated;
+  - a scene with 30 W or 0.3 W in eight cells, `"device": "gpu"`: stopped as "energy created, a
+    relative change of 1.000e0 against a tolerance of 1.000e-4", where the CPU ran it. The test
+    that had a source stepped the block directly and compared temperatures, which were right;
+  - the device reported four scalars for a block with a source and the CPU five: `generated`
+    was missing, as `coldest` once was;
+  - a sink of 1000 W in the same eight cells, which the CPU refuses as "the heat taken out in this
+    step would take cell (0, 0, 0) below absolute zero", at −43.2 K, was stopped on the device as
+    **energy destroyed** — a reason true only because the books did not count what the sink took,
+    so fixing them alone would have let it run below 0 K.
+
+  What changed: the device's books carry `−supplied`, what the kernel adds of the block's sources
+  — `Σ Cᵢ·riseᵢ` over the `f32` rises it was given, times the `f32` step — and it reports
+  `generated` under the CPU's condition, a source anywhere other than zero. A step that can take
+  heat out, by a sink or by the bus, keeps the cells it found and reads the grid back after the
+  dispatch; a solid cell below 0 K — a sink, or any when the bus takes heat out, the CPU's cells —
+  is refused with the CPU's words, the cells are put back on the device, and the bus's share is
+  left on the bus and uncounted, as the CPU's is. A step that takes nothing out pays a compare.
+  `GpuSolid::generated_energy` is new, beside `absorbed_energy`.
+
+  Held by a new test of seven parts, in which only a missing device is a skip — a block or a scene
+  the device refuses on its own terms fails. The 30 W scene and a 3 W sink run on the device,
+  their block seen to be a `GpuSolid`, and read as the CPU reads them, scalar for scalar, within
+  8.7e-5 K: nine steps of some seven `f32` roundings of the largest deviation, 23.2 K; and
+  `generated` is `P·t` to two roundings to `f32`. The 1000 W sink is refused on the device with
+  the CPU's words, at the CPU's cell, within a millikelvin of its temperature. 4 W over 200 steps
+  moves the books by 8.9e-8 J of 0.966 J, inside a ceiling of 200 × 4 roundings of 2⁻²⁴. A step
+  refused at a sink away from the origin names cell (9, 4, 1) and leaves the cells, the field and
+  the books bit for bit, `generated` at zero, and the next step refused the same; 10 kJ taken out
+  by the bus after an accepted step is refused, left on the bus, and leaves the cells bit for bit
+  those of a twin that was never refused, and one joule is taken; a void in a corner, which holds a
+  placeholder, crossing 0 K under solid cells 100 K warmer is not refused, and is seen to cross.
+
+  unearned-pass-hunter found, of the first version: that a refused step left the cells the field
+  is drawn from at the step it refused — the mirror was marked current over a copy in kelvin built
+  from the download, so the field read −330.6 K where the cells were all at 293 K, now read back
+  again — and the test read only the mirror; skips that took any error for a missing device;
+  nothing to show the scenes ran on the device; restores tried only from a uniform start; and every
+  refusal naming cell (0, 0, 0), which every order of splitting an index reads alike.
+  numerics-reviewer found that the readings were compared at a thousandth of their value in
+  celsius, 0.02 K at 20 °C, wider than the 0.014 K the sink takes off the mean. A sabotage harness
+  of 22 cases caught every one exactly, by the 64 panic lines claimed of 20 pinned tests, the tree
+  clean before and after and each control seen to reach the device: the source left out of the
+  books, never counted or counted twice; `generated` not reported, reported for every block, or
+  only for a source above zero; nothing taken out asked, only the bus or only the sinks, the sinks
+  listed by the wrong sign, a void asked as a cell, the bus asked only of the sinks; the last cell
+  named, the deviation reported as the kelvin; a refused step not put back, put back in the mirror
+  and not on the device, its cells kept after the bus's share went in or from the mirror without
+  reading the device, the mirror marked current after it; the bus's share taken or counted before
+  the step stands; and the rise a per cent short, which the books follow and the readings see.
+
+  Near absolute zero the device answers to single precision: a cell at 0 K is a deviation of
+  about −293 K, which `f32` holds to 2⁻¹⁵ K, so one the CPU puts within 3.1e-5 K of 0 K can land
+  on either side of it there. The step's comment says so.
+
+  Not in this change, and the next one: the device asks none of the CPU's other refusals before a
+  step — a source, a step, the bus's heat or a cell that is not a number, a cell below 0 K at the
+  start (`"initial_c": -300` runs on the device at −300 °C), a substance no block can have. Found
+  on the way, separate: the device's `peak`, `mean` and `coldest` are taken over the void cells'
+  placeholders too, which the CPU leaves out: a step both accepted, eight void cells in a corner
+  under solid cells taken to 93.15 K, read a coldest of −280 °C on the device against −180 °C on
+  the CPU, and a mean of −180.46 °C against −180.00 °C.
+
 - **A scene's heater, beam, lamp or winding could be stated as a source of nothing, and ran as
   one without a word** (`pantometry-world`). A heater, a beam and a lamp clamp their watts and
   their reserve with `max(0.0)`, a winding its reserve, and the scene passed each straight

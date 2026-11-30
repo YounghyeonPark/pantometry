@@ -76,6 +76,19 @@ pub struct GpuSolid {
     capacity: Vec<f64>,
     reference: f64,
     absorbed: f64,
+    /// Joules the block generated for itself over the run, as the device made them. See
+    /// [`Domain::ledger`](GpuSolid::ledger).
+    supplied: f64,
+    /// The watts the device makes in a second, `Σ Cᵢ·riseᵢ` over the rises it was given: the
+    /// stated watts, each rounded to `f32` as the rise the kernel adds. Summed once, at
+    /// construction, because the rises are uploaded once.
+    made_watts: f64,
+    /// Whether any cell's source is other than zero, which is when the CPU domain reports what it
+    /// generated, and so when this does.
+    generates: bool,
+    /// The solid cells whose source is below zero: the cells a step can take below absolute zero
+    /// when the bus does not take heat out. The CPU domain's list, by the CPU domain's rule.
+    sinks: Vec<usize>,
     gpu: Context,
     /// The last state read back, as **deviations** from `reference`. See the crate docs.
     /// The block this mirrors, kept for one thing: [`ScalarField::at`].
@@ -271,6 +284,18 @@ impl GpuSolid {
             })
             .collect();
 
+        // What a second of the rises above makes, in joules, as the kernel adds them: `Cᵢ` times the
+        // `f32` rise, which is the stated watts to the rounding of that rise. A void cell has no
+        // capacity and no rise, and adds nothing.
+        let made_watts = capacity
+            .iter()
+            .zip(&rise)
+            .fold(0.0, |total, (c, r)| total + c * *r as f64);
+        let generates = source.iter().any(|w| *w != 0.0);
+        let sinks = (0..n)
+            .filter(|&c| source[c] < 0.0 && capacity[c] > 0.0)
+            .collect();
+
         // Zero, because the buffer holds `T - T0` and `T` starts uniform at `T0`. A block whose
         // cells already differ is uploaded below.
         let mut gpu = Context::new(n, 0.0, [&fx, &fy, &fz, &fm, &rise])?;
@@ -311,6 +336,10 @@ impl GpuSolid {
             capacity,
             reference,
             absorbed: 0.0,
+            supplied: 0.0,
+            made_watts,
+            generates,
+            sinks,
             gpu,
             mirror: std::cell::RefCell::new(mirror),
             mirror_valid: std::cell::Cell::new(true),
@@ -468,6 +497,13 @@ impl GpuSolid {
     pub fn absorbed_energy(&self) -> pantometry_core::units::Energy {
         pantometry_core::units::Energy::from_si(self.absorbed)
     }
+
+    /// Joules the block generated for itself over the run, as the device made them: the stated
+    /// watts, each rounded to the `f32` rise the kernel adds, times the `f32` steps it was given.
+    /// `Solid3D::generated_energy` on the device.
+    pub fn generated_energy(&self) -> pantometry_core::units::Energy {
+        pantometry_core::units::Energy::from_si(self.supplied)
+    }
 }
 
 impl Domain for GpuSolid {
@@ -494,15 +530,28 @@ impl Domain for GpuSolid {
             });
         }
 
+        // This step's share of the bus, looked at, and taken once the step stands, as the CPU domain
+        // takes it: a step refused below takes nothing.
+        let gained = bus.peek_share(HEAT, dt);
+        // **Whether anything can take a cell below absolute zero** — heat taken out, by the bus or
+        // by a sink — and, when it can, the cells as the step found them, to put back if it does
+        // not stand. Only such a step reads the grid back, before and after; one that takes nothing
+        // out pays a compare, as the CPU domain's does.
+        let taking_out = gained < 0.0 || !self.sinks.is_empty();
+        let before = if taking_out {
+            self.sync();
+            Some(self.mirror.get_mut().clone())
+        } else {
+            None
+        };
+
         // Placeless heat spreads evenly, as the CPU domain spreads it — a block has six faces and no
         // distinguished cell, so choosing one would invent a location the bus never carried. The
         // CPU domain adds it after its sweep, so that its film does not shed it in the step that
         // brings it; this block refuses films, air and clearances, and nothing in its step reads the
         // heat but conduction, to which a uniform rise gives nothing — so before the dispatch is
         // the same answer, to rounding, and saves a download.
-        let gained = bus.take_share(HEAT, dt);
         if gained != 0.0 {
-            self.absorbed += gained;
             self.sync();
             // Spread to a uniform **rise**, in proportion to each cell's capacity rather than in
             // equal joules — equal joules would warm the low-capacity material more and so would
@@ -525,15 +574,72 @@ impl Domain for GpuSolid {
         // into one scalar; the conductance form needs the step itself, because the coefficients
         // carry the rest. Passing the old scalar made the rise about eight hundred times too
         // large, and two hundred steps of that is a grid of `NaN`.
+        let seconds = dt.to_si() as f32;
         self.gpu
-            .dispatch(dt.to_si() as f32, [nx as u32, ny as u32, nz as u32]);
+            .dispatch(seconds, [nx as u32, ny as u32, nz as u32]);
         let _ = f;
         self.mirror_valid.set(false);
+
+        // **Heat taken out that takes a cell below absolute zero is refused**, and the block, its
+        // books and the bus are as the step found them — the CPU domain's rule, its words and its
+        // cells: the sinks, and every solid cell when the bus takes heat out. A sink of 1000 W in
+        // eight cells of aluminium took them to −43 K in a step the CPU refused, and here the
+        // step answered `Ok`; the audit then stopped the run as **energy destroyed**, a reason
+        // that was only true because the books below did not count what the sink took.
+        //
+        // **To single precision**, which near absolute zero is coarser than the CPU's answer: the
+        // buffer holds a cell at 0 K as a deviation of about −293 K, which `f32` resolves to 2⁻¹⁵ K,
+        // 3.1e-5 K, so a cell the CPU puts within that of 0 K can land on either side of it here.
+        // Asked of the outcome, as the CPU asks it, and not widened into a slack that would refuse
+        // what the CPU runs.
+        if let Some(before) = before {
+            self.sync();
+            let found = {
+                let cells = self.mirror.borrow();
+                let below =
+                    |c: usize| self.capacity[c] > 0.0 && self.reference + (cells[c] as f64) < 0.0;
+                let first = if gained < 0.0 {
+                    (0..cells.len()).find(|&c| below(c))
+                } else {
+                    self.sinks.iter().copied().find(|&c| below(c))
+                };
+                first.map(|c| (c, self.reference + cells[c] as f64))
+            };
+            if let Some((c, would)) = found {
+                // The front buffer is the one the dispatch wrote, and it is given back the cells it
+                // read: the step did not happen. **Read back again, not marked current**: the
+                // download above rebuilt the kelvin `cells` and the field are drawn from, and
+                // marking the mirror current left them at the refused step — measured, a field
+                // reading −330.6 K after a refusal whose cells were all at 293 K.
+                *self.mirror.get_mut() = before;
+                self.gpu.upload(self.mirror.get_mut());
+                self.mirror_valid.set(false);
+                let (i, j, k) = (c % nx, (c / nx) % ny, c / (nx * ny));
+                return Err(Violation::at(
+                    &self.name,
+                    format!(
+                        "the heat taken out in this step would take cell ({i}, {j}, {k}) below \
+                         absolute zero, to this many kelvin"
+                    ),
+                    would,
+                ));
+            }
+        }
+        let taken = bus.take_share(HEAT, dt);
+        debug_assert_eq!(
+            taken.to_bits(),
+            gained.to_bits(),
+            "the share looked at was not taken"
+        );
+        self.absorbed += taken;
+        // What the kernel added of the block's own sources, at the step it was given — `f32`
+        // seconds, as the dispatch was.
+        self.supplied += self.made_watts * seconds as f64;
         Ok(())
     }
 
-    /// Heat gained since the start, summed on the CPU.
-    /// **Two contributions, not their sum**, for the reason `Solid3D::ledger` states in full.
+    /// Heat gained since the start, summed on the CPU, less what the block generated for itself.
+    /// **Three contributions, not their sum**, for the reason `Solid3D::ledger` states in full.
     ///
     /// `Ledger` raises an entry's *scale* to the largest single contribution, and the audit judges a
     /// change against that scale. This recorded one entry — the net stored heat — and the buffer
@@ -546,6 +652,14 @@ impl Domain for GpuSolid {
     /// actually distributed — 0.242 J for one cell 100 K above its neighbours, rather than the
     /// nanojoule the two halves cancel to. The CPU domain learned the same thing from a source
     /// opening its books at exactly zero.
+    ///
+    /// **Less what it generated**, because the ledger is what the *bus* moved and a joule the block
+    /// made for itself never crossed it — `Solid3D`'s `stored + lost − supplied`, with nothing lost
+    /// here because nothing here sheds. Without it the books grew by the block's own output: 4 W in
+    /// a block of 12³ cells moved them from `−3.8e-11` to `0.966` J over 200 steps, and a scene of
+    /// 30 W or 0.3 W on the device was stopped as **energy created**, a relative change of 1.0,
+    /// while the CPU ran it. No scene with a source could run on the device; the test that had one
+    /// stepped the block directly and compared temperatures, which were right.
     fn ledger(&self) -> Ledger {
         let cells = self.current();
         let (up, down) =
@@ -563,6 +677,7 @@ impl Domain for GpuSolid {
         Ledger::new()
             .with(quantity::ENERGY, up)
             .with(quantity::ENERGY, down)
+            .with(quantity::ENERGY, -self.supplied)
     }
 
     fn books_balance(&self) -> bool {
@@ -578,7 +693,7 @@ impl Domain for GpuSolid {
         let mean = self.reference + cells.iter().map(|v| *v as f64).sum::<f64>() / n;
         let peak = self.reference + cells.iter().fold(f32::MIN, |m, v| m.max(*v)) as f64;
         let coldest = self.reference + cells.iter().fold(f32::MAX, |m, v| m.min(*v)) as f64;
-        vec![
+        let mut out = vec![
             Reading::new(&self.name, "peak", peak - 273.15, "C"),
             Reading::new(&self.name, "mean", mean - 273.15, "C"),
             // **`coldest`, which was missing.** The CPU reports four scalars and this reported
@@ -587,7 +702,14 @@ impl Domain for GpuSolid {
             // by reading either.
             Reading::new(&self.name, "coldest", coldest - 273.15, "C"),
             Reading::new(&self.name, "absorbed", self.absorbed, "J"),
-        ]
+        ];
+        // **`generated`, which was missing**, as `coldest` was: the CPU reports what a block made
+        // for itself whenever it has a source, and a run on the device wrote a report without the
+        // column. The CPU's condition, so the two runs of one scene have the same scalars.
+        if self.generates {
+            out.push(Reading::new(&self.name, "generated", self.supplied, "J"));
+        }
+        out
     }
 
     /// **The field the run draws.** Without this a scene run on the device had no picture at all.
