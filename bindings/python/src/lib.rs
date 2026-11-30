@@ -149,12 +149,42 @@ impl PySimulation {
     ///
     /// Order matters under the staggered schedules: a publisher added before its consumer is
     /// taken from on the same step rather than the next one.
+    ///
+    /// Both must be finite and zero or more, and either is refused by name otherwise. Zero is a
+    /// heater that is off, or a tank that is empty, and runs. They were clamped with `max(0.0)`, so
+    /// a heater of −5 W, `NaN` W or −∞ W delivered nothing and kept its 6 J, a reserve of −1 J or
+    /// `NaN` J ran as an empty tank — each answering as a working simulation — and `+∞` W paid the
+    /// whole tank out in the first step.
     fn add_heater(&mut self, name: &str, watts: f64, reserve_j: f64) -> PyResult<()> {
+        let fields = [
+            (
+                "watts",
+                watts,
+                "a heater's power",
+                "a source takes nothing out, and one without limit is no rate",
+            ),
+            (
+                "reserve_j",
+                reserve_j,
+                "the joules it spends",
+                "a tank below zero spends nothing, and one without limit leaves the audit nothing \
+                 to close",
+            ),
+        ];
+        // ASCII, as every other refusal here is: a Windows console shows an em dash as `?`.
+        for (field, value, what, why) in fields {
+            if !value.is_finite() || value < 0.0 {
+                return Err(PyValueError::new_err(format!(
+                    "{name:?}: {field} is {value}, and {what} must be finite and zero or more: \
+                     {why}"
+                )));
+            }
+        }
         self.push(name, |sim| {
             sim.with(Heater {
                 name: name.to_string(),
-                watts: watts.max(0.0),
-                reserve: reserve_j.max(0.0),
+                watts,
+                reserve: reserve_j,
             })
         })
     }

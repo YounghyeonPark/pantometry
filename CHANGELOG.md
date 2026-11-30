@@ -667,6 +667,34 @@ protects nothing.
 
 ### Fixed
 
+- **A heater added from Python could be a source of nothing, and ran as one** (`bindings/python`).
+  `Simulation.add_heater` clamped its `watts` and its `reserve_j` with `max(0.0)` — the same
+  defect the scene format's heater had, in the binding's own `Heater`. Measured before the
+  change, each feeding the README's 20 mm bar for 4 s:
+  - `watts` of −5, `nan` or `-inf`: the bar stayed at 293.15 K with all 6 J still in the tank;
+  - `reserve_j` of −1 or `nan`: an empty tank, the bar at 293.15 K;
+  - `watts` of `inf`: the whole 6 J paid out in the first step;
+  - `reserve_j` of `inf`: refused only by the audit, as "energy at simulation is not finite".
+
+  Python passes `float("nan")` and `float("inf")` as readily as any number, so every one of these
+  was a call somebody could make. Each is refused now with a `ValueError` naming the heater and
+  the field — `"element": watts is -5, and a heater's power must be finite and zero or more: a
+  source takes nothing out, and one without limit is no rate` — before anything is added, and
+  zero, a heater that is off or a tank that is empty, runs. ASCII, as every other refusal in the
+  binding is.
+
+  Held by a new test: each field at −5, −1e-300, `nan`, `inf` and `-inf` refused with its exact
+  words, the number in them read back as the one given, and nothing added, to the binding's names
+  or to the simulation; and beside a heater of 2 W whose 6 J arrive, to the closed form, zero
+  watts, minus zero watts and an empty tank each run 4 s with nothing arriving and the tank as it
+  was. unearned-pass-hunter found the first version's zero rows passing for a heater that
+  delivers nothing at all, and no case dropping the refusal of `nan` alone. A sabotage harness of
+  eleven cases — each built into a wheel, installed into a fresh environment and run test by
+  test, since the binding's own runner stops at its first failure — caught every one exactly, by
+  the 11 claimed lines of 15 pinned tests: either field unchecked; below zero, without limit, `nan`
+  alone or a rounding below zero let through; zero or minus zero refused; the two reasons swapped;
+  the words carrying the watts for the value; and the heater added before it is refused.
+
 - **The device read a void as a temperature** (`pantometry-gpu`). `GpuSolid`'s `peak`, `mean` and
   `coldest`, and its `mean_temperature` and `peak_temperature`, were taken over every cell; the
   CPU domain's skip the voids, which hold a placeholder and not a temperature. The device's voids

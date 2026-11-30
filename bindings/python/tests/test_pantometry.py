@@ -101,6 +101,69 @@ def test_the_mistakes_a_caller_will_make_are_named():
             assert fragment in str(e), f"{fragment!r} not in {e}"
 
 
+def test_a_heater_no_element_can_be_is_refused_by_name():
+    """Watts and a reserve that no heater can have are refused, naming the heater and the field.
+
+    They were clamped to zero. Measured before, each feeding the bar of `coupled` for 4 s: a heater
+    of -5 W, NaN W or -inf W left the bar at 293.15 K with its 6 J still in the tank, a reserve of
+    -1 J or NaN J ran as an empty tank, +inf W paid all 6 J out in the first step, and a reserve of
+    +inf J was refused only by the audit, as energy that is not finite.
+    """
+    nan, inf = float("nan"), float("inf")
+    because = {
+        "watts": "a heater's power must be finite and zero or more: a source takes nothing out, "
+                 "and one without limit is no rate",
+        "reserve_j": "the joules it spends must be finite and zero or more: a tank below zero "
+                     "spends nothing, and one without limit leaves the audit nothing to close",
+    }
+    for field, words in because.items():
+        for value in (-5.0, -1e-300, nan, inf, -inf):
+            sim = pantometry.Simulation()
+            given = {"watts": 2.0, "reserve_j": 6.0, field: value}
+            try:
+                sim.add_heater("element", **given)
+            except ValueError as e:
+                said = str(e)
+                head, tail = f'"element": {field} is ', f", and {words}"
+                assert said.startswith(head) and said.endswith(tail), f"{field} = {value}: {said}"
+                # The number between them is the one given, as Rust writes it.
+                back = float(said[len(head):-len(tail)])
+                assert back == value or (back != back and value != value), (
+                    f"{field} = {value} was reported as {back}"
+                )
+            else:
+                raise AssertionError(f"{field} = {value} was accepted")
+            # Nothing was added: not to the names the binding keeps, nor to the simulation, which
+            # is asked for the heater by name.
+            assert sim.domains == [], f"{field} = {value}: a refused heater was added"
+            try:
+                sim.reserve_j("element")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{field} = {value}: the simulation holds a refused heater")
+
+    # Zero is a heater that is off, or a tank that is empty, and runs, and so does minus zero,
+    # which is zero: nothing arrives, and what was in the tank stays there. Against a heater that
+    # does deliver, in the same bar, so "nothing arrived" is measured beside "6 J arrived".
+    capacity = pantometry.heat_capacity_j_per_k("aluminium", 0.020 * 1e-4)
+    for watts, reserve, arrives in ((2.0, 6.0, 6.0), (0.0, 6.0, 0.0), (-0.0, 6.0, 0.0),
+                                    (2.0, 0.0, 0.0)):
+        sim = pantometry.Simulation(schedule="multirate", conservation_tolerance=1e-9)
+        sim.add_heater("element", watts=watts, reserve_j=reserve)
+        sim.add_bar("bar", length_m=0.020, cells=41, area_m2=1e-4, initial_k=293.15)
+        start = sim.temperature("bar")
+        for _ in range(8):
+            sim.advance(0.5)
+        rise, want = sim.temperature("bar") - start, arrives / capacity
+        assert abs(rise - want) <= 1e-9 * max(want, 1e-300) or rise == want == 0.0, (
+            f"{watts} W, {reserve} J: the bar rose {rise} K where {want} K arrives"
+        )
+        assert sim.reserve_j("element") == reserve - arrives, (
+            f"{watts} W, {reserve} J: the tank holds {sim.reserve_j('element')} J"
+        )
+
+
 def test_the_ledger_is_readable():
     sim, _ = coupled()
     book = dict(sim.ledger())
