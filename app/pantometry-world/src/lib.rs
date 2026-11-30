@@ -522,6 +522,14 @@ fn default_tolerance() -> f64 {
     1e-6
 }
 
+/// Why a pump's pressure below zero is refused, by the build and by a stage alike.
+///
+/// A bed is pushed from its shower screen. Below zero the liquid runs back out through it, and the
+/// solute it carries is taken from the cells it leaves and added to nothing: measured, a shot at
+/// `-9` bar ran until the mass audit refused it with 7.3% of the bed's solute gone.
+const PUMP_WHY: &str = "below zero the shot runs backward, out through the shower screen with \
+                        solute the bed books nowhere";
+
 /// The revision this build writes, and the highest it can read.
 ///
 /// One, still. It goes to two the first time a change would make an existing file mean something
@@ -679,6 +687,14 @@ impl Scene {
                         "{who}: a stage sets watts to {value}, and a heater's power must be zero \
                          or more — a source takes nothing out, which a block's dissipation below \
                          zero does"
+                    ));
+                }
+                // A pump turned below zero ran the shot backward until the mass audit refused it
+                // as mass destroyed, which named the books and not the stage.
+                if field == "bar" && value < 0.0 {
+                    return Err(format!(
+                        "{who}: a stage sets bar to {value}, and a pump's pressure must be zero or \
+                         more — {PUMP_WHY}"
                     ));
                 }
                 if !stage.at_s.is_finite() || stage.at_s < 0.0 {
@@ -1177,7 +1193,8 @@ pub enum DomainSpec {
         watts: f64,
         /// Joules it has to spend: finite and zero or more.
         reserve_j: f64,
-        /// Gaussian waist, as a fraction of the boundary's span.
+        /// Gaussian waist, as a fraction of the boundary's span: a number above zero, or the
+        /// scene is refused.
         waist_fraction: f64,
     },
     /// Bodies under their own gravity: a central mass with satellites on circular orbits.
@@ -1350,7 +1367,8 @@ pub enum DomainSpec {
         grind_um: f64,
         /// Inter-particle void fraction after tamping. About 0.45.
         porosity: f64,
-        /// The pressure held across the bed.
+        /// The pressure held across the bed: finite and zero or more, or the scene is refused.
+        /// Zero is a pump that is off.
         bar: f64,
         /// Brew temperature, and the basket's own starting temperature unless `wall_c` says
         /// otherwise.
@@ -2712,6 +2730,18 @@ impl DomainSpec {
             } => {
                 DomainSpec::supply_fault(name, "watts", *watts, "a beam's power")?;
                 DomainSpec::supply_fault(name, "reserve_j", *reserve_j, "the joules it spends")?;
+                // `Beam` holds its waist to 1e-6 and above, `NaN` with it, so a waist no beam has
+                // ran as a beam that narrow: on 61 faces all of it landed on the middle one, and on
+                // 60, where no face's centre is the beam's, the profile was nothing at every centre
+                // and the kernel spread it evenly over all of them. `-0.08`, `0.08`'s Gaussian
+                // with a sign on it, ran as a beam 80,000 times narrower.
+                if waist_fraction.is_nan() || *waist_fraction <= 0.0 {
+                    return Err(format!(
+                        "{name}: waist_fraction is {waist_fraction}, and a beam's waist must be a \
+                         number above zero — the distance from its centre, as a fraction of the \
+                         boundary, at which it falls to 1/e², which no beam has at zero or below"
+                    ));
+                }
                 Box::new(Beam::new(
                     name.clone(),
                     Interface::uniform(onto.clone(), *faces, Area::from_si(face_area_mm2 * 1e-6)),
@@ -3057,6 +3087,14 @@ impl DomainSpec {
                 wall_c,
                 channel_porosity,
             } => {
+                // Below zero the shot ran backward until the mass audit refused it as mass
+                // destroyed; at `NaN` or either infinity the run panicked.
+                if !(bar.is_finite() && *bar >= 0.0) {
+                    return Err(format!(
+                        "{name}: bar is {bar}, and a pump's pressure must be finite and zero or \
+                         more — {PUMP_WHY}"
+                    ));
+                }
                 let mut p = pantometry::porous::Puck::new(
                     name.clone(),
                     pantometry::porous::Basket {

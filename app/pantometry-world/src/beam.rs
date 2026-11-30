@@ -36,7 +36,16 @@ impl Beam {
     /// A beam of `watts` with `reserve` joules to spend, landing on `boundary`.
     ///
     /// Each is clamped to zero below it, and `NaN` with it, as a heater's are; a scene refuses
-    /// both before it gets here, naming the field.
+    /// both before it gets here, naming the field. `waist_fraction` is held to `1e-6` and above,
+    /// `NaN` with it, so a waist no beam has runs as a beam that narrow, and a scene refuses one
+    /// that is not a number above zero, too.
+    ///
+    /// **A beam narrower than the faces it lands on is not drawn as one.** The profile is sampled
+    /// at each face's centre, and on an even count of faces no centre is the beam's: with every
+    /// centre more than about nineteen waists from it — any waist up to about 4.3e-4 of the span
+    /// on 60 faces — every sample underflows to zero, and the kernel spreads the joules evenly
+    /// over every face. On an odd count the middle face's centre is the beam's and takes all of
+    /// it, which is the right limit.
     pub fn new(
         name: impl Into<String>,
         boundary: Interface,

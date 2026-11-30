@@ -667,6 +667,51 @@ protects nothing.
 
 ### Fixed
 
+- **A puck's pump could pull, and a beam could have no width, and each ran as something else**
+  (`pantometry-world`). A scene passed a puck's `bar` and a beam's `waist_fraction` to their
+  domains unasked. Measured before the change:
+  - a puck of scene 18's basket at `-9` bar ran its shot backward — in through the outlet at the
+    brew temperature, out through the shower screen, `delivered` at −2.05 g — until the mass
+    audit refused the run as mass destroyed, 7.3% of the bed's solute gone out through the
+    screen and booked nowhere; at `-0.01` bar the same, 8.2e-5 of it;
+  - at `NaN`, `+∞` or `−∞` bar the run panicked, "min > max, or either was NaN";
+  - a stage turning the pump to `-9` bar at 10 s, with 4.11 g delivered, took 2.05 g of it back
+    before the audit refused the run the same way;
+  - a beam's `waist_fraction` of zero, below zero, `NaN` or `−∞` ran as a beam 1e-6 of the span
+    wide, which is what `Beam` holds it to: on a 20 mm bar of 61 faces all of its 0.4 J landed on
+    the middle face, and on 60, where no face's centre is the beam's, the kernel spread it evenly
+    over all of them. `-0.08`, `0.08`'s Gaussian with a sign on it, ran as a beam 80,000 times
+    narrower.
+
+  A puck's `bar` is refused at build unless finite and zero or more, and a stage below zero by
+  `check_stages`, naming the domain and the field, as a heater's watts are; zero, a pump that is
+  off, runs with nothing flowing. A beam's `waist_fraction` is refused unless a number above
+  zero; `+∞` runs, as the flat beam a waist grows toward.
+
+  Held by a new test: a puck at −5, −1e-300, `NaN`, `+∞` and `−∞` bar refused with its exact words,
+  as the second of two baskets after the scene runs as written; at zero and minus zero it runs five
+  frames with nothing flowing at any of them. A stage below zero refused alone, first and last; a
+  stage to zero, and to minus zero read back with its sign, stops the shot to the bit while the
+  other basket goes on. A beam's waist at 0, −0, −0.08, −1e-300, `NaN` and `−∞` refused on 61 faces
+  and on 60; 1e-300 and 1e-4 built; 0.08 run with its peak in the middle and its ends below half of
+  it, and `+∞` run flat to the bit. unearned-pass-hunter found no acceptance tested just above zero,
+  no stage at minus zero, a shape check a `NaN` cell passed, and the claim that a waist clamped to
+  1e-6 is no beam's shape, when on an odd count of faces it is the right one. A sabotage harness of
+  twenty-two cases caught every one exactly, by the 70 claimed lines of 15 pinned tests: each of the
+  three checks removed; a pump's pressure below zero, without limit or a rounding below zero let
+  through, zero or minus zero refused, and the pressure held above zero where the pump is built; a
+  stage below zero or a rounding below it let through, or refused only after another, a stage to
+  zero or to minus zero refused, every drive but watts held to zero or more, and a pump's stage
+  skipped where it is applied; a waist of zero or `NaN` let through, one without limit or a narrow
+  one refused, the words carrying it in `Debug`, the beam holding its waist to one, and the beam
+  landing without it.
+
+  Found on the way, separate: a beam narrower than about 4.3e-4 of its span, on an even count of
+  faces, lands as no beam: every face's centre is more than nineteen waists from it, every sample
+  underflows, and the kernel spreads the joules evenly over every face — at `1e-4` on 60 faces it
+  ran flat. And the library's `Puck` takes a drive below zero, `NaN` or infinite without a word: the
+  first is caught only by a simulation's mass audit, and the other two panic.
+
 - **A heater added from Python could be a source of nothing, and ran as one** (`bindings/python`).
   `Simulation.add_heater` clamped its `watts` and its `reserve_j` with `max(0.0)` — the same
   defect the scene format's heater had, in the binding's own `Heater`. Measured before the
