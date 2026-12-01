@@ -253,9 +253,7 @@ fn a_beam_of_a_waist_no_beam_has_is_refused_naming_it() {
             }
         }
 
-        // A waist just above zero is a beam, and builds. Not run here for its shape: a beam
-        // narrower than the faces it lands on is spread evenly over an even count of them, a
-        // separate defect `Beam::new` records.
+        // A waist just above zero is a beam, and builds.
         for value in [1e-300, 1e-4] {
             let mut s = beams(faces);
             *waist_of(&mut s.domains[2]) = value;
@@ -265,29 +263,42 @@ fn a_beam_of_a_waist_no_beam_has_is_refused_naming_it() {
         }
 
         // As written it runs, shaped: highest in the middle, the ends below half of that. A
-        // waist read as anything without limit would be flat.
-        match runs(beams(faces)) {
-            Err(e) => wrong.push(format!("{faces} faces as written was refused: {e}")),
-            Ok(frames) => {
-                let t = rises(&frames, faces);
-                let peak = t.iter().cloned().fold(f64::MIN, f64::max);
-                let middle = t[faces / 2].max(t[(faces - 1) / 2]);
-                println!(
-                    "  {faces} faces at 0.08: peak {peak} K, ends {} and {} K",
-                    t[0],
-                    t[faces - 1]
-                );
-                // Every cell a number first: the fold and `max` above each skip one that is not.
-                let shaped = t.iter().all(|x| x.is_finite())
-                    && middle == peak
-                    && t[0] < 0.5 * peak
-                    && t[faces - 1] < 0.5 * peak;
-                if !shaped {
-                    wrong.push(format!(
-                        "{faces} faces at 0.08: middle {middle} K, peak {peak} K, ends {} and {} K",
+        // waist read as anything without limit would be flat. So does one narrower than a face,
+        // which lands on the middle face, or half on each of the middle two: on 60 faces it was
+        // spread evenly over all of them until each face took the Gaussian integrated across it.
+        //
+        // The narrow one's peak is asked to be within the middle five cells and not on the
+        // middle one, because a bar heated on one cell ends with that cell below its neighbours:
+        // measured, on 61 faces the middle cell at 0.1129 K and its neighbours at 0.1384 K. That
+        // is the bar's, the same before and after this change, and not the beam's.
+        for (value, within) in [(0.08, 0.5), (1e-4, 2.5)] {
+            let mut s = beams(faces);
+            *waist_of(&mut s.domains[2]) = value;
+            match runs(s) {
+                Err(e) => wrong.push(format!("{faces} faces at {value} was refused: {e}")),
+                Ok(frames) => {
+                    let t = rises(&frames, faces);
+                    let peak = t.iter().cloned().fold(f64::MIN, f64::max);
+                    let at = t.iter().position(|x| *x == peak).unwrap_or(faces);
+                    let from_middle = (at as f64 - (faces - 1) as f64 / 2.0).abs();
+                    println!(
+                        "  {faces} faces at {value}: peak {peak} K at cell {at}, ends {} and {} K",
                         t[0],
                         t[faces - 1]
-                    ));
+                    );
+                    // Every cell a number first: the fold above skips one that is not.
+                    let shaped = t.iter().all(|x| x.is_finite())
+                        && from_middle <= within
+                        && t[0] < 0.5 * peak
+                        && t[faces - 1] < 0.5 * peak;
+                    if !shaped {
+                        wrong.push(format!(
+                            "{faces} faces at {value}: peak {peak} K at cell {at}, ends {} and {} \
+                             K",
+                            t[0],
+                            t[faces - 1]
+                        ));
+                    }
                 }
             }
         }

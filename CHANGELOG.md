@@ -667,6 +667,64 @@ protects nothing.
 
 ### Fixed
 
+- **A beam about as wide as a face landed as its centre's sample, and one narrower than a face, on
+  an even count of them, evenly over every face** (`pantometry-world`). `Beam` gave each face the
+  Gaussian's value at the face's centre, normalised — the kernel's `Flux::profiled`, whose shape
+  is documented as midpoint-accurate and is, while the beam is much wider than a face. Measured
+  before the change:
+  - at the shipped waist of 0.08 on 61 faces, scenes 05 and 14, the middle face took 0.70% more
+    than its integral; at 0.02, a waist about a face wide, 11.2% more;
+  - at a waist of one face, `1/61` on 61, the middle face took 0.787 of the joules, where the
+    normal puts erf(1/√2) = 0.683;
+  - on 60 faces, any waist up to about 4.3e-4 of the span left every face's centre more than
+    nineteen waists from the beam's, every sample underflowed to zero, and the kernel spread the
+    joules evenly over all 60 faces, where half belongs on each of the middle two.
+
+  Each face now takes the Gaussian integrated across it, a difference of `erf`s, or of `erfc`s on
+  a face out in a tail where two `erf`s near ±1 would round its share away, worked out once when
+  the beam is built. An edge is placed by the area on either side of it, each summed from its own
+  end: summed from one end only, 60 faces at a waist of 1e-4 put 0.5000000000062 on one of the
+  middle two, and from both ends a boundary that is its own mirror image gets mirror-image shares
+  to the bit. `erf` and `erfc` are `pantometry-forcefield`'s, which run on the kernel's `exp`, so a
+  beam's shares no longer pass through the platform's `exp` or `powi`. A waist of `+∞` is still
+  spread by area; a finite one, however wide, is integrated and lands flat to the rounding of its
+  edges. Scene 05's thumbnail is redrawn; scene 14's did not move.
+
+  Held by a new test, each share against the normal's `P(|Z| < z)` or `P(j < Z < j + 1)` quoted from
+  mpmath: the faces within ½, 1, 1½, 2, 2½ and 3σ of the centre on 61 and 60 faces; a boundary of
+  areas 3, 1, 1, 3 and one of 1, 1, 2, 4, which no mirror maps onto itself; faces from 5σ to 26σ
+  out, each to a relative bound, and every face above zero; a beam narrower than a face all on the
+  middle face of 61 and half on each of the middle two of 60, exactly, at waists down to the `1e-6`
+  `Beam` holds one to and at the subnormal, zero, negative, `NaN` and `−∞` ones it holds; mirror
+  faces equal to the bit on five boundaries at eight waists; `+∞` and `1e300` flat to their area's
+  share; and no face below zero on a boundary of areas 1, ε, 2.5 at 58,841 waists, 533 of which gave
+  its middle face a share below zero, −6.5e-17 at the first, without the clamp that holds a share at
+  zero — `erf` is good to 3.5 ulp and not monotone to the last bit, and measured, 45,127 of
+  6,000,000 neighbouring pairs of its inputs across [−0.6, 0.6] decrease. Every bound is derived
+  from the edges' rounding and `erfc`'s 3.5 ulp. The scene test of a beam's waist now runs one of
+  1e-4 through a scene too, which on 60 faces had come out flat. unearned-pass-hunter found the
+  `1e-6` floor reached by no input — `1e-300` lands the same without it — the `erfc` branches
+  reached by no assertion, the `+∞` case compared with the very function that produced it, and a
+  comment still calling the narrow beam a separate defect; numerics-reviewer found every boundary
+  its own mirror image, so a beam that took its faces in reverse passed, and the `1e300` bound's
+  argument false on the 3, 1, 1, 3 boundary. A sabotage harness of twenty cases caught every one
+  exactly, by the 108 claimed lines of 10 pinned tests: a face's centre sampled again; the edges
+  summed from one end, the right side taken as the span less the left, walked from the left or built
+  on mirrored indices; either tail's difference reversed, the tails taken by `erf`, the middle by
+  `erfc`, `erfc` only beyond five, or each tail in the other's form; the root two left out; each
+  face given its neighbour's edges; the shares not normalised, handed back in reverse, never paid,
+  or paid without the joules; a share below zero kept; a waist taken as it is given; and no shares
+  spread by face. The share below zero survived a first run, no boundary then tested having a face
+  narrow enough for `erf`'s rounding to cross, and is caught by the boundary of areas 1, ε, 2.5.
+
+  Found on the way, separate: a bar heated on one cell ends with that cell below its neighbours — a
+  beam all on the middle face of 61 left it at 0.1129 K and the two beside it at 0.1384 K, the same
+  before this change as after, and the cause is not measured. And the kernel's `Flux::profiled` is
+  still the centre sample it documents itself as: the library's `beam_hot_spot` example and
+  `beam_heats_where_it_lands` tests put a waist of 1 mm on 81 faces of 20 mm, about four faces,
+  where the midpoint rule's `h²/24σ²` puts the middle face about 1% over its integral; that is
+  derived, not measured.
+
 - **A puck's pump could pull, and a beam could have no width, and each ran as something else**
   (`pantometry-world`). A scene passed a puck's `bar` and a beam's `waist_fraction` to their
   domains unasked. Measured before the change:
