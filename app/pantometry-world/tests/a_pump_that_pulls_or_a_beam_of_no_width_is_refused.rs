@@ -267,11 +267,15 @@ fn a_beam_of_a_waist_no_beam_has_is_refused_naming_it() {
         // which lands on the middle face, or half on each of the middle two: on 60 faces it was
         // spread evenly over all of them until each face took the Gaussian integrated across it.
         //
-        // The narrow one's peak is asked to be within the middle five cells and not on the
-        // middle one, because a bar heated on one cell ends with that cell below its neighbours:
-        // measured, on 61 faces the middle cell at 0.1129 K and its neighbours at 0.1384 K. That
-        // is the bar's, the same before and after this change, and not the beam's.
-        for (value, within) in [(0.08, 0.5), (1e-4, 2.5)] {
+        // The narrow one's peak may be a cell off the middle, because the bar ends with its heated
+        // cell a hair below its neighbours: on 61 faces 0.14684 K against 0.14697 K, measured.
+        // That is a sawtooth the bar's explicit step keeps 0.99 of a substep at the Fourier number
+        // of 0.4978 the scheduler gives it, excited when the beam comes on and, most of it, when
+        // its 0.4 J reserve runs out at 0.1 s; at a Fourier number of 0.45 the middle cell stays
+        // the highest. So the middle is held to within 1% of the peak, and is 0.09% below it.
+        // It was 0.1129 K against 0.1384 K, 18% below, while the bar took each window's flux on
+        // its first substep, and a peak a cell off the middle cannot tell the two apart.
+        for (value, within) in [(0.08, 0.5), (1e-4, 1.0)] {
             let mut s = beams(faces);
             *waist_of(&mut s.domains[2]) = value;
             match runs(s) {
@@ -286,15 +290,18 @@ fn a_beam_of_a_waist_no_beam_has_is_refused_naming_it() {
                         t[0],
                         t[faces - 1]
                     );
+                    // The middle cell, or the colder of the middle two.
+                    let middle = t[(faces - 1) / 2].min(t[faces / 2]);
                     // Every cell a number first: the fold above skips one that is not.
                     let shaped = t.iter().all(|x| x.is_finite())
                         && from_middle <= within
+                        && peak - middle < 0.01 * peak
                         && t[0] < 0.5 * peak
                         && t[faces - 1] < 0.5 * peak;
                     if !shaped {
                         wrong.push(format!(
-                            "{faces} faces at {value}: peak {peak} K at cell {at}, ends {} and {} \
-                             K",
+                            "{faces} faces at {value}: peak {peak} K at cell {at}, the middle \
+                             {middle} K, ends {} and {} K",
                             t[0],
                             t[faces - 1]
                         ));

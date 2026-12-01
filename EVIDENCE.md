@@ -96,15 +96,25 @@ shape and rides upward on a mean that climbs forever, so the hot spot is permane
 lumped model's error in kelvin never shrinks; what shrinks is the *fraction*. The
 intuition that says it evens out eventually is about a bar heated once.
 
-And how often the domains talk is itself an error source — here the largest one, and the
-only one no conservation check can catch. A 10 ms coupling window on a bar whose own step
-is 0.44 ms delivers exactly the right joules and reads the peak temperature 12% low,
-because the bar spends most of each window relaxing with nothing arriving. Nothing is
-lost, nothing is created, both domains stay inside their stability limits, and the answer
-is still wrong. The only thing that finds it is a solution that never went through the
-coupling: `tests/beam_heats_where_it_lands.rs` computes one by quadrature from the
-steady-state energy balance, checks *that* against the exact `ṫL²/12α` for a point
-source, and then watches the coupled answer converge on it as the window shrinks.
+And how often the domains talk was, for a long time, recorded here as an error source in its
+own right — the largest one, and the only one no conservation check can catch. A 10 ms
+coupling window on a bar whose own step is 0.44 ms delivered exactly the right joules and read
+the peak temperature 12% low, because the bar spent most of each window relaxing with nothing
+arriving. Nothing was lost, nothing was created, both domains stayed inside their stability
+limits, and the answer was still wrong. The only thing that found it is a solution that never
+went through the coupling: `tests/beam_heats_where_it_lands.rs` computes one by quadrature from
+the steady-state energy balance and checks *that* against the exact `ṫL²/12α` for a point
+source. The test held the 12% between 8% and 16% and watched it shrink with the window.
+
+It was not the window's. The kernel had shared a lumped channel over a subcycling domain's
+substeps since the 26% that `Schedule::Multirate` records, and had no such share for a flux:
+`take_on` handed the bar the window's whole flux on its first substep. What gave it away was a
+scene: a bar of 61 cells heated on its middle face ended a 0.2 s run with that cell at
+0.1129 K and its neighbours at 0.1384 K, because at the Fourier number of 0.4978 the scheduler
+gives it a slug excites a sawtooth that keeps 0.99 of itself a substep and flips its sign. With
+`Exchange::take_share_on` the flux arrives in equal shares, and windows of 10, 1, 0.4 and
+0.2 ms settle to the same excess within 1.6e-10 of each other, 0.2613% above the reference —
+the grid's, which is what the window test now holds.
 
 And when a domain takes what arrives matters as much as how often it arrives. `Solid3D` put the
 bus's heat into its cells before its sweep read them, so its film shed a share `θ = dt·G/C` of the
@@ -122,8 +132,9 @@ first, from a uniform start its state after every step was the right one with on
 taken and nothing arriving, to the bit: a settled bar read every cell one step's arrival short,
 less its mean. Under constant power into the first of 16 cells the first gap carried
 `1 − F·n/(n − 1)` of its share, 0.467 at the limit, and the beam above read its settled hot spot
-1.04% low at a 0.5 ms window, where the heat after the sweep reads 0.19% and a window the bar
-takes in one step stops mattering at all. Every total was right throughout. The grid test's
+1.04% low at a 0.5 ms window, where the heat after the sweep read 0.19% low and a window the bar
+takes in one step stops mattering at all; with the flux shared over the substeps it reads the
+grid's 0.26% high. Every total was right throughout. The grid test's
 first-order convergence, which a comment put down to sampling, was that and its coupling window
 together: at a window each grid takes in a step, the gap shrinks by 3.96 a doubling.
 `tests/a_bar_takes_its_heat_after_its_sweep.rs` holds each gap to Fourier's law at every step up

@@ -384,6 +384,8 @@ pub struct Exchange {
     interval: f64,
     /// How much of `interval` is still unclaimed, per channel. See `take_share`.
     unclaimed_time: BTreeMap<&'static str, f64>,
+    /// The same, per spatial channel. See `take_share_on`.
+    unclaimed_time_on: BTreeMap<(String, &'static str), f64>,
     /// How many separate `take` calls each channel saw this step.
     ///
     /// Counted because the conservation audit structurally cannot see the failure it detects.
@@ -419,6 +421,24 @@ pub struct Exchange {
     /// both directions at once.
     taken_since_mark: BTreeMap<&'static str, f64>,
     published_since_mark: BTreeMap<&'static str, f64>,
+}
+
+/// How much of the interval a substep is owed, whatever the channel carries. See
+/// `Exchange::portion`.
+enum Portion {
+    /// All of what is on it: the interval is unknown, or this substep is the last of it.
+    Whole {
+        /// Whether this substep is the interval's last, which leaves no time unclaimed.
+        last: bool,
+    },
+    /// `h / left` of it, where `left` seconds of the interval were unclaimed before.
+    Part { h: f64, left: f64 },
+}
+
+/// `v·h/left` of every face: a substep's part of a flux, by the expression a plain channel's
+/// share uses. See `Exchange::take_share_on`.
+fn part_of(offered: &Flux, h: f64, left: f64) -> Flux {
+    Flux::from_faces(offered.per_face().iter().map(|v| v * h / left).collect())
 }
 
 /// What a substep is owed of a channel. See `Exchange::share_of`.
@@ -481,6 +501,8 @@ impl Exchange {
     /// Falls back to [`Exchange::take`] when the interval is unknown, so a domain written
     /// against this works unchanged under a bare `Exchange` and under
     /// [`Schedule::Staggered`], where it steps once and the share is the whole.
+    ///
+    /// For a flux on an interface, [`Exchange::take_share_on`].
     pub fn take_share(&mut self, channel: &'static str, dt: Time) -> f64 {
         match self.share_of(channel, dt) {
             Share::Whole { last } => {
@@ -517,27 +539,35 @@ impl Exchange {
     /// left after it. One reading for [`Exchange::take_share`] and [`Exchange::peek_share`], so
     /// what a domain looked at is what it is given.
     fn share_of(&self, channel: &'static str, dt: Time) -> Share {
+        match self.portion(self.unclaimed_time.get(channel).copied(), dt) {
+            Portion::Whole { last } => Share::Whole { last },
+            Portion::Part { h, left } => {
+                let amount = self.published.get(channel).copied().unwrap_or(0.0);
+                Share::Part {
+                    share: amount * h / left,
+                    left: left - h,
+                }
+            }
+        }
+    }
+
+    /// How much of the interval a substep of length `dt` is owed, given the time a channel has
+    /// left unclaimed (`None` when it has claimed none yet). One rule for lumped and spatial
+    /// channels, so a flux on one face is shared exactly as the same joules on a plain channel.
+    fn portion(&self, unclaimed: Option<f64>, dt: Time) -> Portion {
         let h = dt.to_si();
         if self.interval <= 0.0 || !h.is_finite() || h <= 0.0 {
-            return Share::Whole { last: false };
+            return Portion::Whole { last: false };
         }
-        let left = self
-            .unclaimed_time
-            .get(channel)
-            .copied()
-            .unwrap_or(self.interval);
+        let left = unclaimed.unwrap_or(self.interval);
         // The last substep asks for everything that is left, and gets it. Compared with a
         // slack of `1e-12` of the interval rather than exactly, because `n` substeps of `dt/n`
         // do not sum to `dt` in binary: three of a third leave a residue one ulp wide, and an
         // exact comparison misses the final share and strands it on the channel.
         if h >= left || left - h <= self.interval * 1e-12 {
-            return Share::Whole { last: true };
+            return Portion::Whole { last: true };
         }
-        let amount = self.published.get(channel).copied().unwrap_or(0.0);
-        Share::Part {
-            share: amount * h / left,
-            left: left - h,
-        }
+        Portion::Part { h, left }
     }
 
     /// Tell the bus what interval the current sweep covers, so [`Exchange::take_share`] can
@@ -545,6 +575,7 @@ impl Exchange {
     pub fn covering(&mut self, dt: Time) {
         self.interval = dt.to_si().max(0.0);
         self.unclaimed_time.clear();
+        self.unclaimed_time_on.clear();
         self.takers.clear();
         self.mark();
     }
@@ -591,6 +622,9 @@ impl Exchange {
     /// stepping a boundary that happens to be dark this step is not a fault. A face-count
     /// disagreement *is*, and is reported: the two sides do not share a discretisation, and
     /// the fix is [`Flux::resample`] at whichever side owns the decision.
+    ///
+    /// A domain that subcycles takes [`Exchange::take_share_on`] instead, for the reason
+    /// [`Exchange::take_share`] gives: this hands the first substep the whole interval's flux.
     pub fn take_on(
         &mut self,
         interface: &Interface,
@@ -622,9 +656,108 @@ impl Exchange {
         Ok(offered)
     }
 
-    /// Look at a spatial channel without taking it.
+    /// Look at a spatial channel without taking it: the whole interval's flux.
+    ///
+    /// A domain that subcycles reads [`Exchange::peek_share_on`], which is its substep's share and
+    /// what [`Exchange::take_share_on`] then gives it.
     pub fn peek_on(&self, interface: &Interface, channel: &'static str) -> Option<&Flux> {
         self.spatial.get(&(interface.name().to_string(), channel))
+    }
+
+    /// Take the share of an interface's channel that belongs to a substep of length `dt`.
+    ///
+    /// The spatial counterpart of [`Exchange::take_share`], and needed for the same reason:
+    /// [`Exchange::take_on`] empties the channel, so a domain subcycling under
+    /// [`Schedule::Multirate`] took a whole window's flux on its first substep and stepped the
+    /// rest with nothing arriving. A bar of 61 cells heated on its middle face, at the Fourier
+    /// number of 0.4978 the scheduler gives it, ended a 0.2 s run with that cell at 0.1129 K and
+    /// its neighbours at 0.1384 K, the slug's sawtooth flipping sign every substep; and the
+    /// library's beam read its settled hot spot 12% low at a 10 ms window. Shared, every
+    /// substep's arrival is the same.
+    ///
+    /// Each face is given `v·h/left` of what is on it, the expression and the time remaining
+    /// [`Exchange::take_share`] uses, so one face carries the joules a plain channel would to the
+    /// bit, and the last substep takes the remainder and leaves every face empty.
+    ///
+    /// Zeros when nothing is on offer, as [`Exchange::take_on`] returns; the time still passes.
+    /// A face-count disagreement is refused and leaves the bus as it was, the time included.
+    pub fn take_share_on(
+        &mut self,
+        interface: &Interface,
+        channel: &'static str,
+        dt: Time,
+    ) -> Result<Flux, Violation> {
+        let key = (interface.name().to_string(), channel);
+        match self.portion(self.unclaimed_time_on.get(&key).copied(), dt) {
+            Portion::Whole { last } => {
+                let flux = self.take_on(interface, channel)?;
+                if last {
+                    self.unclaimed_time_on.insert(key, 0.0);
+                }
+                Ok(flux)
+            }
+            Portion::Part { h, left } => {
+                let share = match self.spatial.get_mut(&key) {
+                    None => Flux::zeros(interface.faces()),
+                    Some(offered) => {
+                        if offered.faces() != interface.faces() {
+                            return Err(mismatch(
+                                &format!("take from {}/{channel}", interface.name()),
+                                interface.faces(),
+                                offered.faces(),
+                            ));
+                        }
+                        let share = part_of(offered, h, left);
+                        *offered = Flux::from_faces(
+                            offered
+                                .per_face()
+                                .iter()
+                                .zip(share.per_face())
+                                .map(|(on, taken)| on - taken)
+                                .collect(),
+                        );
+                        let total = share.total();
+                        *self.spatial_consumed.entry(key.clone()).or_insert(0.0) += total;
+                        *self.consumed.entry(channel).or_insert(0.0) += total;
+                        share
+                    }
+                };
+                self.unclaimed_time_on.insert(key, left - h);
+                Ok(share)
+            }
+        }
+    }
+
+    /// Look at the share [`Exchange::take_share_on`] would give a substep of length `dt`,
+    /// without taking it: the same joules on every face, to the bit, and the bus as it was.
+    ///
+    /// For a domain that can refuse its step after working it out, as
+    /// [`Exchange::peek_share`] is. Zeros when nothing is on offer, as the take gives, where
+    /// [`Exchange::peek_on`] gives `None`. Refuses a face-count disagreement as the take would,
+    /// in the take's words, so the refusal reads the same whichever of the two met it.
+    pub fn peek_share_on(
+        &self,
+        interface: &Interface,
+        channel: &'static str,
+        dt: Time,
+    ) -> Result<Flux, Violation> {
+        let key = (interface.name().to_string(), channel);
+        let Some(offered) = self.spatial.get(&key) else {
+            return Ok(Flux::zeros(interface.faces()));
+        };
+        if offered.faces() != interface.faces() {
+            return Err(mismatch(
+                &format!("take from {}/{channel}", interface.name()),
+                interface.faces(),
+                offered.faces(),
+            ));
+        }
+        Ok(
+            match self.portion(self.unclaimed_time_on.get(&key).copied(), dt) {
+                Portion::Whole { .. } => offered.clone(),
+                Portion::Part { h, left } => part_of(offered, h, left),
+            },
+        )
     }
 
     /// Channels that were published to but never taken from, with what is left on
@@ -763,6 +896,7 @@ impl Exchange {
         self.published.clear();
         self.spatial.clear();
         self.unclaimed_time.clear();
+        self.unclaimed_time_on.clear();
         self.takers.clear();
         self.mark();
     }
@@ -911,35 +1045,35 @@ pub enum Schedule {
     /// trajectory, so a limit that moves can divide a window differently from one iteration to the
     /// next. The plan used to come from the restored state and be the same in all of them.
     ///
-    /// # It does not refine a coupled quantity, and the audit cannot tell you
+    /// # It refines a coupled quantity only for a consumer that takes its share
     ///
-    /// Read this before choosing it for accuracy, because that is the obvious reason to and it
-    /// is the wrong one.
+    /// Read this before writing a domain that subcycles, because the audit cannot tell you.
     ///
     /// One domain is stepped to completion before the next. A quasi-static publisher is never
-    /// subcycled, so it puts a whole outer step's worth on the bus once; a subcycling consumer
-    /// then calls [`Exchange::take`] on its **first** substep and takes all of it. So every
-    /// joule of the interval is deposited at its beginning and decays for the rest of it, and
-    /// refining the substep does not move the answer toward the truth. Taking the limit of
-    /// `u ← u·gⁿ + (P·dt/C)·g^(n−1)` with `g = 1 − h/τ` as `n → ∞` gives
-    /// `u·e^(−dt/τ) + (P·dt/C)·e^(−dt/τ)`, which is not the solution: the error is first order
-    /// in the **outer** step and independent of the substep entirely.
+    /// subcycled, so it puts a whole outer step's worth on the bus once. A subcycling consumer
+    /// that calls [`Exchange::take`], or [`Exchange::take_on`] for a flux, takes all of it on
+    /// its **first** substep: every joule of the interval is deposited at its beginning and
+    /// decays for the rest of it, and refining the substep does not move the answer toward the
+    /// truth. Taking the limit of `u ← u·gⁿ + (P·dt/C)·g^(n−1)` with `g = 1 − h/τ` as `n → ∞`
+    /// gives `u·e^(−dt/τ) + (P·dt/C)·e^(−dt/τ)`, which is not the solution: the error is first
+    /// order in the **outer** step and independent of the substep entirely.
     ///
-    /// Measured on a lumped plate under a steady lamp, against the closed form: 26.2% low at a
-    /// 300 s outer step, 13.8% at 150 s, 7.1% at 75 s — *whatever* the substep count. At the
-    /// same outer step it is not reliably better than [`Schedule::Staggered`] and at a coarse
-    /// one it is worse, with the errors on opposite sides.
+    /// Measured that way on a lumped plate under a steady lamp, against the closed form: 26.2%
+    /// low at a 300 s outer step, 13.8% at 150 s, 7.1% at 75 s — *whatever* the substep count;
+    /// and on a bar under a beam, its hot spot 12% low at a 10 ms window. **Every one of those
+    /// runs passes the conservation audit at around 1e-12.** The total that crossed is exactly
+    /// right; only its distribution in time is wrong, and a [`Ledger`] has no representation for
+    /// *when*. This is the time-domain twin of the reason [`Exchange::audit_transfers`] had to
+    /// become a per-face check in space — a quantity moved to the wrong part of an interval
+    /// keeps its total, and conservation is blind to it.
     ///
-    /// **Every one of those runs passes the conservation audit at around 1e-12.** The total
-    /// that crossed is exactly right; only its distribution in time is wrong, and a [`Ledger`]
-    /// has no representation for *when*. This is the time-domain twin of the reason
-    /// [`Exchange::audit_transfers`] had to become a per-face check in space — a quantity moved
-    /// to the wrong part of an interval keeps its total, and conservation is blind to it.
-    ///
-    /// So: choose this for **stability**, which is what it delivers — a domain whose limit is a
-    /// hundredth of the frame no longer forces the frame to shrink. Choose the outer step for
-    /// **accuracy**, because that is what sets it. `crates/pantometry/tests/multirate_timing.rs`
-    /// pins the consequence.
+    /// So a subcycling consumer takes its substep's share: [`Exchange::take_share`], and
+    /// [`Exchange::take_share_on`] for a flux. Both fall back to the whole where nothing
+    /// subcycles, so they are right under every schedule. Taken that way the plate under
+    /// multirate is more than five times closer to its closed form than under staggered at a
+    /// 300 s outer step, and the bar settles the same at every window;
+    /// `crates/pantometry/tests/multirate_timing.rs` and
+    /// `crates/pantometry/tests/beam_heats_where_it_lands.rs` pin both.
     Multirate,
 }
 
@@ -1322,9 +1456,9 @@ impl Simulation {
             // domain went empty-handed because another had drained the channel. Declaration
             // order already decides who is offered what under a staggered schedule.
             //
-            // **The spatial channel has no check of this kind at all.** `take_on` hands a
-            // second consumer a zeroed `Flux` and never touches `takers`, so nothing here
-            // sees it; that gap is older than this code and is not closed by it.
+            // **The spatial channel has no check of this kind at all.** `take_on` and
+            // `take_share_on` hand a second consumer a zeroed `Flux` and never touch `takers`,
+            // so nothing here sees it; that gap is older than this code and is not closed by it.
             let plain = |t: &[(&'static str, f64, f64)], channel: &str| {
                 t.iter()
                     .find(|(c, _, _)| *c == channel)

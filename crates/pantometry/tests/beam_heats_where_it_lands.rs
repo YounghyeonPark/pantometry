@@ -17,9 +17,9 @@
 //!   coupling a model rather than an artefact of its mesh.
 //! - The settled shape matches a solution computed by quadrature from the steady-state
 //!   energy balance, which never went through the coupling at all.
-//! - And the coupling *interval* turns out to be the largest error source here. It is also
-//!   the one no conservation check can see: a 10 ms window delivers exactly the right joules
-//!   and reads the peak 12% low.
+//! - And the coupling *interval* does not move a constant beam's answer. It did, by 12% at a
+//!   10 ms window, and no conservation check could see it: the window delivered exactly the
+//!   right joules, all of them on the bar's first substep.
 //!
 //! # One expectation this file had to correct
 //!
@@ -449,13 +449,12 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     };
 
     // A coupling window of 0.5 ms, just over the bar's own 0.44 ms step, so the bar takes each
-    // in two substeps and the first takes the window's flux whole — `take_on` hands a flux over
-    // entire. The grid adds 0.26% to the excess, measured alone at windows of 0.2 ms and under,
-    // where the bar steps once a window and the error stops moving: +0.2613% at 0.2, 0.1 and
-    // 0.05 ms. Together they read 0.19% low here, so the window's own share is the difference,
-    // 0.45% low. The tolerance below is just over the larger of the two, so either alone passes
-    // it. It was 2%, while the bar conducted its heat in the step that brought it and this read
-    // 1.04% low. The test below is about what happens when the window is the larger error by far.
+    // in two substeps and each takes half the window's flux. The grid adds 0.26% to the excess,
+    // measured alone at windows of 0.2 ms and under, where the bar steps once a window: +0.2613%
+    // at 0.2, 0.1 and 0.05 ms, and +0.2613% here. The tolerance below is just over it. It was
+    // 0.5% while the first substep took the window's flux whole and this read 0.19% low, the
+    // window's 0.45% low against the grid's 0.26% high; and 2% before that, while the bar
+    // conducted its heat in the step that brought it and this read 1.04% low.
     let window = Time::ms(0.5);
     // Eight seconds, against a bar diffusion time L²/α of 5.8 s. The excess was measured
     // constant to twelve figures from six seconds on, so this is well past settled.
@@ -470,9 +469,12 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     let reference = quasi_steady_peak_above_mean(rate, alpha, SPAN, |u| {
         (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
     });
+    // Signed: the grid reads high and the slug read low, so an absolute bound of 0.3% passed both.
+    let off = first_excess / reference - 1.0;
     assert!(
-        (first_excess / reference - 1.0).abs() < 0.005,
-        "the settled shape must match the reference: {first_excess} K against {reference} K"
+        off > 0.0 && off < 0.003,
+        "the settled shape must match the reference, the grid's 0.26% above it: {first_excess} K \
+         against {reference} K"
     );
 
     // Settled, and it stays settled: another eight seconds doubles the mean and leaves the
@@ -506,87 +508,94 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     assert!(sim.bus().unclaimed().next().is_none());
 }
 
-/// **How often the domains talk is itself an error source, and here it is the largest one.**
+/// **How often the domains talk does not move a constant beam's answer, and it did by 12%.**
 ///
-/// The bar's own stability limit is 0.44 ms on this grid, so a 10 ms coupling window means it
-/// takes the whole window's heat on its first substep and then conducts for twenty-two
-/// substeps with nothing arriving. The energy is exactly right — the audit says so — but the
-/// profile spends most of each window relaxing, and the peak reads 12% low.
+/// The bar's own stability limit is 0.44 ms on this grid, so a 10 ms coupling window is
+/// twenty-three substeps. The bar took the whole window's heat on the first of them, by
+/// `take_on`, and conducted for twenty-two with nothing arriving; the energy was exactly right —
+/// the audit said so — and the peak read 12% low. This test said that was the coupling
+/// interval's own error and held it there, between 8% and 16%, and asked only that it shrink
+/// as the window did. It was the bar's: a lumped channel had been shared over the substeps by
+/// `take_share` since the 26% that `Schedule::Multirate` records, and the faces had not.
 ///
-/// Worth a test of its own because it is invisible to every check a conservative coupling
-/// normally gets. Nothing is lost, nothing is created, both domains are inside their
-/// stability limits, and the answer is still wrong. The only thing that catches it is
+/// Shared, a beam of constant power arrives the same on every substep, and the window has no
+/// error left to make: 10, 1, 0.4 and 0.2 ms settle to the same excess, 0.2613% above the
+/// reference, which is the grid's and is measured alone in the test above. A beam whose power
+/// changed within a window would still be read once a window, so the interval is still a
+/// choice; for a constant one it is not.
+///
+/// Worth a test of its own because what it caught is invisible to every check a conservative
+/// coupling normally gets. Nothing is lost, nothing is created, both domains are inside their
+/// stability limits, and the answer was still wrong. The only thing that catches it is
 /// comparing against a solution that never went through the coupling at all.
 #[test]
-fn the_coupling_interval_is_an_error_source_and_it_converges() {
+fn a_constant_beam_settles_the_same_whatever_the_coupling_interval() {
     let cells = 81;
     let waist = 1e-3;
     let alpha = Substance::aluminium_6061().diffusivity().unwrap().to_si();
 
-    let settled = |window_ms: f64| -> (f64, f64) {
+    // The settled mean and excess, and how many substeps the bar took the last window in.
+    let settled = |window_ms: f64| -> (f64, f64, u32) {
         let plate = bar(cells);
         let boundary = plate.boundary().unwrap().clone();
         let mut sim = Simulation::new(Schedule::Multirate)
             .with(beam_for(&boundary, waist * 1e3))
             .with(plate);
         // Eight seconds in every case, so only the window differs.
+        let mut substeps = 0;
         for _ in 0..(8.0 / (window_ms * 1e-3)).round() as usize {
-            sim.advance(Time::ms(window_ms))
+            let report = sim
+                .advance(Time::ms(window_ms))
                 .expect("energy is conserved whatever the window");
+            substeps = report
+                .substeps
+                .iter()
+                .find(|(name, _)| name == "bar")
+                .map_or(0, |(_, n)| *n);
         }
         let plate: &Bar1D = sim.domain_as("bar").unwrap();
         let mean = plate.mean_temperature().in_celsius() - 20.0;
         let excess = plate.temperature_at(cells / 2).in_celsius() - 20.0 - mean;
-        (mean, excess)
+        (mean, excess, substeps)
     };
 
-    let (mean, coarse) = settled(10.0);
-    let (mean_1ms, medium) = settled(1.0);
-    let (mean_02ms, fine) = settled(0.2);
+    // The finest window first: 0.2 ms, which the bar takes in one step, so nothing is shared
+    // and nothing can arrive in a slug. Every other window is held to it.
+    let (mean, fine, one) = settled(0.2);
+    assert_eq!(one, 1, "the bar was to take a 0.2 ms window in one step");
 
-    // Every window deposits the same total, to the last bit the audit can see. Which is the
-    // point of the test: the conserved quantity is right in all three and the distribution
-    // is not, so conservation was never going to catch this.
-    for (label, m) in [("1 ms", mean_1ms), ("0.2 ms", mean_02ms)] {
-        assert!(
-            (m / mean - 1.0).abs() < 1e-9,
-            "{label} must deposit the same total: {m} against {mean}"
-        );
-    }
-
+    // Every window deposits the same total, to the last bit the audit can see — which it did
+    // while the distribution was 12% wrong, so this was never going to catch it.
     let reference = quasi_steady_peak_above_mean(mean / 8.0, alpha, SPAN, |u| {
         (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
     });
-    let error = |v: f64| (v / reference - 1.0).abs();
-
+    let off = fine / reference - 1.0;
     assert!(
-        error(coarse) > 0.08 && error(coarse) < 0.16,
-        "a 10 ms window should read about 12% low, got {:.4}",
-        error(coarse)
-    );
-    assert!(
-        error(medium) < error(coarse) / 3.0,
-        "1 ms must be much better than 10 ms: {:.4} against {:.4}",
-        error(medium),
-        error(coarse)
-    );
-    assert!(
-        error(fine) < 0.005,
-        "a 0.2 ms window should be inside half a percent, got {:.4}",
-        error(fine)
+        off > 0.0 && off < 0.003,
+        "a 0.2 ms window should be the grid's 0.26% above the reference, got {off:.4}"
     );
 
-    // And once the bar takes a window in a single step, the window stops being an error at
-    // all: the bar adds its heat after its sweep, a forward step settles on its semi-discrete
-    // profile whatever the step, and 0.4 ms — one step at 0.91 of its limit — settles where
-    // 0.2 ms does. Measured 1.5e-10 apart, the rounding of marches 20 000 and 40 000 windows
-    // long, which an ulp at 294 K over the slowest mode's decay a step bounds at about 1e-9 of
-    // the excess. They were 7.0e-3 apart while the bar conducted its heat in the step that
-    // brought it, an error first order in the step.
-    let (_, one_step) = settled(0.4);
-    assert!(
-        (one_step / fine - 1.0).abs() < 1e-8,
-        "a window the bar takes in one step must not matter: {one_step} K at 0.4 ms against \
-         {fine} K at 0.2 ms"
-    );
+    // Twenty-three substeps a window, three, and one: the bar adds its heat after its sweep, a
+    // forward step settles on its semi-discrete profile whatever the step, and each substep's
+    // share is the same, so every window settles where 0.2 ms does. Measured 1.6e-10 apart at
+    // most, the rounding of marches 800 to 40 000 windows long, which an ulp at 294 K over the
+    // slowest mode's decay a step bounds at about 1e-9 of the excess. At 10 ms they were 12%
+    // apart while the first substep took the window whole, and 7.0e-3 apart at 0.4 ms while the
+    // bar conducted its heat in the step that brought it. The substep count is asked of each, so
+    // a scheduler that stopped subcycling could not pass this by never sharing anything.
+    for (window_ms, want) in [(10.0, 23), (1.0, 3), (0.4, 1)] {
+        let (m, excess, substeps) = settled(window_ms);
+        assert_eq!(
+            substeps, want,
+            "the bar was to take a {window_ms} ms window in {want} substeps"
+        );
+        assert!(
+            (m / mean - 1.0).abs() < 1e-9,
+            "{window_ms} ms must deposit the same total: {m} against {mean}"
+        );
+        assert!(
+            (excess / fine - 1.0).abs() < 1e-8,
+            "a {window_ms} ms window must settle where 0.2 ms does: {excess} K against {fine} K"
+        );
+    }
 }

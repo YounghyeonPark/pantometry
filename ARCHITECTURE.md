@@ -1054,7 +1054,9 @@ The most dangerous errors this workspace has found were all passed by the audit,
 the platform's specification rather than a feature backlog:
 
 - **The coupling window.** A 10 ms window delivered exactly the right joules and read the peak
-  temperature 12% low — the one error class no conservation check catches.
+  temperature 12% low — the one error class no conservation check catches. It was recorded as the
+  window's own error for as long as it stood, and was the bar taking the window's whole flux on
+  its first substep; shared over the substeps, a constant beam settles the same at every window.
 - **A collapsed convergence order.** Refining the grid halved the error instead of quartering it,
   which is what found both acoustic boundary defects; no single run could have.
 - **Rasterisation loss.** A rib finer than the grid does not fail, it disappears. `Loss` measures

@@ -420,6 +420,12 @@ would eventually refuse a run that was arithmetically fine. Even so the comparis
 of `1e-12` of the interval, because three substeps of a third do not sum to one in binary and an
 exact test misses the final share.
 
+**The fix stopped at the plain channel, and the faces kept the defect.** `take_on` still handed a
+subcycling bar a window's whole flux on its first substep, and the library's beam test held what
+that did — its hot spot 12% low at a 10 ms window — as the coupling interval's own error.
+`Exchange::take_share_on` is the same share face by face, by the same expression, so one face
+carries what a plain channel would to the bit; `Bar1D` takes its faces' heat with it.
+
 Two things the fix exposed, both mine:
 
 - **My first reference was wrong, and refining the step made the disagreement worse.** I compared

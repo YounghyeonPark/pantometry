@@ -796,8 +796,8 @@ impl Domain for Bar1D {
         if let Some((what, value)) = step_fault(dt).or_else(|| heat_fault(bus)) {
             return Err(Violation::at(&self.name, what, value));
         }
-        // On this bar's faces only: a flux on another grid is refused below as one, by `take_on`,
-        // and looked at here it would name a face the bar does not have.
+        // On this bar's faces only: a flux on another grid is refused below as one, by
+        // `peek_share_on`, and looked at here it would name a face the bar does not have.
         let offered = self.boundary.as_ref().and_then(|b| {
             bus.peek_on(b, HEAT)
                 .filter(|flux| flux.faces() == b.faces())
@@ -836,16 +836,22 @@ impl Domain for Bar1D {
 
         let capacity = self.cell_capacity();
 
-        // Heat that knows where it landed, on another grid: refused by the take that would read
-        // it, which leaves it where it was offered, before anything else is taken. It came second
-        // once, after the lumped share had gone into cell 0, so a step refused for a flux on the
-        // wrong grid kept the share it had already taken.
-        if let Some(boundary) = self.boundary.as_ref() {
-            let offered = bus.peek_on(boundary, HEAT);
-            if offered.is_some_and(|flux| flux.faces() != boundary.faces()) {
-                return bus.take_on(boundary, HEAT).map(|_| ());
-            }
-        }
+        // Heat that knows where it landed: this step's share of it, face by face. On another grid
+        // it is refused by the look that would read it, which leaves it where it was offered,
+        // before anything else is taken. It came second once, after the lumped share had gone
+        // into cell 0, so a step refused for a flux on the wrong grid kept the share it had
+        // already taken.
+        //
+        // A share, and not the whole window's flux, because the bar subcycles: it took the whole
+        // on its first substep once, and stepped the rest with nothing arriving. At the Fourier
+        // number of 0.4978 the scheduler gives it, a slug on one face excites a sawtooth that
+        // keeps 0.99 of itself a substep and flips its sign, so a bar of 61 cells heated on its
+        // middle face for 0.2 s ended with that cell at 0.1129 K and its neighbours at
+        // 0.1384 K, and one substep later the other way round.
+        let arriving = match self.boundary.as_ref() {
+            Some(boundary) => Some(bus.peek_share_on(boundary, HEAT, dt)?),
+            None => None,
+        };
         // Lumped heat has no place, so it goes into the first cell — where a surface
         // absorbing light would put it, if the bar knew where the surface was. This step's
         // share of it: the bar subcycles hard under `Schedule::Multirate`, and taking the whole
@@ -877,8 +883,7 @@ impl Domain for Bar1D {
         // exactly. `ThermalNetwork` met the same thing on its first joint and says so beside its
         // own source.
         self.cells[0] += gained / capacity;
-        let arriving = self.boundary.as_ref().and_then(|b| bus.peek_on(b, HEAT));
-        if let Some(flux) = arriving {
+        if let Some(flux) = arriving.as_ref() {
             for (cell, joules) in self.cells.iter_mut().zip(flux.per_face()) {
                 *cell += joules / capacity;
             }
@@ -890,7 +895,7 @@ impl Domain for Bar1D {
         // share and each face its own: the sweep alone, within its limit, is an average of
         // temperatures that are not below zero.
         let taken_out =
-            |i: usize| (i == 0 && gained < 0.0) || arriving.is_some_and(|flux| flux.at(i) < 0.0);
+            |i: usize| (i == 0 && gained < 0.0) || arriving.as_ref().is_some_and(|f| f.at(i) < 0.0);
         if let Some(i) = (0..self.cells.len()).find(|&i| taken_out(i) && self.cells[i] < 0.0) {
             let would = self.cells[i];
             self.cells = previous;
@@ -906,7 +911,7 @@ impl Domain for Bar1D {
         // Taken in the order they were taken before the step could refuse, the faces' first, so
         // the bus counts what it gave in the order it always did.
         let landed = match self.boundary.as_ref() {
-            Some(boundary) => Some(bus.take_on(boundary, HEAT)?),
+            Some(boundary) => Some(bus.take_share_on(boundary, HEAT, dt)?),
             None => None,
         };
         self.absorbed += bus.take_share(HEAT, dt);

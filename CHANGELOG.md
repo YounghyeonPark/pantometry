@@ -23,6 +23,14 @@ protects nothing.
 
 ### Added
 
+- **`Exchange::take_share_on` and `Exchange::peek_share_on`** (`pantometry-core`): a substep's
+  share of a flux on an interface, face by face, the counterparts of `take_share` and `peek_share`
+  for a domain that subcycles under `Schedule::Multirate`. Each face is given `v·h/left` against
+  the time left in the window, the expression a plain channel's share uses, so one face carries
+  what a plain channel would to the bit and the last substep takes the remainder; the look is the
+  take, to the bit, and moves nothing. Zeros when nothing is on offer, and the time still passes; a
+  flux on another grid is refused and costs no time. `Bar1D` takes its faces' heat with it.
+
 - **`Solid3D::refusal`** (`pantometry-thermal`): what a block's step refuses before anything in it
   moves, for a step of `dt` with `bus` waiting and the cells a caller holds, or `None` — the first
   of a number no block can have, a step or a heat that is not a number, a cell nothing can be at,
@@ -666,6 +674,28 @@ protects nothing.
       holds erfc to 3.5 ulp at its 438 reference points, and fails only the table test.
 
 ### Fixed
+
+- **A subcycling bar took a whole window's heat on its faces on its first substep, and the library
+  called what that did the coupling window's own error** (`pantometry-core`, `pantometry-thermal`).
+  The bus shared a plain channel over a subcycling domain's substeps, by `take_share`, and had no
+  share for a flux: `Bar1D` took its faces' heat by `take_on`, which empties the channel, so the
+  first substep of every window was given all of it and the rest stepped with nothing arriving.
+  Nothing was lost, so no audit could see it. At the Fourier number of 0.4978 the scheduler gives a
+  bar, the slug excites a sawtooth that keeps 0.99 of itself a substep and flips its sign: a bar of
+  61 cells heated on its middle face for 0.1 s and left 0.1 s more ended with that cell at
+  0.1129 K and its neighbours at 0.1384 K, and one substep later the other way round.
+  `beam_heats_where_it_lands.rs` read its settled hot spot 12% low at a 10 ms window and held that,
+  between 8% and 16%, as what a coupling interval costs; ARCHITECTURE.md and EVIDENCE.md said the
+  same. Windows of 10, 1, 0.4 and 0.2 ms now settle to the same excess within 1.6e-10 of each
+  other, 0.2613% above the quadrature reference, which is the grid's, and the test holds them
+  together within 1e-8; the 0.5 ms test's tolerance falls from 0.5% to 0.3%. Under the scheduler,
+  every gap of a bar fed an uneven profile on its faces settles where Fourier's law puts it within
+  1e-10 K, in 4 substeps a window and in 101, where the whole-window take left the worst gap
+  6.9e-3 K and 1.6e-2 K off. Scene 05's middle cell ends at 0.14684 K against 0.14697 K, a sawtooth
+  left by the beam's reserve running out rather than by its arrival, and its tile is redrawn.
+  Twenty-one sabotages of the share and of the bar's use of it: nineteen fail exactly the tests
+  claimed, each with its claimed panic line, and two survive as predicted, because no test takes
+  again after a window's last substep or clears the offers under a bar heated on its faces.
 
 - **A beam about as wide as a face landed as its centre's sample, and one narrower than a face, on
   an even count of them, evenly over every face** (`pantometry-world`). `Beam` gave each face the

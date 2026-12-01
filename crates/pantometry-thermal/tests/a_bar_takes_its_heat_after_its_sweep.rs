@@ -34,7 +34,7 @@ use pantometry_core::units::{
     Area, Density, Length, SpecificHeat, Temperature, ThermalConductivity, ThermalExpansion, Time,
 };
 use pantometry_core::{
-    Domain, Exchange, Flux, Kind, Ledger, Schedule, Simulation, Substance, Violation,
+    Domain, Exchange, Flux, Interface, Kind, Ledger, Schedule, Simulation, Substance, Violation,
 };
 use pantometry_thermal::{Bar1D, HEAT};
 
@@ -256,6 +256,95 @@ fn under_the_scheduler_each_substep_settles_with_its_share() {
          share",
         got[0] / want[0]
     );
+}
+
+/// A heater paying constant power onto the bar's faces, a window's worth once a window, each face
+/// its own.
+struct FaceHeater {
+    boundary: Interface,
+    watts: Vec<f64>,
+    paid: f64,
+}
+
+impl Domain for FaceHeater {
+    fn name(&self) -> &str {
+        "face heater"
+    }
+    fn kind(&self) -> Kind {
+        Kind::QuasiStatic
+    }
+    fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+        let joules: Vec<f64> = self.watts.iter().map(|w| w * dt.to_si()).collect();
+        let flux = Flux::from_faces(joules);
+        self.paid += flux.total();
+        bus.publish_on(&self.boundary, HEAT, &flux)
+    }
+    fn ledger(&self) -> Ledger {
+        Ledger::new().with(quantity::ENERGY, -self.paid)
+    }
+    fn checkpoint(&mut self) {}
+    fn restore(&mut self) {}
+    fn supports_restore(&self) -> bool {
+        true
+    }
+}
+
+/// **Under the scheduler, on the faces.** The heater publishes a window's flux at once and the bar
+/// takes the window in substeps, each of which must take its share of every face and add it after
+/// its own sweep: the gaps then settle where Fourier's law puts them, as they do stepped by hand.
+///
+/// The bar took the window's whole flux on its first substep, by `take_on`, while a plain channel
+/// had been shared by `take_share` all along: a bar of 61 cells heated on its middle face, at the
+/// Fourier number of 0.4978 the scheduler gave it, ended a 0.2 s run with that cell at 0.1129 K and
+/// its neighbours at 0.1384 K. Here the worst gap was off by 6.9e-3 K in four substeps and by
+/// 1.6e-2 K in a hundred and one, measured, the window's whole flux arriving with each window and
+/// conducted for the rest of it with nothing arriving.
+#[test]
+fn heat_on_the_faces_under_the_scheduler_settles_with_each_substeps_share() {
+    let n = 21;
+    let watts: Vec<f64> = (0..n).map(|i| 0.01 * (1 + (3 * i) % 8) as f64).collect();
+    let want = by_fouriers_law(&watts);
+    // Four substeps of 0.875 of the limit, and a hundred and one of 0.995, which is the
+    // scheduler's habit: it divides a window into the fewest substeps the limit allows.
+    let mut misses = Vec::new();
+    for (limits, substeps) in [(3.5, 4u32), (100.5, 101)] {
+        let plate = bar(n);
+        let boundary = plate.boundary().expect("it was exposed").clone();
+        let window = Time::from_si(limits * step_at(1.0));
+        let mut sim = Simulation::new(Schedule::Multirate)
+            .with(FaceHeater {
+                boundary,
+                watts: watts.clone(),
+                paid: 0.0,
+            })
+            .with(plate);
+        let fraction = limits / substeps as f64;
+        for _ in 0..settling_steps(n, fraction / 2.0).div_ceil(substeps as usize) {
+            sim.advance(window).expect("the books balance");
+        }
+        let report = sim.advance(window).expect("the books balance");
+        // And the heater once, so the window's flux is offered whole, at its start.
+        assert!(
+            report.substeps.contains(&("bar".to_string(), substeps))
+                && report.substeps.contains(&("face heater".to_string(), 1)),
+            "the bar was to take the window in {substeps} substeps and the heater in one: {:?}",
+            report.substeps
+        );
+        assert!(
+            sim.bus().unclaimed().next().is_none(),
+            "the bar took everything it was offered"
+        );
+        let bar: &Bar1D = sim.domain_as("bar").expect("the bar is there");
+        misses.push((substeps, worst(&gaps(bar), &want)));
+    }
+    // Both measured before either is judged, so a failure reports the two.
+    for &(substeps, miss) in &misses {
+        assert!(
+            miss < SETTLED,
+            "under the scheduler, the worst gap off Fourier's law at each substep count is \
+             {misses:?} K; {substeps} substeps a window is over {SETTLED:e}"
+        );
+    }
 }
 
 /// **A slug.** One step at the limit that brings heat, on its plain channel and on its faces, is
