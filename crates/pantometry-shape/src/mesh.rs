@@ -155,6 +155,51 @@ impl Mesh {
         &self.triangles
     }
 
+    /// The same mesh turned `degrees` about `axis` through the **origin of its coordinates**,
+    /// right-handed — the point the file it was read from is drawn about, which is where a CAD
+    /// tool puts a part's own origin.
+    ///
+    /// The turn a [`Primitive`](crate::Primitive) takes, through the same arithmetic, so a box read
+    /// from a file and the same box stated by its dimensions turn onto the same cells; a right
+    /// angle is exact, and a vertex on whole millimetres stays on them. **A closed mesh stays
+    /// closed**: [`Mesh::is_closed`] matches vertices by their bits, and two copies of one vertex
+    /// go through one function and come out as one again.
+    ///
+    /// Refuses an axis of zero length or one that is not a number, and an angle that is not a
+    /// number, as [`Primitive::turned`](crate::Primitive::turned) does.
+    pub fn turned(self, axis: DVec3, degrees: f64) -> Result<Mesh, String> {
+        let turn = crate::turn::Turn::new(axis, degrees)?;
+        Ok(self.map(|v| turn.apply(v)))
+    }
+
+    /// The same mesh moved by `by`, every vertex the same distance — where a part goes in an
+    /// assembly when its file was drawn about its own origin.
+    ///
+    /// Refuses a distance that is not a number. Closed stays closed, for the reason
+    /// [`Mesh::turned`] gives.
+    pub fn moved(self, by: LengthVec) -> Result<Mesh, String> {
+        let d = by.to_si();
+        if !d.is_finite() {
+            return Err(format!("a move must be finite, is {d:?} m"));
+        }
+        Ok(self.map(|v| v + d))
+    }
+
+    /// Every vertex through `f`, winding kept.
+    fn map(self, f: impl Fn(DVec3) -> DVec3) -> Mesh {
+        Mesh {
+            triangles: self
+                .triangles
+                .into_iter()
+                .map(|t| Triangle {
+                    a: f(t.a),
+                    b: f(t.b),
+                    c: f(t.c),
+                })
+                .collect(),
+        }
+    }
+
     /// The axis-aligned bounds, as `(low, high)`.
     ///
     /// `None` for a mesh with no triangles, because the bounds of nothing are not a box at the origin.

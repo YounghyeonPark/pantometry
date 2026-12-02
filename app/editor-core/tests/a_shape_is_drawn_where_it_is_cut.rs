@@ -264,3 +264,46 @@ fn a_hole_in_a_scene_that_does_not_build_leaves_its_cells_unknown() {
         "a block nothing can empty is solid throughout"
     );
 }
+
+/// **A placed part is drawn where it was placed.** The cube, `10..50` mm on every axis in its file,
+/// turned a quarter about z — `(x, y) → (−y, x)`, so `−50..−10` along x and `10..50` along y —
+/// then moved by `(50, −10, −10)` mm, which lands it on `0..40` on every axis, inside a 40 mm block
+/// from the origin. Its drawn surface spans exactly that, where its cells are; drawn from the file
+/// it would span `10..50`, and unturned and moved, `60..100` along x.
+#[test]
+fn a_placed_part_is_drawn_where_it_was_placed() {
+    let text = r#"{
+  "title": "a placed cube", "duration_s": 0.001, "frames": 2,
+  "domains": [
+    { "kind": "block", "name": "b", "cells": [20, 20, 20], "cell_mm": 2.0, "initial_c": 20.0,
+      "parts": [{ "stl": "cube.stl", "material": "aluminium",
+                  "turns": [{ "axis": [0.0, 0.0, 1.0], "degrees": 90.0 }],
+                  "at_mm": [50.0, -10.0, -10.0] }] }
+  ]
+}"#;
+    let c = check(text, &Cube);
+    assert!(c.error.is_none(), "the scene did not build: {:?}", c.error);
+    let part = c
+        .meshes
+        .iter()
+        .find(|m| m.site == "b/parts[0]")
+        .expect("the part is drawn");
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for t in &part.triangles {
+        for p in t {
+            for a in 0..3 {
+                low[a] = low[a].min(p[a]);
+                high[a] = high[a].max(p[a]);
+            }
+        }
+    }
+    for a in 0..3 {
+        assert!(
+            low[a].abs() < 1e-12 && (high[a] - 0.040).abs() < 1e-12,
+            "axis {a}: drawn from {} to {} m, not 0 to 0.040",
+            low[a],
+            high[a]
+        );
+    }
+}

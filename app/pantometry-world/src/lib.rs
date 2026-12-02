@@ -3594,10 +3594,9 @@ impl DomainSpec {
                     for (n, part) in parts.iter().enumerate() {
                         let site = format!("{name}/parts[{n}]");
                         let bytes = files.bytes(&part.stl).map_err(|e| format!("{site}: {e}"))?;
-                        meshes.push(
-                            pantometry::shape::Mesh::from_stl(&bytes)
-                                .map_err(|e| format!("{site}: {}: {e}", part.stl))?,
-                        );
+                        // Placed before the grid's corner is taken from them: with
+                        // `grid_origin: "parts"` the corner is the assembly's, not the files'.
+                        meshes.push(part.placed(&bytes).map_err(|e| format!("{site}: {e}"))?);
                     }
                     let [ox, oy, oz] = grid_origin.resolve(&meshes);
                     origin = LengthVec::from_si(glam::DVec3::new(ox, oy, oz));
@@ -4127,7 +4126,9 @@ impl DomainSpec {
 /// ```json
 /// "parts": [
 ///   { "stl": "bracket.stl", "material": "aluminium" },
-///   { "stl": "insert.stl",  "material": "copper" }
+///   { "stl": "insert.stl",  "material": "copper" },
+///   { "stl": "bracket.stl", "material": "aluminium",
+///     "turns": [{ "axis": [0.0, 0.0, 1.0], "degrees": 180.0 }], "at_mm": [120.0, 40.0, 0.0] }
 /// ]
 /// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -4137,6 +4138,41 @@ pub struct PartSpec {
     pub stl: String,
     /// What the part is made of: a catalogue name or one of [`Scene::materials`].
     pub material: String,
+    /// Turns, applied in order, each about a world axis through the **file's origin** — the point
+    /// a CAD tool draws a part about. Absent is none. The same turns a [`ShapeSpec`] takes, through
+    /// the same function, so a right angle is exact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
+    /// Where the file's origin goes, in millimetres, after the turns. Absent is where it is.
+    ///
+    /// **What lets one file be two parts**: the same bracket at two places is the same STL named
+    /// twice with two `at_mm`, where before it was two files that had to be kept the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_mm: Option<[f64; 3]>,
+}
+
+impl PartSpec {
+    /// The part as it sits in the assembly: the STL in `bytes` read, turned and moved.
+    ///
+    /// **The one place a part is placed**, and the builder and every picture of it call it: the
+    /// cells and the surface drawn over them have to agree to the bit, and two copies of a
+    /// placement is how they come to disagree by one.
+    pub fn placed(&self, bytes: &[u8]) -> Result<pantometry::shape::Mesh, String> {
+        let mut mesh =
+            pantometry::shape::Mesh::from_stl(bytes).map_err(|e| format!("{}: {e}", self.stl))?;
+        for (n, t) in self.turns.iter().enumerate() {
+            let [x, y, z] = t.axis;
+            mesh = mesh
+                .turned(glam::DVec3::new(x, y, z), t.degrees)
+                .map_err(|e| format!("turns[{n}]: {e}"))?;
+        }
+        if let Some([x, y, z]) = self.at_mm {
+            mesh = mesh
+                .moved(LengthVec::from_si(glam::DVec3::new(x, y, z) * 1e-3))
+                .map_err(|e| format!("at_mm: {e}"))?;
+        }
+        Ok(mesh)
+    }
 }
 
 /// One designed part after it met the grid: the measurement, not the sentence about it.

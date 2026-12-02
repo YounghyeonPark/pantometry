@@ -1,8 +1,8 @@
 //! A box, a cylinder or a sphere, placed and turned: a shape stated by its dimensions rather than
 //! read from a file.
 
+use crate::turn::Turn;
 use glam::DVec3;
-use pantometry_core::math::sin_cos_turns;
 use pantometry_units::{Area, Length, LengthVec, Volume};
 use std::f64::consts::PI;
 
@@ -128,24 +128,14 @@ impl Primitive {
     /// Refuses an axis of zero length or one that is not a number, and an angle that is not a
     /// number. See the [type](Primitive) for why a right angle comes out exact.
     pub fn turned(self, axis: DVec3, degrees: f64) -> Result<Primitive, String> {
-        let length = axis.length();
-        if !(axis.is_finite() && length > 0.0 && length.is_finite()) {
-            return Err(format!(
-                "a turn's axis must be finite and not zero, is {axis:?}"
-            ));
-        }
-        if !degrees.is_finite() {
-            return Err(format!(
-                "a turn's angle must be finite, is {degrees} degrees"
-            ));
-        }
-        let k = axis / length;
-        let (sin, cos) = sin_cos_turns(degrees / 360.0);
-        // Rodrigues: v cos θ + (k × v) sin θ + k (k·v)(1 − cos θ). With k a coordinate axis and θ a
-        // right angle every term is a product with 0 or ±1, so a turned axis is exactly another.
-        let turn = |v: DVec3| v * cos + k.cross(v) * sin + k * (k.dot(v) * (1.0 - cos));
+        // The same turn a mesh takes, so a box from a file and a box stated here turn alike.
+        let turn = Turn::new(axis, degrees)?;
         Ok(Primitive {
-            axes: [turn(self.axes[0]), turn(self.axes[1]), turn(self.axes[2])],
+            axes: [
+                turn.apply(self.axes[0]),
+                turn.apply(self.axes[1]),
+                turn.apply(self.axes[2]),
+            ],
             ..self
         })
     }

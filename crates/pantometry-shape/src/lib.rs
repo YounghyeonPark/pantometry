@@ -24,13 +24,15 @@
 //! **Not a domain.** It depends on `pantometry-units` and `pantometry-core` and nothing else in the
 //! workspace, and no domain depends on it. It produces a predicate; a domain's `fill` consumes one.
 //! That is the whole coupling, and it means adding geometry cost the fourteen domains nothing. The
-//! kernel is here for one thing, its `sin_cos_turns`: a [`Primitive`] turned by an angle fills the
-//! same cells on every platform only if the angle's sine is the kernel's and not the platform's.
+//! kernel is here for one thing, its `sin_cos_turns`: a [`Primitive`] or a [`Mesh`] turned by an
+//! angle fills the same cells on every platform only if the angle's sine is the kernel's and not the
+//! platform's.
 //!
 //! **Not a mesh library.** No refinement, no repair, no boolean operations, no simplification. It reads
-//! what a CAD tool exported, measures it, and rasterises it — or, for the shapes a part is most
-//! often made of, a box, a cylinder and a ball, takes their dimensions and needs no file:
-//! [`Primitive`], rasterised by [`Voxels::onto_primitive`] with the same [`Loss`].
+//! what a CAD tool exported, places it with [`Mesh::turned`] and [`Mesh::moved`], measures it, and
+//! rasterises it — or, for the shapes a part is most often made of, a box, a cylinder and a ball,
+//! takes their dimensions and needs no file: [`Primitive`], rasterised by
+//! [`Voxels::onto_primitive`] with the same [`Loss`].
 //!
 //! **STL only, and that is a dependency decision rather than a preference.** STEP needs a B-rep kernel
 //! and glTF needs a JSON and binary parser; both are external crates, and this workspace gates every one
@@ -54,6 +56,7 @@
 
 mod mesh;
 mod primitive;
+mod turn;
 mod voxels;
 
 pub use mesh::{Mesh, Triangle};

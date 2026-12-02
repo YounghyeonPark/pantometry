@@ -23,6 +23,18 @@ protects nothing.
 
 ### Added
 
+- **`Mesh::turned` and `Mesh::moved`, and `turns` and `at_mm` on a scene's `parts`.** A part sat
+  where its STL put it, so the same bracket at two places was two files that had to be kept the
+  same, and a part on its side was another export. A mesh now turns about its file's origin and
+  moves, and a `parts` entry says how: the same file named twice with two `at_mm` is two parts.
+  The turn is the one a `Primitive` takes — one private function serves both — so a right angle
+  is exact (a quarter turn about z is `(x, y, z) → (−y, x, z)`, every vertex, bit for bit) and a
+  vertex turned is the primitive's turned axis to the bit. A closed mesh stays closed, because
+  `is_closed` matches vertices by their bits and two copies of one vertex go through one function.
+  `grid_origin: "parts"` takes the corner of the parts as placed. The builder and the editor's
+  drawing place a part through one function, `PartSpec::placed`, so the surface is drawn where its
+  cells are.
+
 - **`shapes` in a scene's `block`: a cuboid, a cylinder or a sphere stated by its dimensions,
   placed by its centre and turned.** `{ "shape": "cylinder", "radius_mm": 2.0, "length_mm": 30.0,
   "at_mm": [...], "turns": [{ "axis": [1, 0, 0], "degrees": 90 }], "material": "void" }`. A

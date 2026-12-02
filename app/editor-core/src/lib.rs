@@ -227,7 +227,8 @@ pub fn designed(scene: &Scene, files: &dyn Parts) -> Vec<PlacedMesh> {
             .enumerate()
             .filter_map(|(n, part)| {
                 let bytes = files.bytes(&part.stl).ok()?;
-                let mesh = pantometry::shape::Mesh::from_stl(&bytes).ok()?;
+                // Placed by the builder's own function, so the surface is drawn where its cells are.
+                let mesh = part.placed(&bytes).ok()?;
                 Some((n, part, mesh))
             })
             .collect();
