@@ -1441,6 +1441,14 @@ pub enum DomainSpec {
         /// other way to mean it.
         #[serde(default)]
         regions: Vec<Region>,
+        /// Boxes, cylinders and balls stated by their **dimensions**, placed and turned, each made
+        /// of something or [`VOID`]. See [`ShapeSpec`].
+        ///
+        /// Applied after `parts` and before `regions`: geometry first, then the cells a box of the
+        /// grid restates. In order, so a later shape overwrites an earlier one where they overlap,
+        /// which is how a hole is cut through a shape filled before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shapes: Vec<ShapeSpec>,
         /// A cell to warm at the start, and by how much, so there is a hot spot to watch spread.
         ///
         /// **A statement about the initial state, not a delivery of heat.** It moves what the
@@ -3544,6 +3552,7 @@ impl DomainSpec {
                 initial_c,
                 material,
                 regions,
+                shapes,
                 hot_spot,
                 parts,
                 grid_origin,
@@ -3573,6 +3582,11 @@ impl DomainSpec {
                          parts, and it has none — the key would change nothing"
                     ));
                 }
+                // Where the grid's corner is in the coordinates its geometry is written in: the
+                // origin, unless the parts say otherwise. Shapes are placed against the same corner,
+                // so a ball written beside a designed part lands beside it.
+                let mut origin = LengthVec::from_si(glam::DVec3::ZERO);
+                let counts = (cells[0], cells[1], cells[2]);
                 if !parts.is_empty() {
                     // **Every mesh read before any is rasterised**, because where the grid starts
                     // can depend on all of them.
@@ -3586,8 +3600,7 @@ impl DomainSpec {
                         );
                     }
                     let [ox, oy, oz] = grid_origin.resolve(&meshes);
-                    let origin = LengthVec::from_si(glam::DVec3::new(ox, oy, oz));
-                    let counts = (cells[0], cells[1], cells[2]);
+                    origin = LengthVec::from_si(glam::DVec3::new(ox, oy, oz));
                     let mut occupied = vec![false; cells[0] * cells[1] * cells[2]];
                     for (n, (part, mesh)) in parts.iter().zip(&meshes).enumerate() {
                         let site = format!("{name}/parts[{n}]");
@@ -3624,7 +3637,7 @@ impl DomainSpec {
                         ));
                         log.rasterised.push(Rasterised {
                             site: site.clone(),
-                            stl: part.stl.clone(),
+                            source: part.stl.clone(),
                             cell_mm: *cell_mm,
                             filled: voxels.filled(),
                             loss,
@@ -3651,6 +3664,108 @@ impl DomainSpec {
                         ));
                     }
                     block = block.empty(|i, j, k| !occupied[i + counts.0 * (j + counts.1 * k)]);
+                }
+                for (n, s) in shapes.iter().enumerate() {
+                    let site = format!("{name}/shapes[{n}]");
+                    let shape = s.primitive(&site)?;
+                    let taken = if s.material == VOID {
+                        if s.initial_c.is_some() {
+                            return Err(format!(
+                                "{site}: a {VOID:?} shape cannot start at a temperature, because \
+                                 there is nothing there to have one"
+                            ));
+                        }
+                        // **A hole may run past the block**, so it is not laid on through
+                        // `Voxels::onto_primitive`, which refuses that and is right to for a part.
+                        // The same cells by the same rule: each centre computed as that function
+                        // computes it, `origin + (i + ½)·dx`, and asked whether it is strictly
+                        // inside — so a hole and a ball of one size take the same cells.
+                        let o = origin.to_si();
+                        let dx = Length::mm(*cell_mm).to_si();
+                        let mut inside = vec![false; counts.0 * counts.1 * counts.2];
+                        for k in 0..counts.2 {
+                            let z = o.z + (k as f64 + 0.5) * dx;
+                            for j in 0..counts.1 {
+                                let y = o.y + (j as f64 + 0.5) * dx;
+                                for i in 0..counts.0 {
+                                    let x = o.x + (i as f64 + 0.5) * dx;
+                                    inside[i + counts.0 * (j + counts.1 * k)] = shape
+                                        .contains(LengthVec::from_si(glam::DVec3::new(x, y, z)));
+                                }
+                            }
+                        }
+                        let cut = inside.iter().filter(|c| **c).count();
+                        if cut > 0 {
+                            log.notes.push(format!(
+                                "{site}: a {} cut {cut} cells at {cell_mm} mm",
+                                s.shape.as_str()
+                            ));
+                        }
+                        block = block.empty(|i, j, k| inside[i + counts.0 * (j + counts.1 * k)]);
+                        cut
+                    } else {
+                        let voxels = pantometry::shape::Voxels::onto_primitive(
+                            &shape,
+                            origin,
+                            counts,
+                            Length::mm(*cell_mm),
+                        )
+                        .map_err(|e| format!("{site}: {e}"))?;
+                        let substance = palette.get(&site, &s.material)?;
+                        let loss = voxels.loss();
+                        // The same report a part gets, from the same measurement: a ball at three
+                        // cells across is a fifth too big, and runs as though it were not.
+                        log.notes.push(format!(
+                            "{site}: a {} filled {} cells at {cell_mm} mm — volume {:+.2}%, {:.0}% \
+                             of it in boundary cells, {} thin run(s)",
+                            s.shape.as_str(),
+                            voxels.filled(),
+                            loss.volume_error * 100.0,
+                            loss.boundary_fraction * 100.0,
+                            loss.thin_runs,
+                        ));
+                        log.rasterised.push(Rasterised {
+                            site: site.clone(),
+                            source: s.shape.as_str().to_string(),
+                            cell_mm: *cell_mm,
+                            filled: voxels.filled(),
+                            loss,
+                        });
+                        let inside = |i: usize, j: usize, k: usize| voxels.contains(i, j, k);
+                        block.fill(substance, inside);
+                        if let Some(celsius) = s.initial_c {
+                            if !celsius.is_finite() {
+                                return Err(format!("{site}: initial_c is {celsius}"));
+                            }
+                            for k in 0..counts.2 {
+                                for j in 0..counts.1 {
+                                    for i in 0..counts.0 {
+                                        if inside(i, j, k) {
+                                            block.set_temperature(
+                                                i,
+                                                j,
+                                                k,
+                                                Temperature::celsius(celsius),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        voxels.filled()
+                    };
+                    // A shape that takes no cell is the region that selects none: a block that
+                    // runs, audits and answers without the thing the file put in it.
+                    if taken == 0 {
+                        return Err(format!(
+                            "{site}: this {} takes no cell of the {}x{}x{} grid at {cell_mm} mm — \
+                             it is smaller than a cell, or, a hole, outside the block",
+                            s.shape.as_str(),
+                            cells[0],
+                            cells[1],
+                            cells[2]
+                        ));
+                    }
                 }
                 for (n, r) in regions.iter().enumerate() {
                     let site = format!("{name}/regions[{n}]");
@@ -4032,10 +4147,11 @@ pub struct PartSpec {
 /// between reporting rasterisation loss and *failing* on it.
 #[derive(Clone, Debug)]
 pub struct Rasterised {
-    /// Where in the scene this part was stated: `"block/parts[0]"`.
+    /// Where in the scene this part was stated: `"block/parts[0]"`, or `"block/shapes[0]"`.
     pub site: String,
-    /// The STL the part was read from, as the scene spelled it.
-    pub stl: String,
+    /// What it was made from: the STL as the scene spelled it, or a [`ShapeSpec`]'s shape —
+    /// `"sphere"`. A void shape fills nothing and has no entry.
+    pub source: String,
     /// The cell it was rasterised onto, in millimetres — the number a caller would change.
     pub cell_mm: f64,
     /// Cells the part filled. **Zero is the failure with no symptom**: the part is not coarse,
@@ -4714,6 +4830,179 @@ pub struct Region {
     /// Refused on a `void` region, because nothing has no temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_c: Option<f64>,
+}
+
+/// A cuboid, a cylinder or a sphere in a [`DomainSpec::Block`], stated by its dimensions, placed
+/// by its centre and turned — [`pantometry::shape::Primitive`] in a scene.
+///
+/// # What a region could not say
+///
+/// A [`Region`] is a box of whole cells along the grid's axes, so a bored hole, a ball bearing or
+/// a slot at an angle could be written only as a staircase somebody counted by hand, and then only
+/// at one grid: `verify`'s sweep doubles a region's bounds and so refines the staircase, not the
+/// hole. A shape is a length. It is laid onto whatever grid the block has, by the rule a mesh is —
+/// a cell is the shape's when its centre is strictly inside — and the finer grid of a sweep holds
+/// a better ball rather than the same steps smaller.
+///
+/// # Where it is
+///
+/// `at_mm` is its centre in the **grid's coordinates**: from the block's corner, or with `parts`
+/// stated in the coordinates the parts are written in, so a shape sits beside a designed part the
+/// way the CAD that drew both placed them. A cylinder's axis is its own `z` and a cuboid's edges
+/// are `size_mm` along its own axes; `turns` turns those axes, each about the **world's** axis it
+/// names and in the order written — a turn about `x` then one about `z` is not the other order.
+///
+/// # Past the block
+///
+/// A shape **filled** with a material is refused when any of it would fall outside the grid,
+/// because a part with a piece cropped off runs and audits and answers about a different part. A
+/// [`VOID`] shape is not: a through-hole is drawn longer than what it goes through, which is how a
+/// designer makes sure it goes through, and cutting nothing outside the block is cutting what the
+/// hole meant. Either way a shape that takes **no cell at all** is refused, as a region that
+/// selects none is.
+///
+/// ```json
+/// "shapes": [
+///   { "shape": "sphere", "radius_mm": 6.0, "at_mm": [12.0, 12.0, 12.0],
+///     "material": "copper", "initial_c": 80.0 },
+///   { "shape": "cylinder", "radius_mm": 2.0, "length_mm": 30.0, "at_mm": [30.0, 12.0, 12.0],
+///     "turns": [{ "axis": [1.0, 0.0, 0.0], "degrees": 90.0 }], "material": "void" }
+/// ]
+/// ```
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeSpec {
+    /// Which shape: `"cuboid"`, `"cylinder"` or `"sphere"` — the library's own words for them.
+    pub shape: ShapeForm,
+    /// A cuboid's three edges, in millimetres along its own axes. Refused on any other shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mm: Option<[f64; 3]>,
+    /// A cylinder's or a sphere's radius, in millimetres. Refused on a cuboid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_mm: Option<f64>,
+    /// A cylinder's length along its own `z`, in millimetres. Refused on any other shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_mm: Option<f64>,
+    /// Its centre, in millimetres in the grid's coordinates — see the type's documentation.
+    pub at_mm: [f64; 3],
+    /// Turns, applied in order, each about a world axis. Absent is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
+    /// What it is made of: a catalogue name, one of [`Scene::materials`], or [`VOID`].
+    pub material: String,
+    /// What it starts at, in celsius. Absent is whatever the cells it takes held before it.
+    ///
+    /// Refused on a [`VOID`] shape, for the reason a void region's is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_c: Option<f64>,
+}
+
+/// Which of the three shapes a [`ShapeSpec`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeForm {
+    /// A box: `size_mm`.
+    Cuboid,
+    /// A round bar along its own `z`: `radius_mm` and `length_mm`.
+    Cylinder,
+    /// A ball: `radius_mm`.
+    Sphere,
+}
+
+impl ShapeForm {
+    /// The format's spelling of it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShapeForm::Cuboid => "cuboid",
+            ShapeForm::Cylinder => "cylinder",
+            ShapeForm::Sphere => "sphere",
+        }
+    }
+}
+
+/// One turn of a [`ShapeSpec`]: about `axis`, a direction in the world, by `degrees`,
+/// right-handed — a positive quarter turn about `z` takes `x` to `y`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    /// The direction turned about. Any length but zero.
+    pub axis: [f64; 3],
+    /// How far, in degrees.
+    pub degrees: f64,
+}
+
+impl ShapeSpec {
+    /// The shape this entry states, or why it states none — every refusal naming `site` and the
+    /// key at fault.
+    ///
+    /// A key that belongs to another shape is **refused, not ignored**: a cylinder written with a
+    /// `size_mm` is a cuboid somebody changed their mind about, and building the cylinder from
+    /// the radius and length while a size sits beside them is reading half of what was written.
+    pub fn primitive(&self, site: &str) -> Result<pantometry::shape::Primitive, String> {
+        use pantometry::shape::Primitive;
+        let named = self.shape.as_str();
+        let stray = |key: &str| {
+            Err(format!(
+                "{site}: a {named} has no {key} — {}",
+                match self.shape {
+                    ShapeForm::Cuboid => "a cuboid is `size_mm`",
+                    ShapeForm::Cylinder => "a cylinder is `radius_mm` and `length_mm`",
+                    ShapeForm::Sphere => "a sphere is `radius_mm`",
+                }
+            ))
+        };
+        let missing = |key: &str| Err(format!("{site}: a {named} needs `{key}`"));
+        let shape = match self.shape {
+            ShapeForm::Cuboid => {
+                if self.radius_mm.is_some() {
+                    return stray("`radius_mm`");
+                }
+                if self.length_mm.is_some() {
+                    return stray("`length_mm`");
+                }
+                let Some([x, y, z]) = self.size_mm else {
+                    return missing("size_mm");
+                };
+                Primitive::cuboid(LengthVec::from_si(glam::DVec3::new(x, y, z) * 1e-3))
+            }
+            ShapeForm::Cylinder => {
+                if self.size_mm.is_some() {
+                    return stray("`size_mm`");
+                }
+                let Some(r) = self.radius_mm else {
+                    return missing("radius_mm");
+                };
+                let Some(l) = self.length_mm else {
+                    return missing("length_mm");
+                };
+                Primitive::cylinder(Length::mm(r), Length::mm(l))
+            }
+            ShapeForm::Sphere => {
+                if self.size_mm.is_some() {
+                    return stray("`size_mm`");
+                }
+                if self.length_mm.is_some() {
+                    return stray("`length_mm`");
+                }
+                let Some(r) = self.radius_mm else {
+                    return missing("radius_mm");
+                };
+                Primitive::sphere(Length::mm(r))
+            }
+        }
+        .map_err(|e| format!("{site}: {e}"))?;
+        let mut shape = shape;
+        for (n, t) in self.turns.iter().enumerate() {
+            let [x, y, z] = t.axis;
+            shape = shape
+                .turned(glam::DVec3::new(x, y, z), t.degrees)
+                .map_err(|e| format!("{site}/turns[{n}]: {e}"))?;
+        }
+        let [x, y, z] = self.at_mm;
+        shape
+            .at(LengthVec::from_si(glam::DVec3::new(x, y, z) * 1e-3))
+            .map_err(|e| format!("{site}: at_mm: {e}"))
+    }
 }
 
 /// One cell of a [`DomainSpec::Block`], warmed at the start.

@@ -2037,6 +2037,137 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             //
             // A block with the coating quietly not applied would put its largest step next to the
             // hot spot instead, which is the failure this catches and a peak temperature would not.
+            // **A ball and a hole stated by their dimensions**, and the cells they became counted
+            // here by integers rather than asked of the code that made them.
+            //
+            // Every cell centre is a whole number of half-millimetres, odd on every axis, so
+            // "strictly inside" is an integer comparison: the ball is `|2p − 24|² < 12²` and the
+            // hole `(2x − 60)² + (2z − 24)² < 4²`. A sum of three odd squares is 3 mod 8 and of
+            // two is 2, and neither 144 nor 16 is, so no centre is on either surface and the count
+            // cannot depend on a rounding. The hole is stated 30 mm long through a 24 mm block,
+            // and turned a quarter about x to run along y: it cuts its 12 cells a slice in all 24
+            // slices and nothing past them, which is the overshoot a through-hole is drawn with.
+            "35-a-hot-ball-beside-a-bored-hole.json" => {
+                let block = world
+                    .simulation()
+                    .domain_as::<pantometry::thermal::Solid3D>("casting")
+                    .expect("the casting is still there");
+                assert_eq!(block.counts(), (40, 24, 24));
+                let sq = |v: i64| v * v;
+                let ball = |i: usize, j: usize, k: usize| {
+                    let h = |n: usize| 2 * n as i64 + 1;
+                    sq(h(i) - 24) + sq(h(j) - 24) + sq(h(k) - 24) < 144
+                };
+                let hole =
+                    |i: usize, k: usize| sq(2 * i as i64 + 1 - 60) + sq(2 * k as i64 + 1 - 24) < 16;
+                let copper = pantometry::core::Substance::copper();
+                let aluminium = block.substance_at(0, 0, 0).clone();
+                assert_ne!(
+                    aluminium, copper,
+                    "{name}: the corner is the bulk, not the ball"
+                );
+                let capacity = |s: &pantometry::core::Substance| {
+                    s.density.to_si()
+                        * s.thermal
+                            .expect("a thermal substance")
+                            .specific_heat
+                            .to_si()
+                        * 1e-9
+                };
+                let (hot, cold) = (
+                    Temperature::celsius(80.0).to_si(),
+                    Temperature::celsius(20.0).to_si(),
+                );
+                let (mut balls, mut holes, mut opening, mut held) = (0usize, 0usize, 0.0, 0.0);
+                let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
+                for k in 0..24 {
+                    for j in 0..24 {
+                        for i in 0..40 {
+                            if hole(i, k) {
+                                holes += 1;
+                                assert!(
+                                    block.is_void(i, j, k),
+                                    "{name}: ({i}, {j}, {k}) is in the hole and holds something"
+                                );
+                                continue;
+                            }
+                            assert!(
+                                !block.is_void(i, j, k),
+                                "{name}: ({i}, {j}, {k}) is metal and holds nothing"
+                            );
+                            let (s, start) = if ball(i, j, k) {
+                                balls += 1;
+                                (&copper, hot)
+                            } else {
+                                (&aluminium, cold)
+                            };
+                            assert_eq!(
+                                block.substance_at(i, j, k),
+                                s,
+                                "{name}: ({i}, {j}, {k}) is the wrong metal"
+                            );
+                            let t = block.temperature_at(i, j, k).to_si();
+                            opening += capacity(s) * start;
+                            held += capacity(s) * t;
+                            lowest = lowest.min(t);
+                            highest = highest.max(t);
+                        }
+                    }
+                }
+                assert_eq!(
+                    (balls, holes),
+                    (912, 288),
+                    "{name}: the ball and the hole took other cells"
+                );
+                // Insulated, and the hole's two faces only trade radiation with each other: the
+                // books close at the scene's own drift budget.
+                assert!(
+                    (held - opening).abs() < 1e-9 * opening,
+                    "{name}: Σ C·T should still be {opening:.9} J, is {held:.9} J"
+                );
+                // A field with no source cannot leave the range it started in.
+                assert!(
+                    lowest > cold && highest < hot,
+                    "{name}: {lowest:.6} K to {highest:.6} K is outside the 293.15 to 353.15 it began in"
+                );
+                // Where it is going, from the capacities alone, and it is not there yet: the
+                // ball is still above it and the far end below. 3.146 J/K of copper against
+                // 52.84 J/K of aluminium settles at 23.37 °C.
+                let settled = opening
+                    / (balls as f64 * capacity(&copper)
+                        + (40 * 24 * 24 - balls - holes) as f64 * capacity(&aluminium));
+                assert!(
+                    block.temperature_at(12, 12, 12).to_si() > settled && lowest < settled,
+                    "{name}: one second in, the ball should still be above {settled:.4} K and the far end below it"
+                );
+                // **Mirror-symmetric in y and z, to rounding.** The ball sits on both mid-planes
+                // and the hole's axis lies in one and crosses the other at right angles, so a
+                // turn computed through the platform's `sin` — a cosine of 6e-17 where a quarter
+                // turn has 0 — would be the place for it to break.
+                //
+                // **Exactly**, measured: 0.0 K, not a small number. The solver's sweep is the same
+                // arithmetic on mirrored cells, so any difference at all is a cell that is not.
+                let mut worst = 0.0f64;
+                for k in 0..24 {
+                    for j in 0..24 {
+                        for i in 0..40 {
+                            if hole(i, k) {
+                                continue;
+                            }
+                            let t = block.temperature_at(i, j, k).to_si();
+                            worst = worst
+                                .max((t - block.temperature_at(i, 23 - j, k).to_si()).abs())
+                                .max((t - block.temperature_at(i, j, 23 - k).to_si()).abs());
+                        }
+                    }
+                }
+                assert!(
+                    worst == 0.0,
+                    "{name}: the field is not mirror-symmetric: {worst:.3e} K apart"
+                );
+                let panel = &last.panels[0];
+                assert_eq!(panel.grid(), Some((40, 24, 24)));
+            }
             "19-a-coating-stops-the-heat.json" => {
                 let block = world
                     .simulation()
@@ -3769,7 +3900,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **85** labels the thirty-four scenes emit, so a new one fails here and has to be decided
+    // **85** labels the thirty-five scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:

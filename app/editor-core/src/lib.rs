@@ -262,6 +262,161 @@ pub fn designed(scene: &Scene, files: &dyn Parts) -> Vec<PlacedMesh> {
                 triangles,
             });
         }
+        // **The shapes, in the same frame.** Their `at_mm` is in the grid's coordinates, which with
+        // parts are the parts' — so the same corner comes off them as off a mesh.
+        //
+        // Only the **filled** ones. A hole drawn as a grey surface is the same picture as a rod of
+        // metal, and the viewport cannot shade the two apart; the cells it cut are what shows it.
+        let DomainSpec::Block { shapes, .. } = spec else {
+            continue;
+        };
+        for (n, s) in shapes.iter().enumerate() {
+            if s.material == pantometry_world::VOID {
+                continue;
+            }
+            // A shape the format refuses has nothing to draw, and the build says why.
+            let Ok(shape) = s.primitive("") else {
+                continue;
+            };
+            let triangles = surface(&shape)
+                .into_iter()
+                .map(|t| t.map(|[x, y, z]| [x - ox, y - oy, z - oz]))
+                .collect();
+            out.push(PlacedMesh {
+                name: spec.name().to_string(),
+                site: format!("{}/shapes[{n}]", spec.name()),
+                stl: s.shape.as_str().to_string(),
+                place: pantometry::scene::Placed::of(placement.pose),
+                triangles,
+            });
+        }
+    }
+    out
+}
+
+/// Segments around a cylinder or a sphere's equator. 48 puts a polygon's flat 0.21% inside the
+/// circle it stands for, `1 − cos(π/48)`, which is under a pixel on any viewport this draws.
+const AROUND: usize = 48;
+
+/// A [`pantometry::shape::Primitive`]'s surface as triangles, in metres, wound outward.
+///
+/// **For the eye, not for the solver.** The solver never sees these: it takes cells from the
+/// primitive's exact test, so the platform `sin` and `cos` here — which differ in the last bit
+/// between machines and are kept out of everything that computes — cost a picture nothing.
+pub fn surface(shape: &pantometry::shape::Primitive) -> Vec<[[f64; 3]; 3]> {
+    use pantometry::shape::Form;
+    let c = shape.centre().to_si();
+    let [ex, ey, ez] = shape.axes();
+    // A point given in the shape's own frame, in the world's.
+    let at = |u: f64, v: f64, w: f64| {
+        let p = c + ex * u + ey * v + ez * w;
+        [p.x, p.y, p.z]
+    };
+    let mut out = Vec::new();
+    fn quad(out: &mut Vec<[[f64; 3]; 3]>, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) {
+        out.push([a, b, c]);
+        out.push([a, c, d]);
+    }
+    // By index, wrapped, so the last segment ends on the first one's vertex bit for bit: `cos(2π)`
+    // is not 1 in a double and a seam computed from it is a hairline gap.
+    let ring = |k: usize| {
+        let t = std::f64::consts::TAU * (k % AROUND) as f64 / AROUND as f64;
+        (t.cos(), t.sin())
+    };
+    match shape.form() {
+        Form::Cuboid { size } => {
+            let h = size.to_si() * 0.5;
+            let p = |sx: f64, sy: f64, sz: f64| at(sx * h.x, sy * h.y, sz * h.z);
+            // Each face counter-clockwise seen from outside.
+            quad(
+                &mut out,
+                p(1., -1., -1.),
+                p(1., 1., -1.),
+                p(1., 1., 1.),
+                p(1., -1., 1.),
+            );
+            quad(
+                &mut out,
+                p(-1., -1., -1.),
+                p(-1., -1., 1.),
+                p(-1., 1., 1.),
+                p(-1., 1., -1.),
+            );
+            quad(
+                &mut out,
+                p(-1., 1., -1.),
+                p(-1., 1., 1.),
+                p(1., 1., 1.),
+                p(1., 1., -1.),
+            );
+            quad(
+                &mut out,
+                p(-1., -1., -1.),
+                p(1., -1., -1.),
+                p(1., -1., 1.),
+                p(-1., -1., 1.),
+            );
+            quad(
+                &mut out,
+                p(-1., -1., 1.),
+                p(1., -1., 1.),
+                p(1., 1., 1.),
+                p(-1., 1., 1.),
+            );
+            quad(
+                &mut out,
+                p(-1., -1., -1.),
+                p(-1., 1., -1.),
+                p(1., 1., -1.),
+                p(1., -1., -1.),
+            );
+        }
+        Form::Cylinder { radius, length } => {
+            let (r, h) = (radius.to_si(), length.to_si() * 0.5);
+            for k in 0..AROUND {
+                let ((c0, s0), (c1, s1)) = (ring(k), ring(k + 1));
+                quad(
+                    &mut out,
+                    at(r * c0, r * s0, -h),
+                    at(r * c1, r * s1, -h),
+                    at(r * c1, r * s1, h),
+                    at(r * c0, r * s0, h),
+                );
+                out.push([at(0., 0., h), at(r * c0, r * s0, h), at(r * c1, r * s1, h)]);
+                out.push([
+                    at(0., 0., -h),
+                    at(r * c1, r * s1, -h),
+                    at(r * c0, r * s0, -h),
+                ]);
+            }
+        }
+        Form::Sphere { radius } => {
+            let r = radius.to_si();
+            let rows = AROUND / 2;
+            // The poles exactly: `sin(π)` is 1.2e-16, which would ring the south pole with a
+            // circle of that radius instead of closing it on one point.
+            let band = |m: usize| match m {
+                0 => (1.0, 0.0),
+                m if m == rows => (-1.0, 0.0),
+                m => {
+                    let t = std::f64::consts::PI * m as f64 / rows as f64;
+                    (t.cos(), t.sin())
+                }
+            };
+            for m in 0..rows {
+                let ((z0, q0), (z1, q1)) = (band(m), band(m + 1));
+                for k in 0..AROUND {
+                    let ((c0, s0), (c1, s1)) = (ring(k), ring(k + 1));
+                    quad(
+                        &mut out,
+                        at(r * q0 * c0, r * q0 * s0, r * z0),
+                        at(r * q1 * c0, r * q1 * s0, r * z1),
+                        at(r * q1 * c1, r * q1 * s1, r * z1),
+                        at(r * q0 * c1, r * q0 * s1, r * z0),
+                    );
+                }
+            }
+        }
     }
     out
 }
@@ -410,9 +565,15 @@ pub fn check(text: &str, files: &dyn Parts) -> Checked {
             // its void map from the build or not at all: guessing it solid would write a face's
             // whole grid area where the solver shares it among fewer cells.
             let can_be_void = match spec {
-                DomainSpec::Block { parts, regions, .. } => {
+                DomainSpec::Block {
+                    parts,
+                    regions,
+                    shapes,
+                    ..
+                } => {
                     !parts.is_empty()
                         || regions.iter().any(|r| r.material == pantometry_world::VOID)
+                        || shapes.iter().any(|s| s.material == pantometry_world::VOID)
                 }
                 _ => false,
             };

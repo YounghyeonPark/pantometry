@@ -1630,7 +1630,7 @@ one sample as a fact:
 ```
 
 The absolute wanders by a third between runs of the same tree; the **share does not**. That one
-test is `a_streamed_run_reads_back`, which drives all thirty-four scenes through the editor's streaming
+test is `a_streamed_run_reads_back`, which drives all thirty-five scenes through the editor's streaming
 path in a *debug* build, and the next three together are 300–400 s. A scene that gains a second
 gains it thirty times there before it costs anything anywhere else, and that is the number to act
 on.

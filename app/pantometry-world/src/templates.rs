@@ -14,7 +14,7 @@
 //! Rust cannot list an enum's variants, so no compiler check can prove this list is complete.
 //! What can be proved is that it agrees with a set maintained somewhere else entirely, and one
 //! exists: **every kind the format defines appears in at least one shipped scene.** Measured, not
-//! assumed — twenty-two variants, twenty-two distinct kinds across the thirty-four scenes. So the
+//! assumed — twenty-two variants, twenty-two distinct kinds across the thirty-five scenes. So the
 //! test compares the two sets **in both directions**, which is the same shape as
 //! `counts_in_prose`: a template with no scene fires one half, a twenty-third domain with a scene
 //! fires the other.
@@ -378,7 +378,7 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 17] = [
+pub const ENTRIES: [Entry; 18] = [
     Entry {
         kind: "block",
         key: "contact",
@@ -403,6 +403,11 @@ pub const ENTRIES: [Entry; 17] = [
         kind: "block",
         key: "regions",
         json: r#"{ "material": "aluminium", "from": [0, 0, 0], "to": [5, 5, 5] }"#,
+    },
+    Entry {
+        kind: "block",
+        key: "shapes",
+        json: r#"{ "shape": "sphere", "radius_mm": 2.75, "at_mm": [5.5, 5.5, 5.5], "material": "aluminium" }"#,
     },
     Entry {
         kind: "compartments",
@@ -642,6 +647,18 @@ pub fn entry_for(kind: &str, key: &str, fit: &Fit) -> Option<String> {
             r#"{{ "material": "{substance}", "from": [0, 0, 0], "to": [{}, {}, {}] }}"#,
             half[0], half[1], half[2]
         ),
+        // A ball in the middle of the grid, a quarter of its narrowest side across: inside every
+        // face, so the fit the builder demands holds, and big enough to fill cells at any grid.
+        ("block", "shapes") => {
+            let side = n.iter().copied().min().unwrap_or(1) as f64 * mm;
+            format!(
+                r#"{{ "shape": "sphere", "radius_mm": {}, "at_mm": [{}, {}, {}], "material": "{substance}" }}"#,
+                decimal(side / 4.0),
+                decimal(a as f64 * mm / 2.0),
+                decimal(b as f64 * mm / 2.0),
+                decimal(c as f64 * mm / 2.0)
+            )
+        }
         ("block", "contact") => format!(
             r#"{{ "axis": "z", "at": {}, "w_per_m2_k": 5000.0 }}"#,
             half[2]

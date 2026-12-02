@@ -23,6 +23,29 @@ protects nothing.
 
 ### Added
 
+- **`shapes` in a scene's `block`: a cuboid, a cylinder or a sphere stated by its dimensions,
+  placed by its centre and turned.** `{ "shape": "cylinder", "radius_mm": 2.0, "length_mm": 30.0,
+  "at_mm": [...], "turns": [{ "axis": [1, 0, 0], "degrees": 90 }], "material": "void" }`. A
+  `region` is a box of whole cells along the grid's axes, so a bored hole or a ball could be
+  written only as a staircase counted by hand, and `verify`'s sweep then refined the staircase and
+  not the hole. A shape is a length, laid onto whatever grid the block has by the rule a mesh is —
+  at 1 mm a radius-4 mm ball takes 280 cells and at 0.5 mm the count the finer grid gives, not
+  280 × 8. Applied after `parts` and before `regions`, later winning; `at_mm` is in the parts'
+  coordinates when there are parts. **A `void` shape may run past the block** and cuts only what
+  is inside it, because a through-hole is drawn longer than what it goes through; a filled shape
+  that would be cropped is refused, as the library refuses it. A shape that takes no cell is
+  refused, as a region that selects none is, and a key that belongs to another shape is refused by
+  name. A filled shape's grid cost is on the same record `verify` judges a part by. The editor
+  offers a `shapes` entry and draws a filled shape as a closed outward surface where its cells
+  are; a hole is not drawn, because the viewport cannot shade it apart from a rod of metal.
+  `Rasterised::stl` is `Rasterised::source` now, since a shape has no file.
+- **Scene 35, `35-a-hot-ball-beside-a-bored-hole`**: a 12 mm copper ball at 80 °C in a
+  40 × 24 × 24 mm aluminium block, beside a 4 mm hole written 30 mm long through 24 mm. Checked by
+  integers — every cell centre is an odd number of half-millimetres, so no centre can lie on either
+  surface — at **912** copper cells and **288** cut; the books at 1e-9, the field inside the range
+  it began in and short of the 23.37 °C the capacities give, and mirror-symmetric in y and z to
+  **0.0 K**.
+
 - **`Primitive` and `Voxels::onto_primitive`** (`pantometry-shape`): a box, a cylinder or a ball
   stated by its dimensions, placed with `at` and turned with `turned(axis, degrees)`, and rasterised
   onto a grid somebody else chose with the same `Loss` a mesh gets. A cell is inside when its centre

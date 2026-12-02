@@ -1,0 +1,19 @@
+{
+  "title": "a hot copper ball cast into aluminium, beside a hole bored right through",
+  "schedule": "multirate",
+  "duration_s": 1.0,
+  "frames": 11,
+  "conservation_tolerance": 1e-9,
+  "domains": [
+    { "kind": "block", "name": "casting", "cells": [40, 24, 24], "cell_mm": 1.0,
+      "initial_c": 20.0,
+      "material": "aluminium",
+      "shapes": [
+        { "shape": "sphere", "radius_mm": 6.0, "at_mm": [12.0, 12.0, 12.0],
+          "material": "copper", "initial_c": 80.0 },
+        { "shape": "cylinder", "radius_mm": 2.0, "length_mm": 30.0, "at_mm": [30.0, 12.0, 12.0],
+          "turns": [{ "axis": [1.0, 0.0, 0.0], "degrees": 90.0 }],
+          "material": "void" }
+      ] }
+  ]
+}

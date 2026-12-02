@@ -1051,7 +1051,7 @@ fn rasterisation_loss(rasterised: &[Rasterised]) -> Vec<String> {
                 "{}: {} filled no cells at {} mm — the part is not coarse at this grid, it is \
                  absent, and nothing downstream will say so: the run is well behaved about an \
                  assembly with a piece missing",
-                r.site, r.stl, r.cell_mm
+                r.site, r.source, r.cell_mm
             ));
             continue;
         }
@@ -1093,7 +1093,7 @@ fn rasterisation_loss(rasterised: &[Rasterised]) -> Vec<String> {
         out.push(format!(
             "{}: {} at {} mm — {}",
             r.site,
-            r.stl,
+            r.source,
             r.cell_mm,
             why.join("; ")
         ));
@@ -1752,6 +1752,7 @@ impl DomainSpec {
                 initial_c,
                 material,
                 regions,
+                shapes,
                 hot_spot,
                 parts,
                 grid_origin,
@@ -1789,6 +1790,10 @@ impl DomainSpec {
                             initial_c: r.initial_c,
                         })
                         .collect(),
+                    // Lengths, so unchanged: the same ball laid onto the finer grid, which holds
+                    // a better ball — not the coarse one's cells cut in eight, which is what
+                    // doubling a region's bounds gives and why a region cannot refine a curve.
+                    shapes: shapes.clone(),
                     hot_spot: None,
                     // The same meshes, re-voxelised at the finer cell — which is the whole
                     // reason a part is stated as geometry rather than as cells. A feature
@@ -2224,7 +2229,7 @@ the other two refusals (worst step; not comparable to each other — the first i
                     out,
                     "  {:<18} {:<14} at {} mm: {} cells, volume {:+.2}%, {:.0}% boundary, {} thin, {} undecided",
                     r.site,
-                    r.stl,
+                    r.source,
                     r.cell_mm,
                     r.filled,
                     r.loss.volume_error * 100.0,
