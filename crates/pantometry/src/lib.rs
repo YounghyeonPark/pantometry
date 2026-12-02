@@ -164,7 +164,7 @@ pub mod prelude {
     pub use pantometry_scene::{
         capture, sample_field, settle_framing, Extent, Frame, Panel, PanelData, Placed, Placement,
     };
-    pub use pantometry_shape::{Loss, Mesh, Triangle, Voxels};
+    pub use pantometry_shape::{Loss, Mesh, Primitive, Triangle, Voxels};
     pub use pantometry_thermal::{
         Bar1D, Environment, LumpedMass, Node, Solid3D, SteadyState, ThermalNetwork, HEAT,
     };

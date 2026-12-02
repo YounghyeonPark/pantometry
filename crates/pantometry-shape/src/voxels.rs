@@ -1,6 +1,7 @@
 //! A mesh rasterised into cells, and an account of what the cells could not hold.
 
 use crate::mesh::Mesh;
+use crate::primitive::Primitive;
 use glam::DVec3;
 use pantometry_units::{Length, LengthVec, Volume};
 
@@ -12,7 +13,7 @@ use pantometry_units::{Length, LengthVec, Volume};
 /// [`Loss::is_clean`] says in one call whether anything here needs reading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loss {
-    /// `voxel volume / mesh volume − 1`.
+    /// `voxel volume / mesh volume − 1`, or against a [`Primitive`]'s exact volume.
     ///
     /// The aggregate of what the grid kept and did not, and it is **signed**, because the cells the
     /// surface bulges out of and the ones it cuts into partly cancel.
@@ -258,6 +259,97 @@ impl Voxels {
             ));
         }
         Ok(Voxels::rasterise(mesh, o, counts, dx))
+    }
+
+    /// Rasterise a [`Primitive`] onto a grid somebody else chose, as [`Voxels::onto`] does a mesh.
+    ///
+    /// A cell is inside when its centre is strictly inside the shape — the same rule the scanline
+    /// applies to a mesh, decided here by the shape's own test rather than by crossings, so there is
+    /// no degenerate ray and nothing to retry: [`Loss::retried_rows`], [`Loss::ambiguous_rows`] and
+    /// [`Loss::small_triangles`] are zero. [`Loss::volume_error`] is against the shape's exact volume.
+    ///
+    /// **A shape that does not fit is refused, with both boxes named**, as a mesh is. A hole meant
+    /// to run through a block is as long as the block, not longer.
+    ///
+    /// The fit forgives rounding and nothing more: the shape may stand past the grid by a billionth
+    /// of a cell plus sixteen ulp of the largest coordinate involved. A grid's far side is `n·dx`
+    /// added to its origin and a shape's reach is a half-width added to its centre, each rounding a
+    /// few times in ulp of the *coordinate*, not of the cell — a box the exact size of a 0.1 µm
+    /// grid a metre from the origin was refused before the second term was there. Neither term can
+    /// hold a cell centre at any cell size a double can tell apart from its coordinate, so nothing a
+    /// domain could see is cropped by it.
+    pub fn onto_primitive(
+        primitive: &Primitive,
+        origin: LengthVec,
+        counts: (usize, usize, usize),
+        cell: Length,
+    ) -> Result<Voxels, String> {
+        let dx = cell.to_si();
+        if !(dx.is_finite() && dx > 0.0) {
+            return Err(format!("a cell size must be finite and positive, is {dx}"));
+        }
+        if counts.0 == 0 || counts.1 == 0 || counts.2 == 0 {
+            return Err(format!("a grid of {counts:?} cells holds nothing"));
+        }
+        let o = origin.to_si();
+        if !o.is_finite() {
+            return Err(format!("a grid's origin must be finite, is {o:?} m"));
+        }
+        let (low, high) = primitive.bounds();
+        let (low, high) = (low.to_si(), high.to_si());
+        let far = o + DVec3::new(
+            counts.0 as f64 * dx,
+            counts.1 as f64 * dx,
+            counts.2 as f64 * dx,
+        );
+        let scale = o
+            .abs()
+            .max(far.abs())
+            .max(low.abs())
+            .max(high.abs())
+            .max_element();
+        let slack = 1e-9 * dx + 16.0 * f64::EPSILON * scale;
+        // How far the shape stands past the grid on its worst side; nothing past it is zero or less.
+        let past = (o - low).max(high - far).max_element();
+        if past.is_nan() || past > slack {
+            return Err(format!(
+                "the shape spans ({:.4}, {:.4}, {:.4}) to ({:.4}, {:.4}, {:.4}) m and the grid \
+                 covers ({:.4}, {:.4}, {:.4}) to ({:.4}, {:.4}, {:.4}) m, so {past:.3e} m of it \
+                 would be cut off — a shape with a piece missing runs and audits and answers \
+                 about a different shape, so it is refused rather than cropped",
+                low.x, low.y, low.z, high.x, high.y, high.z, o.x, o.y, o.z, far.x, far.y, far.z
+            ));
+        }
+        let mut inside = vec![false; counts.0 * counts.1 * counts.2];
+        for k in 0..counts.2 {
+            let z = o.z + (k as f64 + 0.5) * dx;
+            for j in 0..counts.1 {
+                let y = o.y + (j as f64 + 0.5) * dx;
+                for i in 0..counts.0 {
+                    let x = o.x + (i as f64 + 0.5) * dx;
+                    inside[i + counts.0 * (j + counts.1 * k)] =
+                        primitive.contains_si(DVec3::new(x, y, z));
+                }
+            }
+        }
+        let mut voxels = Voxels {
+            counts,
+            dx,
+            origin: o,
+            inside,
+            loss: Loss {
+                volume_error: 0.0,
+                boundary_fraction: 0.0,
+                thin_runs: 0,
+                small_triangles: 0,
+                retried_rows: 0,
+                ambiguous_rows: 0,
+            },
+        };
+        voxels.loss.volume_error = voxels.volume().to_si() / primitive.volume().to_si() - 1.0;
+        voxels.loss.boundary_fraction = voxels.boundary_share();
+        voxels.loss.thin_runs = voxels.count_thin_runs();
+        Ok(voxels)
     }
 
     /// The scanline itself, on whatever grid it is handed. Shared by [`Voxels::of`] and

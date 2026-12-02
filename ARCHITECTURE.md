@@ -36,7 +36,7 @@ promise dates.
                                 │  fills
     ┌───────────────────────────┴─────────────────────────────────┐
     │  INPUT         what a person designed, made into cells       │
-    │                a mesh · a rasterisation · what it lost       │
+    │       a mesh or a box, cylinder, ball · cells · the loss     │
     │                                             `pantometry-shape`   │
     └─────────────────────────────────────────────────────────────┘
 
@@ -102,8 +102,11 @@ and it is the answer to a question the other three layers cannot be asked: *wher
 come from?* Until now, from a closure written by hand, which is a fine answer for a test and no
 answer at all for someone who has a part.
 
-It depends on `pantometry-units` and nothing else in the workspace, and **no domain depends on it**. It
-produces a predicate, `|i, j, k| voxels.contains(i, j, k)`; a domain's `fill` consumes one. That is
+It depends on `pantometry-units` and `pantometry-core` and nothing else in the workspace, and **no
+domain depends on it**. It took the kernel for one function, `math::sin_cos_turns`, when it learned
+to turn a box, a cylinder or a ball by an angle: with the platform's sine the same shape could fill a
+different cell on another machine, and handing callers a matrix to build would have put the
+platform's sine in every one of them. It produces a predicate, `|i, j, k| voxels.contains(i, j, k)`; a domain's `fill` consumes one. That is
 the entire coupling, and it is why adding geometry cost the domains nothing — `Solid3D::fill`,
 `Block::fill` and `Waves::fill` already had exactly that signature for other reasons.
 
@@ -145,7 +148,7 @@ separately have no way to touch.
 | `pantometry-quantum` | A wavefunction in a well: the time-dependent Schrödinger equation, marched with the same staggered leapfrog family the acoustic domain uses — real part on integer steps, imaginary on halves — so **probability is conserved as an identity of the update**, the way `∇·B` is on the Yee grid. Eigenvalues against the discrete operator's own closed form, Gaussian spreading and Ehrenfest's theorem at second order |
 | `pantometry-protein` | How a protein's fold moves: one node per alpha carbon, one spring per pair inside a cutoff, and the Hessian's eigenvectors are the collective motions. Rigid motions annihilated to `1.5e-17` of the matrix; a straight chain reproduces `4γ sin²(jπ/2N)`; a ligand cannot make a residue more mobile, by a theorem about the Schur complement rather than by observation. Checked against two measurements: deposited B-factors, where one line of geometry does as well, and the open-to-closed motion of adenylate kinase, where the softest mode scores **0.799** against a chance level of `0.039` |
 | `pantometry-forcefield` | A small molecule, atom by atom: one wwPDB Chemical Component Dictionary entry read strictly, every atom typed for the Universal Force Field from its element, bond orders and aromatic flags, and Table I of Rappé et al. (1992) in SI. Checked against the entry's own formula, valence, the hybridisation a chemist reads off the structure, and the tetrahedral, trigonal and linear angles the table's θ₀ must be. All six of UFF's energy terms — bond stretch, angle bend, torsion, inversion, van der Waals, electrostatics — with analytic forces, checked against closed forms and against finite differences; an L-BFGS minimiser checked against minima known exactly and against the paper's own relaxed barriers and structures, and the molecule is drawn, with its bonds, relaxing one minimiser step per frame. Beyond the scene: QEq charges, generalized Born (OBC II) water, BAOAB and velocity-Verlet dynamics, Ewald and smooth PME in a periodic box, rigid TIP3P held by SETTLE and bonds to hydrogen by SHAKE, and alchemical free energies by TI and BAR, each checked against closed forms. The binding and partition free energies they produce are measured once, recorded in the changelog, and asserted by nothing |
-| `pantometry-shape` | Designed geometry as input: an STL read and measured, and rasterised into the cells a domain fills — with a report of what the cells could **not** hold, because a rib finer than the grid does not fail, it disappears. Depends on `pantometry-units` and nothing else |
+| `pantometry-shape` | Designed geometry as input: an STL read and measured, and rasterised into the cells a domain fills — with a report of what the cells could **not** hold, because a rib finer than the grid does not fail, it disappears. A box, a cylinder or a ball stated by its dimensions, placed and turned, rasterised the same way. Depends on `pantometry-units` and `pantometry-core` and nothing else |
 | `pantometry-scene` | Where things are and what a run looks like: placement, capture, and the shapes a view can draw. Names no domain |
 | `pantometry-view` | Drawing that: a filmstrip, a self-contained HTML report, CSV, JSON, and **glTF** so Blender, three.js and USD tools can open a result — as shaded surfaces, not a point cloud. The view is chosen by the shape of the data, never by the name of a domain. No dependencies |
 | `pantometry` | A facade over the other nineteen, the one module that needs two domains to exist (`candidate`, a molecule judged on absorption, binding and distribution), and where the cross-domain integration tests live — including the three that hold two domains against each other: a Yee grid against Fresnel's algebra, a field's decay in a conductor against a lumped resistance that has no frequency in it, and a diffraction pattern against the scalar theory it converges on |
@@ -175,7 +178,7 @@ pantometry-porous      depends on core      │
 pantometry-quantum     depends on core      │
 pantometry-protein     depends on core      │
 pantometry-forcefield  depends on core     ─┘
-pantometry-shape       depends on units only                ── designed geometry in
+pantometry-shape       depends on units and core            ── designed geometry in
 pantometry-scene       depends on core                      ── where things are
 pantometry-view        depends on scene                     ── how to draw that
 pantometry             depends on all of them

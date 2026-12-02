@@ -16,9 +16,9 @@ members = [
     "crates/pantometry-pharmacokinetic",
     "crates/pantometry-protein",
     "crates/pantometry-forcefield",
-    # Not a domain and not a layer: input preparation. It depends on `pantometry-units` and nothing else
-    # in the workspace, and no domain depends on it — it hands out a predicate and a domain's `fill`
-    # takes one, which is the whole coupling.
+    # Not a domain and not a layer: input preparation. It depends on `pantometry-units` and
+    # `pantometry-core` (for the kernel's sine) and nothing else in the workspace, and no domain depends
+    # on it — it hands out a predicate and a domain's `fill` takes one, which is the whole coupling.
     "crates/pantometry-shape",
     "crates/pantometry-scene",
     "crates/pantometry-view",

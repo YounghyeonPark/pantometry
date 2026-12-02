@@ -12,5 +12,6 @@ repository.workspace = true
 
 [dependencies]
 glam = { workspace = true }
+pantometry-core = { workspace = true }
 pantometry-units = { workspace = true }
 

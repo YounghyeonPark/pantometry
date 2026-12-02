@@ -190,6 +190,7 @@ name = "pantometry-shape"
 version = "0.24.0"
 dependencies = [
  "glam",
+ "pantometry-core",
  "pantometry-units",
 ]
 

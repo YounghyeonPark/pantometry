@@ -23,6 +23,21 @@ protects nothing.
 
 ### Added
 
+- **`Primitive` and `Voxels::onto_primitive`** (`pantometry-shape`): a box, a cylinder or a ball
+  stated by its dimensions, placed with `at` and turned with `turned(axis, degrees)`, and rasterised
+  onto a grid somebody else chose with the same `Loss` a mesh gets. A cell is inside when its centre
+  is strictly inside, as for a mesh; a shape that does not fit is refused, forgiving rounding — a
+  billionth of a cell plus sixteen ulp of the largest coordinate — and nothing more. The turn's sine
+  is the kernel's `sin_cos_turns(degrees / 360)`, so a turned shape fills the same cells on every
+  platform and a quarter turn is exact: a cuboid turned 90° fills the cells of the cuboid with two
+  edges swapped, to the bit. **`pantometry-shape` now depends on `pantometry-core`** for that one
+  function, where it depended on `pantometry-units` alone; with the platform's sine the same shape
+  could fill a different cell on another machine, and a caller handed a matrix to build would reach
+  for exactly that. Checked against exact integer counts of cell centres, a centre on every kind of
+  surface left outside, the area as the rate the volume grows, and, at odd angles, the mean count
+  over 256 grid offsets against `V/dx³`, which is that mean's exact value; twenty-four sabotages,
+  each failing exactly the tests claimed. `Primitive` is in `pantometry::prelude`.
+
 - **`Exchange::take_share_on` and `Exchange::peek_share_on`** (`pantometry-core`): a substep's
   share of a flux on an interface, face by face, the counterparts of `take_share` and `peek_share`
   for a domain that subcycles under `Schedule::Multirate`. Each face is given `v·h/left` against

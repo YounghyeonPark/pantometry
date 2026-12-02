@@ -5,9 +5,9 @@
 //! `Fn(usize, usize, usize) -> bool` and a rasterisation already is one. Nothing here reaches inside
 //! `Solid3D`; it hands over a closure and asks the same questions it would ask of a hand-built grid.
 //!
-//! It also lives where it has to. `pantometry-shape` depends on `pantometry-units` and nothing else in the
-//! workspace, and no domain depends on it — the facade is the only crate that can see both, so a test
-//! joining them belongs here and in neither of them.
+//! It also lives where it has to. `pantometry-shape` depends on `pantometry-units` and `pantometry-core`
+//! and nothing else in the workspace, and no domain depends on it — the facade is the only crate that
+//! can see both, so a test joining them belongs here and in neither of them.
 //!
 //! # The cells outside the part are not empty
 //!
