@@ -51,9 +51,11 @@
 // paragraph exists somewhere, and not in the sense a reader needs.
 #![deny(missing_docs)]
 
+pub mod cut;
 pub mod network;
 pub mod solid;
 
+pub use cut::{CutGeometry, CutSolid, Wall, WallPiece};
 use glam::DVec3;
 pub use network::{Node, SteadyState, ThermalNetwork};
 use pantometry_core::conserved::quantity;

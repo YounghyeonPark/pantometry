@@ -76,13 +76,24 @@ fn a_box_off_the_grid_is_its_overlaps() {
     // In the grid's cells.
     let (low, high) = ([0.75, 1.25, 0.5], [2.5, 3.75, 3.0]);
     let world = |p: [f64; 3]| [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]];
-    let c = CutCells::onto(
+    // Each face its own label, `2a` for the low side across axis `a` and `2a + 1` for the high,
+    // told by the triangle's normal.
+    let face = |t: &Triangle| {
+        let n = t.normal_area();
+        let a = (0..3)
+            .max_by(|&p, &q| n[p].abs().total_cmp(&n[q].abs()))
+            .unwrap();
+        2 * a + usize::from(n[a] > 0.0)
+    };
+    let c = CutCells::onto_labelled(
         &boxed(world(low), world(high)),
         at(origin[0], origin[1], origin[2]),
         (n[0], n[1], n[2]),
         Length::from_si(DX),
+        face,
     )
     .expect("it cuts");
+    let mut walls = c.walls();
     assert_eq!(c.counts(), (5, 6, 7));
     let mut wetted_cells = 0;
     for k in 0..n[2] {
@@ -96,11 +107,29 @@ fn a_box_off_the_grid_is_its_overlaps() {
                     "cell {q:?}: {} against {f}",
                     c.fraction(i, j, k)
                 );
+                // The solid part is a box too, and its centre the middle of each overlap.
+                match c.solid_centroid(i, j, k) {
+                    None => assert!(f == 0.0, "cell {q:?} holds {f} and has no centre"),
+                    Some(got) => {
+                        assert!(f > 0.0, "cell {q:?} holds nothing and has a centre");
+                        let want = DVec3::new(
+                            middle(low[0], high[0], i) + origin[0],
+                            middle(low[1], high[1], j) + origin[1],
+                            middle(low[2], high[2], k) + origin[2],
+                        );
+                        let got = got.to_si() / DX;
+                        assert!(
+                            (got - want).length() < ROUNDING,
+                            "cell {q:?}: solid centre {got:?} against {want:?}"
+                        );
+                    }
+                }
                 // A face of the box lies in this cell where the cell spans its plane, and covers
                 // the cell's overlap along the other two. A face on a cell's own plane is the
                 // solid side's: the low face in the cell above it, the high face in the one
                 // below — `high z` is on plane 3 and belongs to cells at `k = 2`.
                 let (mut area, mut normal, mut first) = (0.0, DVec3::ZERO, DVec3::ZERO);
+                let mut face_walls: Vec<(usize, f64, DVec3)> = Vec::new();
                 let (bottom, top) = (q.map(|q| q as f64), q.map(|q| q as f64 + 1.0));
                 for a in 0..3 {
                     let (b, d) = ((a + 1) % 3, (a + 2) % 3);
@@ -119,7 +148,37 @@ fn a_box_off_the_grid_is_its_overlaps() {
                         centre[b] = middle(low[b], high[b], q[b]) + origin[b];
                         centre[d] = middle(low[d], high[d], q[d]) + origin[d];
                         first += centre * s;
+                        face_walls.push((2 * a + usize::from(sign > 0.0), s, centre));
                     }
+                }
+                // Face by face, in label order — the order `walls` hands them out in.
+                face_walls.sort_by_key(|w| w.0);
+                for (name, s, centre) in face_walls {
+                    let (cell, got_name, w) = walls.next().expect("a wall for every face");
+                    assert_eq!((cell, got_name), ((i, j, k), name));
+                    let got = w.area.to_si() / (DX * DX);
+                    assert!(
+                        (got - s).abs() < ROUNDING,
+                        "{q:?} face {name}: {got} against {s}"
+                    );
+                    let got = w.centroid.to_si() / DX;
+                    assert!(
+                        (got - centre).length() < ROUNDING,
+                        "{q:?} face {name}: centre {got:?} against {centre:?}"
+                    );
+                    // A flat piece's centroid is on it, and the point on the surface is that.
+                    let got = w.surface.to_si() / DX;
+                    assert!(
+                        (got - centre).length() < ROUNDING,
+                        "{q:?} face {name}: point on the surface {got:?} against {centre:?}"
+                    );
+                    let mut along = DVec3::ZERO;
+                    along[name / 2] = if name % 2 == 1 { s } else { -s };
+                    let got = w.normal / (DX * DX);
+                    assert!(
+                        (got - along).length() < ROUNDING,
+                        "{q:?} face {name}: {got:?}"
+                    );
                 }
                 match c.wetted(i, j, k) {
                     None => assert!(
@@ -150,6 +209,7 @@ fn a_box_off_the_grid_is_its_overlaps() {
         }
     }
     assert!(wetted_cells > 20, "{wetted_cells} cells wetted");
+    assert!(walls.next().is_none(), "no wall beyond the box's faces");
     // The list says where each is, and it is where `wetted` finds it.
     assert_eq!(c.cut().count(), wetted_cells);
     for ((i, j, k), w) in c.cut() {
@@ -393,6 +453,34 @@ fn a_balls_cut_sums_to_its_mesh_and_its_staircase_does_not() {
         }
     }
     assert_eq!(c.cut().count(), cut_cells);
+
+    // The solid parts' centres, weighted by what each holds, are the mesh's own first moment:
+    // `Σ V_tet (a + b + c)/4` over the tetrahedra its triangles make with the origin, which the
+    // cut never computes. In cells from the grid's corner, which is the origin here.
+    let mut moment = DVec3::ZERO;
+    for t in mesh.triangles() {
+        let (a, b, cc) = (t.a / DX, t.b / DX, t.c / DX);
+        moment += (a + b + cc) * (a.dot(b.cross(cc)) / 24.0);
+    }
+    let mut weighted = DVec3::ZERO;
+    for k in 0..n {
+        for j in 0..n {
+            for i in 0..n {
+                if let Some(p) = c.solid_centroid(i, j, k) {
+                    weighted += p.to_si() / DX * c.fraction(i, j, k);
+                }
+            }
+        }
+    }
+    let off = (weighted - moment).length() / moment.length();
+    // Measured 2.2e-15: ulps of the centre, eight cells out.
+    assert!(off < 1e-13, "first moment off by {off:e}");
+    // A full cell's centre is the cell's.
+    let full = c
+        .solid_centroid(8, 8, 8)
+        .expect("the ball's middle cell is full");
+    assert!((c.fraction(8, 8, 8) - 1.0).abs() < ROUNDING);
+    assert!((full.to_si() / DX - DVec3::splat(8.5)).length() < ROUNDING);
     assert!(cut_cells > 400, "the surface crosses {cut_cells} cells");
 
     // Against the ball itself: the mesh holds its closed form of it, and its cut's area is the
@@ -412,6 +500,124 @@ fn a_balls_cut_sums_to_its_mesh_and_its_staircase_does_not() {
     assert!(
         stair > 1.35,
         "the staircase's area is {stair} of the ball's"
+    );
+}
+
+/// How far `p`, in cells, is from the mesh along the normal of a triangle it lies over: the least
+/// over every triangle whose own plane it projects inside, and infinite if none.
+fn off_the_mesh(mesh: &Mesh, p: DVec3) -> f64 {
+    let mut least = f64::INFINITY;
+    for t in mesh.triangles() {
+        let (a, b, c) = (t.a / DX, t.b / DX, t.c / DX);
+        let n = (b - a).cross(c - a);
+        let unit = n / n.length();
+        let height = (p - a).dot(unit);
+        let q = p - unit * height;
+        let inside = [(a, b), (b, c), (c, a)]
+            .iter()
+            .all(|&(u, v)| (v - u).cross(q - u).dot(n) >= -1e-12 * n.length());
+        if inside {
+            least = least.min(height.abs());
+        }
+    }
+    least
+}
+
+/// **The point on the surface is on the surface, and the centroid is not.** In every cell a ball's
+/// surface crosses, the point lies on one of the mesh's triangles to rounding and inside its
+/// cell; the centroid of the same pieces lies off the mesh, by about `a²/4r` for a
+/// piece of radius `a` — up to 0.022 of a cell here, measured, which on a held wall is a share of
+/// the distance its temperature is read across.
+#[test]
+fn a_point_on_the_surface_is_on_it_and_a_centroid_is_not() {
+    let n = 16;
+    let ball = Primitive::sphere(Length::from_si(6.3 * DX))
+        .unwrap()
+        .at(at(8.1, 7.9, 8.27))
+        .unwrap();
+    let mesh = ball.mesh(96).unwrap();
+    let c = cut(&mesh, n);
+    let mut farthest: f64 = 0.0;
+    let mut cells = 0;
+    for ((i, j, k), w) in c.cut() {
+        cells += 1;
+        let p = w.surface.to_si() / DX;
+        let off = off_the_mesh(&mesh, p);
+        assert!(
+            off < 1e-12,
+            "({i}, {j}, {k}): {p:?} is {off:e} cells off the mesh"
+        );
+        let low = DVec3::new(i as f64, j as f64, k as f64);
+        assert!(
+            p.cmpge(low - 1e-12).all() && p.cmple(low + 1.0 + 1e-12).all(),
+            "({i}, {j}, {k}): {p:?} is outside its cell"
+        );
+        let centroid = w.centroid.to_si() / DX;
+        farthest = farthest.max(off_the_mesh(&mesh, centroid));
+    }
+    assert!(cells > 400, "the surface crosses {cells} cells");
+    assert!(
+        farthest > 1e-3 && farthest.is_finite(),
+        "the centroids are at most {farthest:e} cells off the mesh"
+    );
+}
+
+/// **Each labelled surface's point is on its own label's part of the surface.** The same ball
+/// labelled by octant, so the three planes through its centre split the cells they cross between
+/// labels: every wall's point lies on a triangle of its label, to rounding, and inside its cell —
+/// where a point aimed over the whole cell's pieces would lie on a neighbouring octant's.
+#[test]
+fn each_labelled_surface_has_its_point_on_its_own_part() {
+    let n = 16;
+    let centre = DVec3::new(8.1, 7.9, 8.27);
+    let ball = Primitive::sphere(Length::from_si(6.3 * DX))
+        .unwrap()
+        .at(at(centre.x, centre.y, centre.z))
+        .unwrap();
+    let mesh = ball.mesh(96).unwrap();
+    let octant = |t: &Triangle| {
+        let p = (t.a + t.b + t.c) / (3.0 * DX) - centre;
+        usize::from(p.x > 0.0) + 2 * usize::from(p.y > 0.0) + 4 * usize::from(p.z > 0.0)
+    };
+    let parts: Vec<Mesh> = (0..8)
+        .map(|o| {
+            Mesh::new(
+                mesh.triangles()
+                    .iter()
+                    .filter(|t| octant(t) == o)
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .collect();
+    let c = CutCells::onto_labelled(
+        &mesh,
+        at(0.0, 0.0, 0.0),
+        (n, n, n),
+        Length::from_si(DX),
+        octant,
+    )
+    .expect("it cuts");
+    let mut labels_in: std::collections::BTreeMap<(usize, usize, usize), usize> =
+        Default::default();
+    for ((i, j, k), label, w) in c.walls() {
+        *labels_in.entry((i, j, k)).or_default() += 1;
+        let p = w.surface.to_si() / DX;
+        let off = off_the_mesh(&parts[label], p);
+        assert!(
+            off < 1e-12,
+            "({i}, {j}, {k}) label {label}: {p:?} is {off:e} cells off its part"
+        );
+        let low = DVec3::new(i as f64, j as f64, k as f64);
+        assert!(
+            p.cmpge(low - 1e-12).all() && p.cmple(low + 1.0 + 1e-12).all(),
+            "({i}, {j}, {k}) label {label}: {p:?} is outside its cell"
+        );
+    }
+    let split = labels_in.values().filter(|&&l| l > 1).count();
+    assert!(
+        split > 50,
+        "{split} cells hold more than one label, so none is under test"
     );
 }
 
@@ -719,7 +925,8 @@ fn a_mesh_of_too_few_sides_or_too_many_triangles_is_refused() {
 }
 
 /// **A cut is the same bits on every platform.** A ball's mesh from the kernel's sine and its cut
-/// by the grid, every fraction, aperture and wetted cell folded into one FNV digest, pinned; CI
+/// by the grid, every fraction, solid centre, aperture and wetted cell with its point on the
+/// surface folded into one FNV digest, pinned; CI
 /// runs this on Linux, macOS, Windows and WebAssembly.
 #[test]
 fn a_cut_is_the_same_bits_everywhere() {
@@ -743,6 +950,11 @@ fn a_cut_is_the_same_bits_everywhere() {
             for i in 0..=n {
                 if i < n && j < n && k < n {
                     fold(c.fraction(i, j, k));
+                    if let Some(p) = c.solid_centroid(i, j, k) {
+                        for x in p.to_si().to_array() {
+                            fold(x);
+                        }
+                    }
                 }
                 if j < n && k < n {
                     fold(c.aperture(Axis::X, i, j, k));
@@ -765,7 +977,11 @@ fn a_cut_is_the_same_bits_everywhere() {
         for x in w.centroid.to_si().to_array() {
             fold(x);
         }
+        for x in w.surface.to_si().to_array() {
+            fold(x);
+        }
     }
-    // Measured on Windows (x86_64-pc-windows-gnu), debug and release.
-    assert_eq!(digest, 2_067_530_082_574_490_482);
+    // Without the solid centres and the points on the surface this is 2_067_530_082_574_490_482,
+    // the digest before they were added: adding them moved nothing else. Measured on Windows (x86_64-pc-windows-gnu), debug and release.
+    assert_eq!(digest, 15_658_369_484_730_569_324);
 }

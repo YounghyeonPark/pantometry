@@ -1,0 +1,1747 @@
+//! Conduction on cut cells: a structured grid whose cells hold a share of a solid, whose faces are
+//! open by a share, and whose surface runs through them where the solid's does.
+//!
+//! # A trial, held to closed forms
+//!
+//! This is the smallest scheme that can say whether cut cells beat the staircase, and it is here to
+//! be measured: one substance, conduction only, a wall per labelled surface that is held at a
+//! temperature, loses to a film, or is insulated, and the steady state or an explicit step.
+//! [`Solid3D`](crate::Solid3D) is the domain; whether this becomes part of it is decided by what
+//! the tests in `crates/pantometry/tests/cut_cells_against_the_staircase.rs` measure.
+//!
+//! # The scheme
+//!
+//! Each node sits at the centre of its solid, not of its cell, which can lie outside the solid.
+//!
+//! - **Capacity** `f ρc dx³`, `f` the cell's solid share.
+//! - **Across a face**, `kA [(T_q − T_p)/dx + ∇T·(e − Δ/dx)]`, `A = a dx²` the face's open part
+//!   and `Δ` from one node to the other: the difference a cell apart, corrected by the gradient
+//!   for the nodes not lying a cell apart along `e`. Exact for a linear field.
+//! - **To a wall**, `kA [2(T_w − T_p)/d + …]`, `A` the surface in the cell, `T_w` held at a point
+//!   on the surface, and `d` the node's distance in front of it along the normal but never under
+//!   a quarter of a cell. The rest is the correction that makes it exact for a quadratic: the
+//!   flux is read one-sided to second order from a probe `d` straight behind the wall's point,
+//!   the probe's temperature and gradient taken from the node's by its gradient and second
+//!   derivatives `H`. A film is in series with the first term's conductance.
+//! - **The gradient and `H`** are a least-squares quadratic, weighted by the inverse square of the
+//!   distance, through the nodes two faces away or nearer and the held walls there. A second
+//!   derivative those points cannot tell — two layers of cells give `z` and `z²` the same column
+//!   — is left out and the rest kept; a linear fit through the nearest where even the gradient
+//!   cannot be told by a quadratic's points.
+//!
+//! The first terms are the matrix, symmetric and positive definite; the rest is a correction
+//! taken from the last temperatures — explicitly in [`CutSolid::step`], and repeated to a fixed
+//! point in [`CutSolid::steady_state`].
+//!
+//! # Why the wall needs all of that
+//!
+//! Each part was measured on a ball's shell held hot inside and cold outside, its bore 2.5 to 9
+//! cells in radius, by putting the exact field on the nodes and reading the heat through each
+//! surface, alone, against the closed form's:
+//!
+//! - **the point on the surface**, not the centroid of the cell's piece of it, which on a curve
+//!   lies off it by a share of the cell: the bore's walls 5.7% to 2.9% off over that range, barely
+//!   shrinking with the cell;
+//! - **one-sided to second order**, not the secant `(T_w − T_p)/d`, which is the gradient halfway
+//!   to the wall: solved, the shell's heat at a bore of 3 cells was 4.4% off with the secant and
+//!   1.7% with this, before the changes after it;
+//! - **the quadratic fit and `H`**. With a linear fit the bore's walls were 0.1% to 1.3% off,
+//!   growing, and the outside's 9.5% to 1.8%, first order; the solved heat was within 0.32% only
+//!   because the two cancelled, which a body with one wall would not have;
+//! - **the probe**. A node merged across a curve can sit behind its wall's plane, 0.12 of a cell
+//!   on a shell moved a third of a cell, and was refused; measured instead from its cell's own
+//!   solid, a sliver's, the bore was 74% off.
+//!
+//! With all of them the bore's heat is 6.4% off at 3 cells and 0.61% at 9, and the outside's
+//! 0.47% and 0.14%: over three placements the bore's error falls 9.4-fold for a threefold cell,
+//! second order, and the outside's 3.95-fold, because its fit's error and its wall's, each about
+//! second order, have opposite signs. Solved, the shell's heat is within 0.97% from a bore of 2.5
+//! cells and 9 to 51 times nearer than the staircase; a tube's bore falls 18.3-fold for a
+//! fourfold cell.
+//!
+//! # A cell holding less than half of itself is merged
+//!
+//! An explicit step is stable below `C / ΣG` in every cell, and a cell the surface only clips holds
+//! almost nothing while its faces and its wall conduct as much as a whole cell's: the step would
+//! go to nothing with it. So a cell less than half solid joins the neighbour it is most open to,
+//! and the cells merged share one temperature, one capacity, and one centre — the weighted mean of
+//! theirs, from which their walls are measured. Conservation is exact: what is merged is summed.
+//! A cell open to no neighbour stays as it is, and its limit is what [`CutSolid::stable_step`]
+//! says.
+//!
+//! # A staircase on the same footing
+//!
+//! [`CutGeometry::staircase`] builds the same description from a cell predicate — every cell whole
+//! or empty, every face between two solid cells open, and each exposed face a wall half a cell from
+//! its cell's centre. With [`CutSolid::secant_walls`] every correction is then zero and it is the
+//! usual scheme, `kA/dx` a face and `kA/(dx/2)` a wall, so the two are compared through one
+//! solver.
+
+use pantometry_core::Substance;
+use pantometry_units::{Area, Length, LengthVec, Power, Temperature, Time};
+
+use glam::DVec3;
+
+/// A cell less than this share solid is merged into a neighbour: see the [module](self).
+pub const MERGED_BELOW: f64 = 0.5;
+
+/// A face open by no more than this share is shut. A cut's sweep comes back across an empty bore
+/// to `±1e-16`, not to zero, and a face open by that would join two cells of nothing to each
+/// other. The bound `pantometry-shape`'s `CutCells` refuses a cell's share outside `[0, 1]` by:
+/// far above the rounding, which is ulps of the grid's extent in cells, and far below any opening
+/// a grid could carry heat through.
+pub const SHUT_AT: f64 = 1e-9;
+
+/// One piece of a cell's surface, as a geometry hands it over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallPiece {
+    /// The cell it runs through.
+    pub cell: (usize, usize, usize),
+    /// Which surface it is part of: the index into the walls [`CutSolid::new`] is given.
+    pub label: usize,
+    /// How much of it there is.
+    pub area: Area,
+    /// `∫ n dA` over it, in m², outward from the solid.
+    pub normal: DVec3,
+    /// A point on it, where its temperature is held and its heat read: `Wetted::surface` from a
+    /// cut, not the centroid, which on a curve is off the surface — see the [module](self).
+    pub point: LengthVec,
+}
+
+/// A solid described cell by cell on a structured grid: the share of each cell it holds, the
+/// share of each face open through it, the centre of its part of each cell, and its surface.
+///
+/// Built with [`CutGeometry::new`] from a cut — `pantometry-shape`'s `CutCells` gives each of
+/// these — or with [`CutGeometry::staircase`] from a predicate.
+#[derive(Clone, Debug)]
+pub struct CutGeometry {
+    counts: (usize, usize, usize),
+    dx: f64,
+    fraction: Vec<f64>,
+    aperture: [Vec<f64>; 3],
+    /// Per cell, in metres.
+    solid: Vec<DVec3>,
+    walls: Vec<WallPiece>,
+}
+
+impl CutGeometry {
+    /// A geometry from its parts, in the grid's index order `i + nx (j + ny k)`.
+    ///
+    /// `aperture[a]` holds the face on the low side of each cell across axis `a`, with one more
+    /// along that axis for the far side, in the same order over the face counts. `solid` is the
+    /// centre of each cell's solid part and is read only where the cell holds some.
+    ///
+    /// Refuses arrays of the wrong length, a share that is not a number or is outside `[0, 1]` by
+    /// more than a billionth, a solid centre that is not a finite place in a cell holding some, a
+    /// wall outside the grid, of an area that is not a finite non-negative number, or whose point
+    /// or normal is not finite, and a cell or a cell size that is not a positive number.
+    pub fn new(
+        counts: (usize, usize, usize),
+        cell: Length,
+        fraction: Vec<f64>,
+        aperture: [Vec<f64>; 3],
+        solid: Vec<LengthVec>,
+        walls: Vec<WallPiece>,
+    ) -> Result<CutGeometry, String> {
+        let dx = cell.to_si();
+        if !(dx.is_finite() && dx > 0.0) {
+            return Err(format!("a cell size must be finite and positive, is {dx}"));
+        }
+        let n = [counts.0, counts.1, counts.2];
+        let cells = n[0] * n[1] * n[2];
+        if cells == 0 {
+            return Err(format!("a grid of {counts:?} cells holds nothing"));
+        }
+        let share = |what: &str, v: &[f64], want: usize| -> Result<(), String> {
+            if v.len() != want {
+                return Err(format!("{what} has {} entries for {want}", v.len()));
+            }
+            if let Some((at, x)) = v
+                .iter()
+                .enumerate()
+                .find(|(_, x)| !(**x >= -1e-9 && **x <= 1.0 + 1e-9))
+            {
+                return Err(format!("{what} {at} is {x}, not a share of anything"));
+            }
+            Ok(())
+        };
+        share("cell", &fraction, cells)?;
+        for (a, name) in ["x", "y", "z"].iter().enumerate() {
+            let mut m = n;
+            m[a] += 1;
+            share(
+                &format!("face across {name}"),
+                &aperture[a],
+                m[0] * m[1] * m[2],
+            )?;
+        }
+        if solid.len() != cells {
+            return Err(format!("{} solid centres for {cells} cells", solid.len()));
+        }
+        let solid: Vec<DVec3> = solid.iter().map(|p| p.to_si()).collect();
+        if let Some((at, p)) = solid
+            .iter()
+            .zip(&fraction)
+            .enumerate()
+            .find(|(_, (p, f))| **f > 0.0 && !p.is_finite())
+            .map(|(at, (p, _))| (at, p))
+        {
+            return Err(format!("the solid in cell {at} is centred at {p:?} m"));
+        }
+        for w in &walls {
+            let (i, j, k) = w.cell;
+            if i >= n[0] || j >= n[1] || k >= n[2] {
+                return Err(format!("a wall in cell {:?}, outside {counts:?}", w.cell));
+            }
+            let area = w.area.to_si();
+            if !(area.is_finite() && area >= 0.0) {
+                return Err(format!(
+                    "a wall in cell {:?} has an area of {area} m²",
+                    w.cell
+                ));
+            }
+            // Checked here and not where it is used: `f64::max` drops a NaN, so a distance read
+            // from a point that is nowhere comes out as the floor it is held to.
+            if !(w.point.to_si().is_finite() && w.normal.is_finite()) {
+                return Err(format!(
+                    "a wall in cell {:?} is at {:?} m with a normal of {:?} m²",
+                    w.cell,
+                    w.point.to_si(),
+                    w.normal
+                ));
+            }
+        }
+        Ok(CutGeometry {
+            counts,
+            dx,
+            fraction,
+            aperture,
+            solid,
+            walls,
+        })
+    }
+
+    /// The staircase of a solid: every cell where `inside` says whole, every other empty, a face
+    /// open where it lies between two whole cells, and each face between a whole cell and an empty
+    /// one or the grid's edge a wall of one face's area, its centre half a cell from the cell's,
+    /// labelled by `label` from that centre and its outward normal.
+    pub fn staircase(
+        counts: (usize, usize, usize),
+        cell: Length,
+        origin: LengthVec,
+        inside: impl Fn(usize, usize, usize) -> bool,
+        label: impl Fn(LengthVec, DVec3) -> usize,
+    ) -> CutGeometry {
+        let dx = cell.to_si();
+        let o = origin.to_si();
+        let n = [counts.0, counts.1, counts.2];
+        let cells = n[0] * n[1] * n[2];
+        let mut fraction = vec![0.0; cells];
+        let mut solid = vec![LengthVec::from_si(DVec3::ZERO); cells];
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let at = i + n[0] * (j + n[1] * k);
+                    let centre = o + (DVec3::new(i as f64, j as f64, k as f64) + 0.5) * dx;
+                    solid[at] = LengthVec::from_si(centre);
+                    if inside(i, j, k) {
+                        fraction[at] = 1.0;
+                    }
+                }
+            }
+        }
+        let filled = |c: [isize; 3]| {
+            (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < n[a])
+                && fraction[c[0] as usize + n[0] * (c[1] as usize + n[1] * c[2] as usize)] > 0.0
+        };
+        let mut aperture: [Vec<f64>; 3] = [
+            vec![0.0; (n[0] + 1) * n[1] * n[2]],
+            vec![0.0; n[0] * (n[1] + 1) * n[2]],
+            vec![0.0; n[0] * n[1] * (n[2] + 1)],
+        ];
+        let mut walls = Vec::new();
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let c = [i as isize, j as isize, k as isize];
+                    if !filled(c) {
+                        continue;
+                    }
+                    for a in 0..3 {
+                        let mut m = n;
+                        m[a] += 1;
+                        for side in [-1isize, 1] {
+                            let mut next = c;
+                            next[a] += side;
+                            // The face on this side, indexed by the cell above it.
+                            let mut f = [i, j, k];
+                            if side > 0 {
+                                f[a] += 1;
+                            }
+                            if filled(next) {
+                                aperture[a][f[0] + m[0] * (f[1] + m[1] * f[2])] = 1.0;
+                                continue;
+                            }
+                            let mut out = DVec3::ZERO;
+                            out[a] = side as f64;
+                            let centre = o
+                                + (DVec3::new(i as f64, j as f64, k as f64) + 0.5 + out * 0.5) * dx;
+                            let centre = LengthVec::from_si(centre);
+                            walls.push(WallPiece {
+                                cell: (i, j, k),
+                                label: label(centre, out),
+                                area: Area::from_si(dx * dx),
+                                normal: out * (dx * dx),
+                                point: centre,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        CutGeometry {
+            counts,
+            dx,
+            fraction,
+            aperture,
+            solid: solid.iter().map(|p| p.to_si()).collect(),
+            walls,
+        }
+    }
+
+    /// Cells along each axis.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        self.counts
+    }
+}
+
+/// What a labelled surface does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wall {
+    /// Nothing crosses it.
+    Insulated,
+    /// Held at a temperature.
+    Held(Temperature),
+    /// Loses to surroundings at `ambient` through a film of this coefficient.
+    Film {
+        /// The surroundings.
+        ambient: Temperature,
+        /// The film, W·m⁻²·K⁻¹.
+        w_per_m2_k: f64,
+    },
+}
+
+/// Conduction on a [`CutGeometry`], cells less than half solid merged: see the [module](self).
+#[derive(Clone, Debug)]
+pub struct CutSolid {
+    counts: (usize, usize, usize),
+    /// Per cell, the node it belongs to; `usize::MAX` for a cell that holds nothing.
+    node_of: Vec<usize>,
+    /// Per node, J/K.
+    capacity: Vec<f64>,
+    links: Vec<Link>,
+    walls: Vec<WallLink>,
+    /// Per node, the points its gradient is fitted to — another node or a held wall, by index into
+    /// `walls` — and each one's weight in it: `∇T = Σ c (T − T_p)`. Empty where none can be.
+    around: Vec<Vec<(Point, [f64; 9])>>,
+    boundary: Vec<Wall>,
+    /// Per node, kelvin.
+    kelvin: Vec<f64>,
+    merged: usize,
+    /// `m` in the wall flux: 2, or 1 after [`CutSolid::secant_walls`].
+    order: f64,
+    /// Per node, the centre of its solid, m.
+    centre: Vec<DVec3>,
+}
+
+/// A point a gradient is fitted to.
+#[derive(Clone, Copy, Debug)]
+enum Point {
+    Node(usize),
+    Wall(usize),
+}
+
+/// A face between two nodes, `p` on its low side across the axis `e` points along.
+///
+/// The heat into `p` is `kA [(T_q − T_p)/dx + ∇T·(e − Δ/dx)]`, `Δ` from `p`'s centre to `q`'s:
+/// exact for any linear field, whatever `Δ` is, because the two `Δ` terms cancel and leave
+/// `kA ∇T·e`. The first term is the matrix and the second the correction.
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    p: usize,
+    q: usize,
+    /// `kA / dx`, W/K.
+    g: f64,
+    /// `kA`, W·m/K.
+    ka: f64,
+    /// `e − Δ/dx`.
+    bend: DVec3,
+}
+
+/// A surface bounding a node, its point `Δ` from the node and `d = n·Δ` in front of it along the
+/// surface's normal `n`, held to a quarter of a cell at the least.
+///
+/// The heat into the node through it is, before the probe, `kA [m (T_w − T_p)/d + ∇T·(n − mΔ/d)]`,
+/// exact for a linear field for the same reason a face's is, for either `m`:
+///
+/// - `m = 1`, **the secant**: the difference across the gap, which is the gradient halfway to the
+///   surface and not at it. For a staircase face it is the usual `kA/(dx/2)`.
+/// - `m = 2`, **one-sided to second order**: along the normal `T_w = T_p + d ∂T/∂n + ½d²∂²T/∂n²`,
+///   and the gradient at the surface is `∂T/∂n + d ∂²T/∂n²`, which is `2(T_w − T_p)/d − ∂T/∂n`.
+///   A field curved toward its wall — a shell's `1/r` at its bore — is read where it is. Only
+///   along the normal, though, so it is read from a probe `d` straight behind the wall's point,
+///   brought from the node by its fit: see `wall_correction`, which is exact for a quadratic.
+#[derive(Clone, Copy, Debug)]
+struct WallLink {
+    node: usize,
+    label: usize,
+    area: f64,
+    ka: f64,
+    /// `d`, m.
+    d: f64,
+    /// `n`.
+    unit: DVec3,
+    /// `(x_w − x_r)/d`, which is `n`: the probe `x_r` is `d` straight behind the wall's point.
+    reach: DVec3,
+    /// `x_r − x_p`: from the node's centre to the probe the wall is measured from. Nothing where
+    /// the node is straight behind the wall's point, and `d` is then the node's own distance.
+    from: DVec3,
+}
+
+/// Union-find, by the smaller index, so the grouping is the same whatever order it is built in.
+fn root(parent: &mut [usize], mut c: usize) -> usize {
+    while parent[c] != c {
+        parent[c] = parent[parent[c]];
+        c = parent[c];
+    }
+    c
+}
+
+impl CutSolid {
+    /// Conduction on `geometry` in `substance`, every node at `start`, each wall's label an index
+    /// into `walls`.
+    ///
+    /// Refuses a substance with no thermal properties or ones that are not positive numbers, a
+    /// wall label with no entry in `walls`, a film or a held temperature that is not a number, a
+    /// negative film, a start that is not a number, and a wall that passes heat whose surface
+    /// folds back on itself so that it has no normal.
+    pub fn new(
+        geometry: &CutGeometry,
+        substance: &Substance,
+        walls: &[Wall],
+        start: Temperature,
+    ) -> Result<CutSolid, String> {
+        let thermal = substance
+            .thermal
+            .as_ref()
+            .ok_or_else(|| format!("{} has no thermal properties", substance.name))?;
+        let k = thermal.conductivity.to_si();
+        let rho_c = substance.density.to_si() * thermal.specific_heat.to_si();
+        if !(k.is_finite() && k > 0.0 && rho_c.is_finite() && rho_c > 0.0) {
+            return Err(format!(
+                "{} conducts at {k} W/m/K and holds {rho_c} J/m³/K: both must be positive",
+                substance.name
+            ));
+        }
+        for (n, w) in walls.iter().enumerate() {
+            let fine = match *w {
+                Wall::Insulated => true,
+                Wall::Held(t) => t.to_si().is_finite(),
+                Wall::Film {
+                    ambient,
+                    w_per_m2_k,
+                } => ambient.to_si().is_finite() && w_per_m2_k.is_finite() && w_per_m2_k >= 0.0,
+            };
+            if !fine {
+                return Err(format!("wall {n} is {w:?}, which no surface can be"));
+            }
+        }
+        let start = start.to_si();
+        if !start.is_finite() {
+            return Err(format!("a start of {start} K"));
+        }
+        let g = geometry;
+        let n = [g.counts.0, g.counts.1, g.counts.2];
+        let dx = g.dx;
+        let cells = n[0] * n[1] * n[2];
+        let index = |c: [usize; 3]| c[0] + n[0] * (c[1] + n[1] * c[2]);
+        let face = |a: usize, c: [usize; 3]| {
+            let mut m = n;
+            m[a] += 1;
+            c[0] + m[0] * (c[1] + m[1] * c[2])
+        };
+
+        // A cell holds something only if something bounds it: an open face or a piece of surface.
+        // A cell the surface only grazes can come out of a cut `1e-17` full and bounded by
+        // neither, which is rounding of nothing — and a node with no face and no wall, which no
+        // steady state can decide.
+        let mut bounded = vec![false; cells];
+        for w in &g.walls {
+            bounded[index([w.cell.0, w.cell.1, w.cell.2])] = true;
+        }
+        for (a, apertures) in g.aperture.iter().enumerate() {
+            let mut m = n;
+            m[a] += 1;
+            for (at, open) in apertures.iter().enumerate() {
+                if *open <= SHUT_AT {
+                    continue;
+                }
+                let f = [at % m[0], (at / m[0]) % m[1], at / (m[0] * m[1])];
+                for side in [false, true] {
+                    let mut c = f;
+                    if side {
+                        if c[a] == n[a] {
+                            continue;
+                        }
+                    } else if c[a] == 0 {
+                        continue;
+                    } else {
+                        c[a] -= 1;
+                    }
+                    bounded[index(c)] = true;
+                }
+            }
+        }
+        let holds = |c: usize| g.fraction[c] > 0.0 && bounded[c];
+
+        // Merge each cell less than half solid into the neighbour it is most open to.
+        let mut parent: Vec<usize> = (0..cells).collect();
+        for kk in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let c = [i, j, kk];
+                    if !(holds(index(c)) && g.fraction[index(c)] < MERGED_BELOW) {
+                        continue;
+                    }
+                    let mut best: Option<(f64, usize)> = None;
+                    for a in 0..3 {
+                        for up in [false, true] {
+                            if (!up && c[a] == 0) || (up && c[a] + 1 == n[a]) {
+                                continue;
+                            }
+                            let mut through = c;
+                            if up {
+                                through[a] += 1;
+                            }
+                            let open = g.aperture[a][face(a, through)];
+                            let mut next = c;
+                            if up {
+                                next[a] += 1;
+                            } else {
+                                next[a] -= 1;
+                            }
+                            // Strictly more open, so the first of equals wins and the merging is
+                            // the same whatever the platform.
+                            let better = match best {
+                                None => true,
+                                Some((most, _)) => open > most,
+                            };
+                            if open > SHUT_AT && holds(index(next)) && better {
+                                best = Some((open, index(next)));
+                            }
+                        }
+                    }
+                    if let Some((_, other)) = best {
+                        let (p, q) = (root(&mut parent, index(c)), root(&mut parent, other));
+                        if p != q {
+                            parent[p.max(q)] = p.min(q);
+                        }
+                    }
+                }
+            }
+        }
+        let mut node_of = vec![usize::MAX; cells];
+        let mut capacity = Vec::new();
+        let mut weighted: Vec<DVec3> = Vec::new();
+        let mut held: Vec<f64> = Vec::new();
+        let mut first_of = vec![usize::MAX; cells];
+        let mut merged = 0;
+        for c in 0..cells {
+            if !holds(c) {
+                continue;
+            }
+            let f = g.fraction[c];
+            let r = root(&mut parent, c);
+            if first_of[r] == usize::MAX {
+                first_of[r] = capacity.len();
+                capacity.push(0.0);
+                weighted.push(DVec3::ZERO);
+                held.push(0.0);
+            } else {
+                merged += 1;
+            }
+            let node = first_of[r];
+            node_of[c] = node;
+            capacity[node] += f * rho_c * dx * dx * dx;
+            weighted[node] += g.solid[c] * f;
+            held[node] += f;
+        }
+        let centre: Vec<DVec3> = weighted.iter().zip(&held).map(|(w, f)| *w / *f).collect();
+
+        let mut links = Vec::new();
+        for a in 0..3 {
+            for kk in 0..n[2] {
+                for j in 0..n[1] {
+                    for i in 0..n[0] {
+                        let c = [i, j, kk];
+                        if c[a] == 0 {
+                            continue;
+                        }
+                        let open = g.aperture[a][face(a, c)];
+                        if open <= SHUT_AT {
+                            continue;
+                        }
+                        let mut below = c;
+                        below[a] -= 1;
+                        let (p, q) = (node_of[index(below)], node_of[index(c)]);
+                        if p == usize::MAX || q == usize::MAX || p == q {
+                            continue;
+                        }
+                        let mut e = DVec3::ZERO;
+                        e[a] = 1.0;
+                        let ka = k * open * dx * dx;
+                        links.push(Link {
+                            p,
+                            q,
+                            g: ka / dx,
+                            ka,
+                            bend: e - (centre[q] - centre[p]) / dx,
+                        });
+                    }
+                }
+            }
+        }
+        let mut wall_list = Vec::new();
+        for w in &g.walls {
+            let c = index([w.cell.0, w.cell.1, w.cell.2]);
+            let node = node_of[c];
+            let area = w.area.to_si();
+            if node == usize::MAX || area == 0.0 {
+                continue;
+            }
+            if w.label >= walls.len() {
+                return Err(format!(
+                    "a wall in cell {:?} is labelled {}, and {} walls were given",
+                    w.cell,
+                    w.label,
+                    walls.len()
+                ));
+            }
+            // Nothing crosses it, so nothing is measured from it.
+            if walls[w.label] == Wall::Insulated {
+                continue;
+            }
+            let length = w.normal.length();
+            if length.is_nan() || length <= 0.0 {
+                return Err(format!(
+                    "the surface in cell {:?} folds back on itself and has no normal",
+                    w.cell
+                ));
+            }
+            let unit = w.normal / length;
+            // Measured along the normal from a probe `d` behind the wall's point, `d` the node's
+            // own distance in front of the wall's plane but never under a quarter of a cell: a
+            // node merged across a curve can have its centre past that plane — measured, 0.12 of
+            // a cell past it, on a shell whose bore is 3 cells moved a third of a cell — and one
+            // nearly on it divides everything rebuilt for it by nearly nothing. Measured from the
+            // centre of each cell's own solid instead, a sliver's, the bore's walls were 74% off.
+            let point = w.point.to_si();
+            let d = unit.dot(point - centre[node]).max(0.25 * dx);
+            wall_list.push((
+                WallLink {
+                    node,
+                    label: w.label,
+                    area,
+                    ka: k * area,
+                    d,
+                    unit,
+                    reach: unit,
+                    from: point - unit * d - centre[node],
+                },
+                point,
+            ));
+        }
+        let nodes = capacity.len();
+
+        // Each node's gradient and second derivatives are a quadratic fitted, by least squares
+        // weighted by the inverse square of the distance, to the nodes two faces away or nearer and
+        // the held surfaces bounding any of them, whose temperatures are known; a film's surface
+        // temperature is not, and is left out. Where those fit no quadratic, the gradient alone is
+        // fitted to the nodes it shares a face with and its own held surfaces. Each list is sorted,
+        // so the fit is the same whatever order the links were built in.
+        let mut next_to: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+        for l in &links {
+            next_to[l.p].push(l.q);
+            next_to[l.q].push(l.p);
+        }
+        let mut held_of: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+        for (at, (wall, _)) in wall_list.iter().enumerate() {
+            if let Wall::Held(_) = walls[wall.label] {
+                held_of[wall.node].push(at);
+            }
+        }
+        let wall_at: Vec<DVec3> = wall_list.iter().map(|(_, point)| *point).collect();
+        let mut around: Vec<Vec<(Point, [f64; 9])>> = Vec::with_capacity(nodes);
+        for p in 0..nodes {
+            let mut near: Vec<usize> = next_to[p].clone();
+            for &q in &next_to[p] {
+                near.extend(next_to[q].iter().copied());
+            }
+            near.sort_unstable();
+            near.dedup();
+            near.retain(|&q| q != p);
+            let mut held: Vec<usize> = held_of[p].clone();
+            for &q in &next_to[p] {
+                held.extend(held_of[q].iter().copied());
+            }
+            held.sort_unstable();
+            held.dedup();
+            let points: Vec<(Point, DVec3)> = near
+                .iter()
+                .map(|&q| (Point::Node(q), centre[q] - centre[p]))
+                .chain(
+                    held.iter()
+                        .map(|&w| (Point::Wall(w), wall_at[w] - centre[p])),
+                )
+                .filter(|(_, d)| d.length_squared() > 0.0)
+                .collect();
+            let first: Vec<(Point, DVec3)> = next_to[p]
+                .iter()
+                .map(|&q| (Point::Node(q), centre[q] - centre[p]))
+                .chain(
+                    held_of[p]
+                        .iter()
+                        .map(|&w| (Point::Wall(w), wall_at[w] - centre[p])),
+                )
+                // A point at the node tells nothing of a gradient and weighs `1/0`: a held end
+                // moved onto its cells' centres put the linear fit 4.8 K off a line it is exact for.
+                .filter(|(_, d)| d.length_squared() > 0.0)
+                .collect();
+            let fit = fit_quadratic(&points, dx).or_else(|| fit_linear(&first));
+            around.push(fit.unwrap_or_default());
+        }
+        Ok(CutSolid {
+            counts: g.counts,
+            node_of,
+            capacity,
+            links,
+            walls: wall_list.into_iter().map(|(w, _)| w).collect(),
+            around,
+            boundary: walls.to_vec(),
+            kelvin: vec![start; nodes],
+            merged,
+            order: 2.0,
+            centre,
+        })
+    }
+
+    /// Every node set to `field` at the centre of its solid: a starting field that is not
+    /// uniform, or a closed form put on the nodes to read what the scheme makes of it.
+    ///
+    /// Refuses a temperature that is not a finite number, naming where it was asked for; nothing
+    /// is set then.
+    pub fn set_field(&mut self, field: impl Fn(LengthVec) -> Temperature) -> Result<(), String> {
+        let kelvin: Vec<f64> = self
+            .centre
+            .iter()
+            .map(|c| field(LengthVec::from_si(*c)).to_si())
+            .collect();
+        if let Some((c, t)) = self
+            .centre
+            .iter()
+            .zip(&kelvin)
+            .find(|(_, t)| !t.is_finite())
+        {
+            return Err(format!("the field is {t} K at {c:?} m"));
+        }
+        self.kelvin = kelvin;
+        Ok(())
+    }
+
+    /// How many temperatures it solves for: cells holding something, less those merged.
+    pub fn nodes(&self) -> usize {
+        self.capacity.len()
+    }
+
+    /// The same, with every wall's flux the secant across the gap to it rather than one-sided to
+    /// second order: the first-order wall, which for a staircase is the usual `kA/(dx/2)` a face.
+    /// For comparing against; see the wall flux on the private `WallLink` for the two.
+    pub fn secant_walls(mut self) -> CutSolid {
+        self.order = 1.0;
+        self
+    }
+
+    /// How many cells were merged into another.
+    pub fn merged(&self) -> usize {
+        self.merged
+    }
+
+    /// A wall's conductance in the matrix, the temperature it pulls toward, and the share of its
+    /// conduction correction that reaches the node — all of it through a held surface, and
+    /// through a film the share the conduction's resistance is of the two in series. `None` for
+    /// a wall that passes nothing.
+    fn wall(&self, w: &WallLink) -> Option<(f64, f64, f64)> {
+        let conduction = self.order * w.ka / w.d;
+        match self.boundary[w.label] {
+            Wall::Insulated => None,
+            Wall::Held(t) => Some((conduction, t.to_si(), 1.0)),
+            Wall::Film {
+                ambient,
+                w_per_m2_k,
+            } => {
+                let film = w_per_m2_k * w.area;
+                (film > 0.0).then(|| {
+                    let (rc, rf) = (1.0 / conduction, 1.0 / film);
+                    (1.0 / (rc + rf), ambient.to_si(), rc / (rc + rf))
+                })
+            }
+        }
+    }
+
+    /// Each node's gradient and second derivatives, fitted to `kelvin`; zero where none can be.
+    fn gradients(&self, kelvin: &[f64]) -> Vec<Local> {
+        (0..self.nodes())
+            .map(|p| {
+                let mut g = [0.0; 9];
+                for &(point, c) in &self.around[p] {
+                    let t = match point {
+                        Point::Node(q) => kelvin[q],
+                        Point::Wall(at) => match self.boundary[self.walls[at].label] {
+                            Wall::Held(t) => t.to_si(),
+                            _ => unreachable!("only a held wall is fitted to"),
+                        },
+                    };
+                    for (a, x) in g.iter_mut().enumerate() {
+                        *x += c[a] * (t - kelvin[p]);
+                    }
+                }
+                Local(g)
+            })
+            .collect()
+    }
+
+    /// The correction's heat into each node, from the gradients.
+    fn corrections(&self, gradient: &[Local]) -> Vec<f64> {
+        let mut into = vec![0.0; self.nodes()];
+        for l in &self.links {
+            let c =
+                l.ka * (0.5 * (gradient[l.p].gradient() + gradient[l.q].gradient())).dot(l.bend);
+            into[l.p] += c;
+            into[l.q] -= c;
+        }
+        for w in &self.walls {
+            if let Some((_, _, share)) = self.wall(w) {
+                into[w.node] += share * w.ka * wall_correction(self.order, w, &gradient[w.node]);
+            }
+        }
+        into
+    }
+
+    /// The heat into each node through every face and wall, the correction included.
+    fn flows(&self, kelvin: &[f64]) -> Vec<f64> {
+        let mut into = self.corrections(&self.gradients(kelvin));
+        for l in &self.links {
+            let f = l.g * (kelvin[l.q] - kelvin[l.p]);
+            into[l.p] += f;
+            into[l.q] -= f;
+        }
+        for w in &self.walls {
+            if let Some((g, t, _)) = self.wall(w) {
+                into[w.node] += g * (t - kelvin[w.node]);
+            }
+        }
+        into
+    }
+
+    /// The longest explicit step for which the matrix's part keeps every node between its
+    /// neighbours' temperatures and its walls': the least `C / ΣG`. The correction is not in it;
+    /// it is a share of the same flows, measured small against them on the tests' shapes.
+    pub fn stable_step(&self) -> Time {
+        let mut sum = vec![0.0; self.nodes()];
+        for l in &self.links {
+            sum[l.p] += l.g;
+            sum[l.q] += l.g;
+        }
+        for w in &self.walls {
+            if let Some((g, _, _)) = self.wall(w) {
+                sum[w.node] += g;
+            }
+        }
+        Time::from_si(
+            self.capacity
+                .iter()
+                .zip(&sum)
+                .filter(|(_, s)| **s > 0.0)
+                .map(|(c, s)| c / s)
+                .fold(f64::INFINITY, f64::min),
+        )
+    }
+
+    /// One explicit step. Refuses a step longer than [`CutSolid::stable_step`] or not a positive
+    /// number.
+    pub fn step(&mut self, dt: Time) -> Result<(), String> {
+        let dt = dt.to_si();
+        let limit = self.stable_step().to_si();
+        if !(dt > 0.0 && dt <= limit) {
+            return Err(format!("a step of {dt} s, where {limit} s is stable"));
+        }
+        let flow = self.flows(&self.kelvin);
+        for (t, (f, c)) in self.kelvin.iter_mut().zip(flow.iter().zip(&self.capacity)) {
+            *t += dt * f / c;
+        }
+        Ok(())
+    }
+
+    /// Solve for the steady state.
+    ///
+    /// The matrix is the faces' and walls' first terms, symmetric and positive definite once every
+    /// connected body has a wall that passes heat, and solved by conjugate gradients; the
+    /// correction is a source taken from the last solution's gradients, and the two are repeated
+    /// until the temperatures stop moving — deferred correction, which keeps the solver symmetric.
+    /// Refuses a body no wall passes heat to, whose temperature is whatever it started at, and a
+    /// correction that does not settle.
+    pub fn steady_state(&mut self) -> Result<(), String> {
+        let nodes = self.nodes();
+        let mut diagonal = vec![0.0; nodes];
+        let mut fixed = vec![0.0; nodes];
+        let mut parent: Vec<usize> = (0..nodes).collect();
+        for l in &self.links {
+            diagonal[l.p] += l.g;
+            diagonal[l.q] += l.g;
+            let (a, b) = (root(&mut parent, l.p), root(&mut parent, l.q));
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+        let mut anchored = vec![false; nodes];
+        for w in &self.walls {
+            if let Some((g, t, _)) = self.wall(w) {
+                diagonal[w.node] += g;
+                fixed[w.node] += g * t;
+                anchored[w.node] = true;
+            }
+        }
+        let mut body_anchored = vec![false; nodes];
+        for (node, &held) in anchored.iter().enumerate() {
+            if held {
+                let r = root(&mut parent, node);
+                body_anchored[r] = true;
+            }
+        }
+        if let Some(node) = (0..nodes).find(|&n| !body_anchored[root(&mut parent, n)]) {
+            return Err(format!(
+                "node {node} is in a body no wall passes heat to, which has no steady state"
+            ));
+        }
+        let links = &self.links;
+        let apply = |x: &[f64], out: &mut [f64]| {
+            for (o, (d, v)) in out.iter_mut().zip(diagonal.iter().zip(x)) {
+                *o = d * v;
+            }
+            for l in links {
+                out[l.p] -= l.g * x[l.q];
+                out[l.q] -= l.g * x[l.p];
+            }
+        };
+        let mut x = self.kelvin.clone();
+        // A correction that settles does so geometrically, by the share of each flow it is; a
+        // hundred rounds is far past what the tests' shapes measured needing.
+        for _ in 0..100 {
+            let correction = self.corrections(&self.gradients(&x));
+            let rhs: Vec<f64> = fixed.iter().zip(&correction).map(|(f, c)| f + c).collect();
+            let next = conjugate_gradients(&apply, &diagonal, &rhs, x.clone())?;
+            // `f64::max` drops a NaN, so a fold with it would read a field gone to NaN as settled.
+            let largest = |m: f64, v: f64| if v.is_nan() || v > m { v } else { m };
+            let moved = next
+                .iter()
+                .zip(&x)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, largest);
+            let scale = next.iter().map(|t| t.abs()).fold(0.0, largest);
+            if moved.is_nan() || scale.is_nan() {
+                return Err("the steady state went to a temperature that is not a number".into());
+            }
+            x = next;
+            if moved <= 1e-11 * scale {
+                self.kelvin = x;
+                return Ok(());
+            }
+        }
+        Err("the steady state's correction did not settle in 100 rounds".to_string())
+    }
+
+    /// The temperature of cell `(i, j, k)`, or `None` where it holds nothing. Panics outside the
+    /// grid.
+    pub fn temperature_at(&self, i: usize, j: usize, k: usize) -> Option<Temperature> {
+        let (nx, ny, nz) = self.counts;
+        assert!(
+            i < nx && j < ny && k < nz,
+            "cell ({i}, {j}, {k}) is outside"
+        );
+        let node = self.node_of[i + nx * (j + ny * k)];
+        (node != usize::MAX).then(|| Temperature::from_si(self.kelvin[node]))
+    }
+
+    /// The heat leaving the solid through the walls labelled `label`, now, the correction
+    /// included.
+    pub fn heat_out_through(&self, label: usize) -> Power {
+        self.heat_out_where(|l| l == label)
+    }
+
+    /// The heat leaving the solid through every wall whose label `which` takes, now.
+    pub fn heat_out_where(&self, which: impl Fn(usize) -> bool) -> Power {
+        let gradient = self.gradients(&self.kelvin);
+        Power::from_si(
+            self.walls
+                .iter()
+                .filter(|w| which(w.label))
+                .filter_map(|w| {
+                    self.wall(w).map(|(g, t, share)| {
+                        let into = g * (t - self.kelvin[w.node])
+                            + share * w.ka * wall_correction(self.order, w, &gradient[w.node]);
+                        -into
+                    })
+                })
+                .sum(),
+        )
+    }
+
+    /// The heat it holds above absolute zero, `Σ C T`.
+    pub fn heat(&self) -> f64 {
+        self.capacity
+            .iter()
+            .zip(&self.kelvin)
+            .map(|(c, t)| c * t)
+            .sum()
+    }
+}
+
+/// The inverse of a symmetric 3 × 3 matrix by its rows, or `None` when its determinant is not a
+/// part in a billion of the product of its diagonal: points around a node that lie in a plane or
+/// on a line fit no gradient across it.
+fn invert(m: [DVec3; 3]) -> Option<[DVec3; 3]> {
+    let (a, b, c) = (m[0], m[1], m[2]);
+    let det = a.dot(b.cross(c));
+    let scale = a.x * b.y * c.z;
+    if !(det.is_finite() && scale > 0.0 && det > 1e-9 * scale) {
+        return None;
+    }
+    // The cofactors' columns are the inverse's rows times the determinant; for a symmetric
+    // matrix they are the cross products of its rows.
+    Some([b.cross(c) / det, c.cross(a) / det, a.cross(b) / det])
+}
+
+/// A node's fit: the gradient, then the second derivatives `xx, yy, zz, xy, yz, zx`.
+#[derive(Clone, Copy, Debug)]
+struct Local([f64; 9]);
+
+impl Local {
+    fn gradient(&self) -> DVec3 {
+        DVec3::new(self.0[0], self.0[1], self.0[2])
+    }
+
+    /// `H v`.
+    fn hessian(&self, v: DVec3) -> DVec3 {
+        let h = &self.0;
+        DVec3::new(
+            h[3] * v.x + h[6] * v.y + h[8] * v.z,
+            h[6] * v.x + h[4] * v.y + h[7] * v.z,
+            h[8] * v.x + h[7] * v.y + h[5] * v.z,
+        )
+    }
+}
+
+/// A wall's correction per `kA`, `m` its order, from its node's fit, the wall measured from the
+/// probe `x_r`, `δ = x_r − x_p` from the node's centre and `Δ = x_w − x_r = d n`:
+///
+/// - `−m (T_r − T_p)/d`, the matrix's `m (T_w − T_p)/d` brought to `m (T_w − T_r)/d`, with
+///   `T_r − T_p = g·δ + ½δᵀHδ`;
+/// - `g_r·(n − mΔ/d)`, the gradient at the probe, `g_r = g + Hδ`;
+/// - `n·HΔ − m ΔᵀHΔ/(2d)`.
+///
+/// Exact for a quadratic field at `m = 2`. With the secant, `m = 1`, the second derivatives are
+/// left out, and it is exact for a linear one.
+fn wall_correction(m: f64, w: &WallLink, fit: &Local) -> f64 {
+    let (offset, from) = (w.reach * w.d, w.from);
+    let g = fit.gradient();
+    let (mut lift, mut at) = (g.dot(from), g);
+    if m == 2.0 {
+        let h = fit.hessian(from);
+        lift += 0.5 * from.dot(h);
+        at += h;
+    }
+    let mut c = -m * lift / w.d + at.dot(w.unit - w.reach * m);
+    if m == 2.0 {
+        let h = fit.hessian(offset);
+        c += w.unit.dot(h) - m * offset.dot(h) / (2.0 * w.d);
+    }
+    c
+}
+
+/// A linear least-squares gradient, weighted by the inverse square of the distance, as weights per
+/// point; `None` where the points do not span three dimensions.
+fn fit_linear(points: &[(Point, DVec3)]) -> Option<Vec<(Point, [f64; 9])>> {
+    let mut m = [DVec3::ZERO; 3];
+    for (_, d) in points {
+        let w = 1.0 / d.length_squared();
+        for (r, row) in m.iter_mut().enumerate() {
+            *row += *d * (d[r] * w);
+        }
+    }
+    let inverse = invert(m)?;
+    Some(
+        points
+            .iter()
+            .map(|(p, d)| {
+                let w = 1.0 / d.length_squared();
+                let mut c = [0.0; 9];
+                for (a, x) in c.iter_mut().take(3).enumerate() {
+                    *x = inverse[a].dot(*d) * w;
+                }
+                (*p, c)
+            })
+            .collect(),
+    )
+}
+
+/// A quadratic least-squares fit — the gradient and the six second derivatives — weighted by the
+/// inverse square of the distance, as the gradient's weight per point; `None` where the points
+/// fit no quadratic.
+fn fit_quadratic(points: &[(Point, DVec3)], dx: f64) -> Option<Vec<(Point, [f64; 9])>> {
+    if points.len() < 9 {
+        return None;
+    }
+    let row = |d: DVec3| {
+        let s = d / dx;
+        [
+            s.x,
+            s.y,
+            s.z,
+            0.5 * s.x * s.x,
+            0.5 * s.y * s.y,
+            0.5 * s.z * s.z,
+            s.x * s.y,
+            s.y * s.z,
+            s.z * s.x,
+        ]
+    };
+    let mut m = [[0.0; 9]; 9];
+    for (_, d) in points {
+        let (r, w) = (row(*d), dx * dx / d.length_squared());
+        for a in 0..9 {
+            for b in 0..9 {
+                m[a][b] += w * r[a] * r[b];
+            }
+        }
+    }
+    let inverse = solve9(m)?;
+    Some(
+        points
+            .iter()
+            .map(|(p, d)| {
+                let (r, w) = (row(*d), dx * dx / d.length_squared());
+                let mut c = [0.0; 9];
+                for (a, x) in c.iter_mut().enumerate() {
+                    let scale = if a < 3 { w / dx } else { w / (dx * dx) };
+                    *x = (0..9).map(|b| inverse[a][b] * r[b]).sum::<f64>() * scale;
+                }
+                (*p, c)
+            })
+            .collect(),
+    )
+}
+
+/// The inverse of a symmetric 9 × 9 least-squares matrix, by Gauss–Jordan elimination with
+/// partial pivoting, the gradient's three unknowns first.
+///
+/// A second derivative whose pivot is not a part in 1e12 of the largest diagonal is one the points
+/// cannot tell — two layers of cells give `z` and `z²` the same column — and it is set to nothing
+/// rather than the whole fit dropped: a tube two cells long fell back to a linear fit everywhere,
+/// and its bore's heat, with the exact field on its nodes, was 0.79% to 0.52% off over a fourfold
+/// cell, hardly converging. Its symmetric row is then as empty as its column, so nothing is lost.
+/// `None` where a gradient's pivot is that small.
+fn solve9(m: [[f64; 9]; 9]) -> Option<[[f64; 9]; 9]> {
+    let largest = (0..9).map(|i| m[i][i]).fold(0.0, f64::max);
+    if !(largest > 0.0 && largest.is_finite()) {
+        return None;
+    }
+    let mut a = [[0.0; 18]; 9];
+    for i in 0..9 {
+        a[i][..9].copy_from_slice(&m[i]);
+        a[i][9 + i] = 1.0;
+    }
+    for col in 0..9 {
+        let pivot = (col..9)
+            .max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))
+            .unwrap_or(col);
+        let size = a[pivot][col].abs();
+        if size.is_nan() {
+            return None;
+        }
+        if size <= 1e-12 * largest {
+            if col < 3 {
+                return None;
+            }
+            a[col] = [0.0; 18];
+            a[col][col] = 1.0;
+        } else {
+            a.swap(col, pivot);
+        }
+        for r in 0..9 {
+            if r != col {
+                let f = a[r][col] / a[col][col];
+                if f != 0.0 {
+                    for c in col..18 {
+                        a[r][c] -= f * a[col][c];
+                    }
+                }
+            }
+        }
+    }
+    let mut out = [[0.0; 9]; 9];
+    for (k, row) in out.iter_mut().enumerate() {
+        for (i, x) in row.iter_mut().enumerate() {
+            *x = a[i][9 + k] / a[i][i];
+        }
+    }
+    Some(out)
+}
+
+/// Conjugate gradients with a diagonal preconditioner, from `x`, to twelve digits of the
+/// right-hand side, in at most ten passes per unknown — exact arithmetic needs one.
+fn conjugate_gradients(
+    apply: &dyn Fn(&[f64], &mut [f64]),
+    diagonal: &[f64],
+    rhs: &[f64],
+    mut x: Vec<f64>,
+) -> Result<Vec<f64>, String> {
+    let nodes = rhs.len();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let mut ax = vec![0.0; nodes];
+    apply(&x, &mut ax);
+    let mut r: Vec<f64> = rhs.iter().zip(&ax).map(|(b, a)| b - a).collect();
+    let mut z: Vec<f64> = r.iter().zip(diagonal).map(|(r, d)| r / d).collect();
+    let mut p = z.clone();
+    let mut rz = dot(&r, &z);
+    let scale = dot(rhs, rhs).sqrt();
+    let mut ap = vec![0.0; nodes];
+    for _ in 0..10 * nodes.max(1) {
+        if dot(&r, &r).sqrt() <= 1e-12 * scale {
+            return Ok(x);
+        }
+        apply(&p, &mut ap);
+        let alpha = rz / dot(&p, &ap);
+        for i in 0..nodes {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        for i in 0..nodes {
+            z[i] = r[i] / diagonal[i];
+        }
+        let next = dot(&r, &z);
+        let beta = next / rz;
+        rz = next;
+        for i in 0..nodes {
+            p[i] = z[i] + beta * p[i];
+        }
+    }
+    Err(format!(
+        "the steady state did not converge in {} passes",
+        10 * nodes
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pantometry_core::units::Density;
+
+    const DX: f64 = 1e-3;
+
+    /// `T = g·x + ½xᵀHx`, its gradient, and its fit as a node at `x` holds it: `H` as
+    /// `xx, yy, zz, xy, yz, zx`.
+    struct Quadratic {
+        g: DVec3,
+        h: [f64; 6],
+    }
+
+    impl Quadratic {
+        fn h(&self, v: DVec3) -> DVec3 {
+            Local([
+                0.0, 0.0, 0.0, self.h[0], self.h[1], self.h[2], self.h[3], self.h[4], self.h[5],
+            ])
+            .hessian(v)
+        }
+        fn at(&self, x: DVec3) -> f64 {
+            self.g.dot(x) + 0.5 * x.dot(self.h(x))
+        }
+        fn gradient(&self, x: DVec3) -> DVec3 {
+            self.g + self.h(x)
+        }
+        fn local(&self, x: DVec3) -> Local {
+            let g = self.gradient(x);
+            let h = self.h;
+            Local([g.x, g.y, g.z, h[0], h[1], h[2], h[3], h[4], h[5]])
+        }
+    }
+
+    /// Every second derivative a different size, so a pair swapped is seen; `K/m` and `K/m²`
+    /// with the curvature's share of the gradient across a cell about a tenth.
+    fn curved() -> Quadratic {
+        Quadratic {
+            g: DVec3::new(1.3e3, -0.7e3, 2.1e3),
+            h: [3.1e5, -1.7e5, 2.3e5, 1.1e5, -0.6e5, 0.9e5],
+        }
+    }
+
+    /// What a fit makes of `field` around a node at `x`, from the points `x + d`.
+    fn fitted(fit: &[(Point, [f64; 9])], at: &[DVec3], x: DVec3, field: &Quadratic) -> Local {
+        let mut out = [0.0; 9];
+        for ((_, c), d) in fit.iter().zip(at) {
+            let dt = field.at(x + *d) - field.at(x);
+            for (o, c) in out.iter_mut().zip(c) {
+                *o += c * dt;
+            }
+        }
+        Local(out)
+    }
+
+    /// The nodes two faces away or nearer, moved off the grid by up to a sixth of a cell — a cut
+    /// cell's centre is not its cell's — differently in each; along `z` too only if `in_z`, as a
+    /// shape uniform along `z` would not move them.
+    fn around(layers: std::ops::RangeInclusive<i32>, in_z: bool) -> Vec<DVec3> {
+        let mut out = Vec::new();
+        for k in layers {
+            for j in -2i32..=2 {
+                for i in -2i32..=2 {
+                    if i.abs() + j.abs() + k.abs() > 2 || (i, j, k) == (0, 0, 0) {
+                        continue;
+                    }
+                    let (a, b, c) = (i as f64, j as f64, k as f64);
+                    let z = if in_z { c * a - b } else { 0.0 };
+                    let moved = DVec3::new(a * b - c, b * c + a, z) / 24.0;
+                    out.push((DVec3::new(a, b, c) + moved) * DX);
+                }
+            }
+        }
+        out
+    }
+
+    fn worst(a: &Local, b: &Local) -> (f64, f64) {
+        let g = (a.gradient() - b.gradient()).length() / b.gradient().length();
+        let size = b.0[3..].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let h = a.0[3..]
+            .iter()
+            .zip(&b.0[3..])
+            .map(|(x, y)| (x - y).abs() / size)
+            .fold(0.0, |m: f64, v| if v.is_nan() || v > m { v } else { m });
+        (g, h)
+    }
+
+    /// **The fit is exact for a quadratic**: its gradient and all six second derivatives, from
+    /// nodes off the grid. Measured 1.2e-16 and 1.3e-15: rounding.
+    #[test]
+    fn a_quadratic_is_fitted_exactly() {
+        let at = around(-2..=2, true);
+        let points: Vec<(Point, DVec3)> = at.iter().map(|d| (Point::Node(0), *d)).collect();
+        let fit = fit_quadratic(&points, DX).expect("a full neighbourhood fits a quadratic");
+        let x = DVec3::new(0.3, -0.2, 0.7) * DX;
+        let (g, h) = worst(&fitted(&fit, &at, x, &curved()), &curved().local(x));
+        assert!(
+            g < 1e-12 && h < 1e-10,
+            "gradient {g:e}, second derivatives {h:e}"
+        );
+    }
+
+    /// **Two layers of cells fit what they can tell**: `z` and `z²` are the same column on them,
+    /// so the fit drops `∂²T/∂z²` and keeps the rest exact for a field without it. Before the drop
+    /// the whole fit went, and a tube two cells long was read to first order everywhere.
+    /// Measured 4.4e-16 and 8.9e-16. The layers are exactly a cell apart, as a shape uniform along
+    /// `z` puts them: moved off it as the other axes are, `z²` is not `z` but nearly, the drop
+    /// does not fire, and the fit is ill-conditioned — 2.5e-5 off in the gradient, measured.
+    #[test]
+    fn two_layers_fit_all_but_what_they_cannot_tell() {
+        let at = around(0..=1, false);
+        let points: Vec<(Point, DVec3)> = at.iter().map(|d| (Point::Node(0), *d)).collect();
+        let fit = fit_quadratic(&points, DX).expect("two layers fit all but one derivative");
+        let mut field = curved();
+        field.h[2] = 0.0;
+        let x = DVec3::new(0.3, -0.2, 0.0) * DX;
+        let got = fitted(&fit, &at, x, &field);
+        let (g, h) = worst(&got, &field.local(x));
+        assert!(
+            g < 1e-12 && h < 1e-10,
+            "gradient {g:e}, second derivatives {h:e}"
+        );
+        assert_eq!(got.0[5], 0.0, "the derivative they cannot tell is dropped");
+    }
+
+    /// A wall link as [`CutSolid::new`] builds one, for a node at `x_p` and a wall's point `x_w`.
+    fn link(x_p: DVec3, x_w: DVec3, normal: DVec3) -> WallLink {
+        let unit = normal.normalize();
+        let d = unit.dot(x_w - x_p).max(0.25 * DX);
+        WallLink {
+            node: 0,
+            label: 0,
+            area: DX * DX,
+            ka: DX * DX,
+            d,
+            unit,
+            reach: unit,
+            from: x_w - unit * d - x_p,
+        }
+    }
+
+    /// `∇T·n` at the wall as the scheme reads it: the matrix's part and the correction.
+    fn read(m: f64, field: &Quadratic, x_p: DVec3, x_w: DVec3, normal: DVec3) -> (f64, f64) {
+        let w = link(x_p, x_w, normal);
+        let scheme =
+            m * (field.at(x_w) - field.at(x_p)) / w.d + wall_correction(m, &w, &field.local(x_p));
+        (scheme, field.gradient(x_w).dot(w.unit))
+    }
+
+    /// A node straight behind its wall, one off to the side, and one past the wall's plane whose
+    /// distance is held to a quarter of a cell.
+    fn walls() -> [(DVec3, DVec3, DVec3); 3] {
+        [
+            (DVec3::ZERO, DVec3::new(0.0, 0.0, 0.6) * DX, DVec3::Z),
+            (
+                DVec3::new(0.2, -0.3, 0.1) * DX,
+                DVec3::new(0.5, 0.4, 0.9) * DX,
+                DVec3::new(0.3, 0.2, 1.0),
+            ),
+            (
+                DVec3::new(0.1, 0.1, 0.2) * DX,
+                DVec3::new(0.4, 0.0, 0.1) * DX,
+                DVec3::new(-0.2, 0.5, 0.8),
+            ),
+        ]
+    }
+
+    /// **A wall reads a quadratic exactly at second order, and a linear field at the secant** —
+    /// and the secant does *not* read the quadratic, so the test can tell the two. Measured
+    /// within 5.3e-16 of the gradient for both exact cases, and the secant 0.33% to 5.6% off,
+    /// least at the quarter-cell floor, where the gap is shortest.
+    #[test]
+    fn a_wall_reads_a_quadratic_exactly() {
+        let field = curved();
+        let linear = Quadratic {
+            g: field.g,
+            h: [0.0; 6],
+        };
+        for (at, (x_p, x_w, n)) in walls().into_iter().enumerate() {
+            let size = field.g.length();
+            let (scheme, exact) = read(2.0, &field, x_p, x_w, n);
+            assert!(
+                (scheme - exact).abs() <= 1e-12 * size,
+                "wall {at}, second order: {scheme} for {exact}"
+            );
+            let (scheme, exact) = read(1.0, &linear, x_p, x_w, n);
+            assert!(
+                (scheme - exact).abs() <= 1e-12 * size,
+                "wall {at}, secant on a linear field: {scheme} for {exact}"
+            );
+            let (scheme, exact) = read(1.0, &field, x_p, x_w, n);
+            assert!(
+                (scheme - exact).abs() > 1e-3 * size,
+                "wall {at}: the secant read a curved field, so this cannot tell the orders apart"
+            );
+        }
+        assert!(
+            link(walls()[2].0, walls()[2].1, walls()[2].2).d == 0.25 * DX,
+            "the floor is reached"
+        );
+    }
+
+    /// A block of 3 × 2 × 2 whole cells, held at 300 K on its low `x` face and 400 K on its high
+    /// one, the rest insulated: label 0 low, 1 high, 2 the sides.
+    fn block() -> CutGeometry {
+        CutGeometry::staircase(
+            (3, 2, 2),
+            Length::from_si(DX),
+            LengthVec::from_si(DVec3::ZERO),
+            |_, _, _| true,
+            |_, n| {
+                if n.x < -0.5 {
+                    0
+                } else if n.x > 0.5 {
+                    1
+                } else {
+                    2
+                }
+            },
+        )
+    }
+
+    fn sides() -> [Wall; 3] {
+        [
+            Wall::Held(Temperature::from_si(300.0)),
+            Wall::Held(Temperature::from_si(400.0)),
+            Wall::Insulated,
+        ]
+    }
+
+    fn rebuilt(g: &CutGeometry) -> Result<CutGeometry, String> {
+        CutGeometry::new(
+            g.counts,
+            Length::from_si(g.dx),
+            g.fraction.clone(),
+            g.aperture.clone(),
+            g.solid.iter().map(|p| LengthVec::from_si(*p)).collect(),
+            g.walls.clone(),
+        )
+    }
+
+    fn refused(what: &str, got: Result<impl std::fmt::Debug, String>, naming: &str) {
+        match got {
+            Ok(x) => panic!("{what} was taken: {x:?}"),
+            Err(e) => assert!(e.contains(naming), "{what}: {e:?} does not name {naming:?}"),
+        }
+    }
+
+    /// **The block's steady state is the line between its ends**, so the refusals below are
+    /// refusals of something that works. Within 1.0e-9 K, measured: the solver stops once a round
+    /// moves the temperatures less than 1e-11 of themselves, 4e-9 K here.
+    #[test]
+    fn a_block_conducts_in_a_line() {
+        let mut s = CutSolid::new(
+            &block(),
+            &Substance::copper(),
+            &sides(),
+            Temperature::from_si(350.0),
+        )
+        .expect("the block");
+        s.steady_state().expect("held at both ends");
+        let t = |i| s.temperature_at(i, 1, 1).expect("whole").to_si();
+        for (i, want) in [
+            (0, 300.0 + 100.0 / 6.0),
+            (1, 350.0),
+            (2, 400.0 - 100.0 / 6.0),
+        ] {
+            assert!(
+                (t(i) - want).abs() < 1e-8,
+                "cell {i} at {} for {want}",
+                t(i)
+            );
+        }
+        assert!(rebuilt(&block()).is_ok(), "the block's own parts");
+    }
+
+    /// **A film at one end is in series with the block**: held at 300 K at one end and losing to
+    /// 400 K through a film at the other, the block's steady state is the line through the held end
+    /// whose far end balances the film, `k (T_s − 300)/L = h (400 − T_s)`. The wall's correction
+    /// reaches the node through the film by the conduction's share of the two resistances; all of
+    /// it would put the line elsewhere.
+    #[test]
+    fn a_film_at_one_end_is_in_series_with_the_block() {
+        let cu = Substance::copper();
+        let k = cu
+            .thermal
+            .as_ref()
+            .expect("copper conducts")
+            .conductivity
+            .to_si();
+        let h = 1e5;
+        let walls = [
+            Wall::Held(Temperature::from_si(300.0)),
+            Wall::Film {
+                ambient: Temperature::from_si(400.0),
+                w_per_m2_k: h,
+            },
+            Wall::Insulated,
+        ];
+        let mut s =
+            CutSolid::new(&block(), &cu, &walls, Temperature::from_si(350.0)).expect("the block");
+        s.steady_state().expect("held at one end");
+        let g = k / (3.0 * DX);
+        let surface = (300.0 * g + 400.0 * h) / (g + h);
+        for i in 0..3 {
+            let want = 300.0 + (surface - 300.0) * (i as f64 + 0.5) / 3.0;
+            let got = s.temperature_at(i, 1, 1).expect("whole").to_si();
+            assert!((got - want).abs() < 1e-8, "cell {i} at {got} for {want}");
+        }
+    }
+
+    /// **A wall through its node's centre is read from a quarter of a cell**, not from nothing: the
+    /// block's held end moved to the plane of its cells' centres, where `d` would be zero and its
+    /// conductance infinite. Floored, the probe is a quarter cell behind it, the scheme still
+    /// exact for the line, and the step finite.
+    #[test]
+    fn a_wall_through_its_nodes_centre_is_read_from_a_quarter_cell() {
+        let mut g = block();
+        let mut moved = 0;
+        for w in g.walls.iter_mut().filter(|w| w.label == 0) {
+            let mut p = w.point.to_si();
+            p.x = 0.5 * DX;
+            w.point = LengthVec::from_si(p);
+            moved += 1;
+        }
+        assert_eq!(moved, 4, "the low end's four faces");
+        let mut s = CutSolid::new(
+            &g,
+            &Substance::copper(),
+            &sides(),
+            Temperature::from_si(350.0),
+        )
+        .expect("the block");
+        let step = s.stable_step().to_si();
+        assert!(step.is_finite() && step > 0.0, "a step of {step} s");
+        s.steady_state().expect("held at both ends");
+        for (i, want) in [(0, 300.0), (1, 340.0), (2, 380.0)] {
+            let got = s.temperature_at(i, 1, 1).expect("whole").to_si();
+            assert!((got - want).abs() < 1e-8, "cell {i} at {got} for {want}");
+        }
+    }
+
+    /// **Each impossible part of a geometry is refused by name**, the bad entry second so that a
+    /// check of the first alone is seen.
+    #[test]
+    fn an_impossible_geometry_is_refused_by_name() {
+        let mut g = block();
+        g.fraction[1] = f64::NAN;
+        refused("a share of NaN", rebuilt(&g), "cell 1 ");
+        let mut g = block();
+        g.fraction[1] = 1.1;
+        refused("a share over one", rebuilt(&g), "cell 1 ");
+        let mut g = block();
+        g.aperture[0][1] = -0.5;
+        refused(
+            "a face open by less than nothing",
+            rebuilt(&g),
+            "face across x 1 ",
+        );
+        let mut g = block();
+        g.aperture[2].pop();
+        refused("a face short", rebuilt(&g), "face across z has");
+        let mut g = block();
+        g.solid[1] = DVec3::NAN;
+        refused("a solid centred nowhere", rebuilt(&g), "cell 1 ");
+        let mut g = block();
+        g.walls[1].area = Area::from_si(f64::NAN);
+        let at = format!("{:?}", g.walls[1].cell);
+        refused("an area of NaN", rebuilt(&g), &at);
+        let mut g = block();
+        g.walls[1].point = LengthVec::from_si(DVec3::new(0.0, f64::NAN, 0.0));
+        refused("a wall nowhere", rebuilt(&g), &at);
+        let mut g = block();
+        g.walls[1].normal = DVec3::new(f64::INFINITY, 0.0, 0.0);
+        refused("an infinite normal", rebuilt(&g), &at);
+        let mut g = block();
+        g.walls[1].cell = (3, 0, 0);
+        refused("a wall outside", rebuilt(&g), "(3, 0, 0)");
+        let mut g = block();
+        g.dx = 0.0;
+        refused("a cell of nothing", rebuilt(&g), "cell size");
+    }
+
+    /// **Each impossible way of conducting on one is refused by name**, the bad entry second.
+    #[test]
+    fn an_impossible_solid_is_refused_by_name() {
+        let (g, cu, start) = (block(), Substance::copper(), Temperature::from_si(350.0));
+        let mut walls = sides();
+        walls[1] = Wall::Held(Temperature::from_si(f64::NAN));
+        refused(
+            "a wall held at NaN",
+            CutSolid::new(&g, &cu, &walls, start),
+            "wall 1 ",
+        );
+        walls[1] = Wall::Film {
+            ambient: Temperature::from_si(300.0),
+            w_per_m2_k: -1.0,
+        };
+        refused(
+            "a negative film",
+            CutSolid::new(&g, &cu, &walls, start),
+            "wall 1 ",
+        );
+        refused(
+            "a start of NaN",
+            CutSolid::new(&g, &cu, &sides(), Temperature::from_si(f64::NAN)),
+            "NaN",
+        );
+        let none = Substance::bulk("nothing", Density::from_si(1000.0));
+        refused(
+            "no thermal properties",
+            CutSolid::new(&g, &none, &sides(), start),
+            "nothing",
+        );
+        let mut cold = Substance::copper();
+        if let Some(t) = cold.thermal.as_mut() {
+            t.conductivity = pantometry_units::ThermalConductivity::w_per_m_k(0.0);
+        }
+        refused(
+            "a substance that conducts nothing",
+            CutSolid::new(&g, &cold, &sides(), start),
+            "conducts at 0",
+        );
+
+        let mut g = block();
+        g.walls[1].label = 7;
+        let at = format!("{:?}", g.walls[1].cell);
+        refused(
+            "a label with no wall",
+            CutSolid::new(&g, &cu, &sides(), start),
+            "labelled 7",
+        );
+        let mut g = block();
+        g.walls[1].label = 0;
+        g.walls[1].normal = DVec3::ZERO;
+        refused(
+            "a held wall with no normal",
+            CutSolid::new(&g, &cu, &sides(), start),
+            &at,
+        );
+        g.walls[1].label = 2;
+        assert!(
+            CutSolid::new(&g, &cu, &sides(), start).is_ok(),
+            "an insulated one needs none"
+        );
+    }
+
+    /// **A body no wall passes heat to has no steady state, a step past the limit is not taken,
+    /// and a field that is not a number is not set** — each refused, the state untouched.
+    #[test]
+    fn what_cannot_be_solved_is_refused() {
+        let cu = Substance::copper();
+        let start = Temperature::from_si(350.0);
+        let mut s = CutSolid::new(&block(), &cu, &[Wall::Insulated; 3], start).expect("sealed");
+        assert!(
+            s.steady_state().is_err(),
+            "a sealed block has no steady state"
+        );
+
+        let mut s = CutSolid::new(&block(), &cu, &sides(), start).expect("the block");
+        let limit = s.stable_step().to_si();
+        assert!(limit.is_finite() && limit > 0.0, "a limit of {limit} s");
+        for dt in [1.01 * limit, 0.0, f64::NAN] {
+            refused("a step outside", s.step(Time::from_si(dt)), "stable");
+        }
+        s.step(Time::from_si(limit)).expect("the limit itself");
+
+        let before = s.heat();
+        let second = s.centre[1];
+        let got = s.set_field(|x| {
+            Temperature::from_si(if x.to_si() == second { f64::NAN } else { 300.0 })
+        });
+        refused("a field of NaN", got, "NaN");
+        assert_eq!(s.heat(), before, "nothing set");
+    }
+
+    /// **A cell less than half solid is merged** into its neighbour, and the two hold what both
+    /// did between them.
+    #[test]
+    fn a_cell_less_than_half_full_is_merged() {
+        let cu = Substance::copper();
+        let start = Temperature::from_si(350.0);
+        let whole = CutSolid::new(&block(), &cu, &sides(), start).expect("the block");
+        let mut g = block();
+        g.fraction[1] = 0.3;
+        let s = CutSolid::new(&g, &cu, &sides(), start).expect("a thin cell");
+        assert_eq!((s.merged(), s.nodes()), (1, whole.nodes() - 1));
+        let rho_c = whole.capacity[0];
+        assert!(
+            (s.capacity.iter().sum::<f64>() - (whole.nodes() as f64 - 0.7) * rho_c).abs()
+                < 1e-12 * rho_c
+        );
+    }
+}

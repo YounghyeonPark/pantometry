@@ -36,8 +36,39 @@ protects nothing.
   ball five cells across on a `1e-7` m grid a metre from the origin came out `1 + 1.2e-9` full
   and was refused as two parts overlapping; it now holds its closed form to `5.4e-11`. A part
   wound inside out among others, or two parts overlapping, is refused at the cell it spoils,
-  down to a millionth of a cell. No domain uses it yet — that is the next step, and it is to be
-  held to closed forms and dropped if it does not beat the staircase.
+  down to a millionth of a cell. `CutCells::onto_labelled` keeps the surface in each cell apart
+  by a label the caller gives each triangle, since one cell can hold two surfaces with different
+  conditions on them; `solid_centroid` is the centre of each cell's solid part, from the same
+  sweep; and each cell's surface carries a point **on** it, `Wetted::surface`, because the
+  centroid of a curved piece is not — 0.022 of a cell off on a ball of radius 6.3 cells.
+- **`CutSolid`: conduction on cut cells, a trial against the staircase.** In
+  `pantometry-thermal`, beside `Solid3D` and not yet part of it: one substance, walls held,
+  under a film or insulated by label, the steady state by conjugate gradients or an explicit
+  step. Cells less than half solid are merged into the neighbour they are most open to. Every
+  flux is exact for a linear field and a wall's for a quadratic one, by a correction taken from
+  a least-squares quadratic fitted round each node; `set_field` puts any field on the nodes, so
+  a closed form's can be read through each surface alone. Against closed forms, with the usual
+  staircase through the same solver: a slab turned 30° exact to `2.3e-10` where the staircase
+  is 0.8–22% off; a tube 0.14% to 0.013% off as its bore goes from 3 to 12 cells, against 2.8%
+  to 1.1%; a ball's shell 0.031–0.97% off over bores of 2.5 to 9 cells, against 1.3–8.8%, and
+  better than the staircase by at least 9.2 times at every one; a ball under a film cooling at
+  its lumped time constant to `4.2e-5`, where the staircase's is a third short; and explicit
+  steps from cold reaching the solved steady state to `1.5e-11` of the difference across it.
+  With the exact field on the nodes, the shell's bore converges at second order, 9.4-fold for a
+  threefold cell, and a tube's 18.3-fold for a fourfold one. The outside falls 3.95-fold, which
+  looks like first order and is two second-order errors of opposite signs, the fit's and the
+  wall's, measured apart.
+  **Five things were wrong first, three found by putting the exact field on the nodes and
+  reading each wall's heat**: the secant to the wall is the gradient halfway to it, 4.4% off
+  on the shell at a bore of 3 cells; a linear fit beside a wall is one-sided and first order,
+  and the shell came out right only because its two surfaces' errors, 1.3% and 1.8% at a bore of
+  9 cells, cancelled; the centroid of a curved piece is off the surface, which left the bore's
+  walls 5.7% to 2.9% off as the cell shrank, barely converging; a node merged across a curve
+  can sit behind its wall's plane, 0.12 of a cell on a shell moved a third of a cell, and a valid
+  shape was refused, so a wall is now read from a probe straight behind its point; and a tube
+  two cells long, whose `z` and `z²` are the same column, fell back to a linear fit everywhere,
+  its bore's heat 0.79% to 0.52% off over a fourfold cell, so a second derivative the points
+  cannot tell is now dropped alone.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times

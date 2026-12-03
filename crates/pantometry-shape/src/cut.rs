@@ -1,7 +1,7 @@
 //! A mesh cut by a grid: how much of each cell is solid, how much of each face is open, and how
 //! much surface runs through each cell.
 
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, Triangle};
 use glam::DVec3;
 use pantometry_units::{Area, Length, LengthVec, Volume};
 use std::collections::BTreeMap;
@@ -36,8 +36,20 @@ pub struct Wetted {
     /// area when the surface is flat in the cell, and less when it folds — a thin wall wholly
     /// inside one cell has two faces whose normals cancel.
     pub normal: DVec3,
-    /// The area-weighted centre of the pieces: where the surface is in the cell.
+    /// The area-weighted centre of the pieces. Off a curved surface, on the side it curves
+    /// toward: see [`Wetted::surface`].
     pub centroid: LengthVec,
+    /// A point **on** the surface, by the centroid: where the line through the centroid along the
+    /// normal meets the nearest piece.
+    ///
+    /// The centroid of a curved piece lies off it by about `a²/4r`, for a piece of radius `a` on a
+    /// surface of radius `r` — `1/(12π)`, 0.027 of a cell, for a piece of one cell² on a ball three
+    /// cells in radius — and a wall's temperature is known only on the surface. Measured from the
+    /// centroid, a distance to the surface is wrong by a share of the cell, and on a held shell
+    /// the heat through its bore's walls came out 5.7% to 2.9% wrong as the bore went from 2.5 to
+    /// 9 cells — barely shrinking with the cell. The centroid where the line meets no piece: a
+    /// surface folded so that its normal is nothing.
+    pub surface: LengthVec,
 }
 
 /// A closed mesh cut by a structured grid, cell by cell and face by face.
@@ -104,6 +116,10 @@ pub struct CutCells {
     aperture: [Vec<f64>; 3],
     /// The cells the surface runs through, sorted by index.
     wetted: Vec<(usize, Wetted)>,
+    /// The same surface by cell and label, sorted by both.
+    walls: Vec<(usize, usize, Wetted)>,
+    /// Per cell, the centre of its solid part from its low corner, in cells.
+    solid: Vec<DVec3>,
     residual: f64,
     disagreement: f64,
 }
@@ -118,6 +134,97 @@ struct Sum {
     first: DVec3,
     /// Per axis `a`, `∫ (x_a − low_a) n_a dA`.
     moment: DVec3,
+    /// Per axis `a`, `∫ (x_a − low_a)² n_a dA`.
+    second: DVec3,
+}
+
+/// One piece, in cells, added to its cell's sums. A piece of no area adds nothing, and no cell is
+/// started for it.
+#[cfg(test)]
+fn add_piece(sums: &mut BTreeMap<usize, Sum>, key: usize, cell: [usize; 3], piece: &[DVec3]) {
+    let low = DVec3::new(cell[0] as f64, cell[1] as f64, cell[2] as f64);
+    if let Some(m) = measure(piece, low) {
+        add(sums.entry(key).or_default(), &m, low);
+    }
+}
+
+fn add(s: &mut Sum, m: &Measured, low: DVec3) {
+    s.area += m.area;
+    s.normal += m.vector;
+    s.first += m.centroid * m.area;
+    s.moment += m.vector * (m.centroid - low);
+    s.second += m.second;
+}
+
+/// A cell's summed surface, back in metres, with the point on it `aim` found.
+fn wetted_of(s: &Sum, aim: &Aim, o: DVec3, dx: f64) -> Wetted {
+    Wetted {
+        area: Area::from_si(s.area * dx * dx),
+        normal: s.normal * (dx * dx),
+        centroid: LengthVec::from_si(o + s.first / s.area * dx),
+        surface: LengthVec::from_si(o + aim.point() * dx),
+    }
+}
+
+/// The line through a cell's centroid along its normal, in cells, and the nearest point on it
+/// that lies on a piece so far.
+#[derive(Clone, Copy, Debug)]
+struct Aim {
+    from: DVec3,
+    /// Unit, or zero where the normal is nothing.
+    along: DVec3,
+    /// The distance along the line and the point.
+    best: Option<(f64, DVec3)>,
+}
+
+impl Aim {
+    fn new(s: &Sum) -> Aim {
+        let length = s.normal.length();
+        Aim {
+            from: s.first / s.area,
+            along: if length > 0.0 {
+                s.normal / length
+            } else {
+                DVec3::ZERO
+            },
+            best: None,
+        }
+    }
+
+    /// Where the line meets `piece`, a planar convex polygon, if it does and nearer than any
+    /// before. A piece facing against the cell's normal is passed over: it is the far side of a
+    /// fold, not the surface the normal says.
+    fn offer(&mut self, piece: &[DVec3]) {
+        let p0 = piece[0];
+        let mut normal = DVec3::ZERO;
+        for w in piece[1..].windows(2) {
+            normal += (w[0] - p0).cross(w[1] - p0);
+        }
+        let facing = normal.dot(self.along);
+        if facing.is_nan() || facing <= 0.0 {
+            return;
+        }
+        let s = (p0 - self.from).dot(normal) / facing;
+        let x = self.from + self.along * s;
+        let size = normal.length();
+        // Inside every edge, to rounding: in cells, an edge and the piece are at most a cell.
+        let inside = (0..piece.len()).all(|i| {
+            let (a, b) = (piece[i], piece[(i + 1) % piece.len()]);
+            (b - a).cross(x - a).dot(normal) >= -1e-12 * size
+        });
+        // Strictly nearer, so the first of two equally near is kept whatever the platform.
+        let nearer = match self.best {
+            None => true,
+            Some((d, _)) => s.abs() < d,
+        };
+        if inside && nearer {
+            self.best = Some((s.abs(), x));
+        }
+    }
+
+    fn point(&self) -> DVec3 {
+        self.best.map_or(self.from, |(_, x)| x)
+    }
 }
 
 /// The larger of two, and `NaN` if either is: `f64::max` drops a `NaN`, which in a check is a
@@ -130,10 +237,12 @@ fn worse(a: f64, b: f64) -> f64 {
     }
 }
 
-/// The apertures, the three volumes' mean, the residual and the disagreement, from the sums.
+/// The apertures, the three volumes' mean, the solid parts' centres, the residual and the
+/// disagreement, from the sums.
 struct Swept {
     fraction: Vec<f64>,
     aperture: [Vec<f64>; 3],
+    solid: Vec<DVec3>,
     residual: f64,
     disagreement: f64,
 }
@@ -147,6 +256,10 @@ fn sweep(sums: &BTreeMap<usize, Sum>, n: [usize; 3]) -> Swept {
         vec![0.0; n[0] * n[1] * (n[2] + 1)],
     ];
     let mut volume_by = [vec![0.0; cells], vec![0.0; cells], vec![0.0; cells]];
+    // Per axis `a`, `∫ (x_a − low_a) dV` over the solid part: the field `(x_a − low_a)²/2` along
+    // `a` has that divergence, and its flux is the pieces' half second moment plus half the high
+    // face's aperture, the low face's being at zero.
+    let mut first = vec![DVec3::ZERO; cells];
     let mut residual: f64 = 0.0;
     for a in 0..3 {
         // The face counts along each axis for this axis's array.
@@ -167,6 +280,7 @@ fn sweep(sums: &BTreeMap<usize, Sum>, n: [usize; 3]) -> Swept {
                     aperture[a][face(cell)] = open;
                     let high = open - s.normal[a];
                     volume_by[a][index(cell)] = s.moment[a] + high;
+                    first[index(cell)][a] = 0.5 * (s.second[a] + high);
                     open = high;
                     cell[a] = q + 1;
                     aperture[a][face(cell)] = open;
@@ -186,9 +300,21 @@ fn sweep(sums: &BTreeMap<usize, Sum>, n: [usize; 3]) -> Swept {
             (x + y + z) / 3.0
         })
         .collect();
+    // A solid part's centre is inside its cell. Held there, because a part of a billionth of the
+    // cell divides one rounding by another and can land anywhere.
+    let solid = (0..cells)
+        .map(|i| {
+            if fraction[i] > 0.0 {
+                (first[i] / fraction[i]).clamp(DVec3::ZERO, DVec3::ONE)
+            } else {
+                DVec3::splat(0.5)
+            }
+        })
+        .collect();
     Swept {
         fraction,
         aperture,
+        solid,
         residual,
         disagreement,
     }
@@ -209,6 +335,24 @@ impl CutCells {
         origin: LengthVec,
         counts: (usize, usize, usize),
         cell: Length,
+    ) -> Result<CutCells, String> {
+        CutCells::onto_labelled(mesh, origin, counts, cell, |_| 0)
+    }
+
+    /// [`CutCells::onto`], with each triangle given a label by `label`, and the surface in each
+    /// cell kept apart by label as well as summed: see [`CutCells::walls`].
+    ///
+    /// **Why the surface needs labels.** A boundary condition belongs to a surface, and one cell
+    /// can hold pieces of two: where a cylinder's end meets its side, the cell's sum is one area
+    /// with one normal pointing between them, and an end held at one temperature and a side
+    /// insulated cannot both be said of it. The mesh carries no labels — STL has none — so the
+    /// caller states them, by whatever a triangle can be told by: its normal, where it is.
+    pub fn onto_labelled(
+        mesh: &Mesh,
+        origin: LengthVec,
+        counts: (usize, usize, usize),
+        cell: Length,
+        label: impl Fn(&Triangle) -> usize,
     ) -> Result<CutCells, String> {
         let dx = cell.to_si();
         if !(dx.is_finite() && dx > 0.0) {
@@ -286,24 +430,23 @@ impl CutCells {
 
         let index = |c: [usize; 3]| c[0] + n[0] * (c[1] + n[1] * c[2]);
         let mut sums: BTreeMap<usize, Sum> = BTreeMap::new();
-        for t in &triangles {
+        // The same pieces by cell and label; only their surface is read from these.
+        let mut labelled: BTreeMap<(usize, usize), Sum> = BTreeMap::new();
+        let names: Vec<usize> = mesh.triangles().iter().map(&label).collect();
+        for (t, &name) in triangles.iter().zip(&names) {
             let normal = (t[1] - t[0]).cross(t[2] - t[0]);
             for_each_piece(t, normal, n, &mut |cell, piece| {
-                let (vector, area, centroid) = measure(piece);
-                if area == 0.0 {
-                    return;
-                }
                 let low = DVec3::new(cell[0] as f64, cell[1] as f64, cell[2] as f64);
-                let s = sums.entry(index(cell)).or_default();
-                s.area += area;
-                s.normal += vector;
-                s.first += centroid * area;
-                s.moment += vector * (centroid - low);
+                if let Some(m) = measure(piece, low) {
+                    add(sums.entry(index(cell)).or_default(), &m, low);
+                    add(labelled.entry((index(cell), name)).or_default(), &m, low);
+                }
             });
         }
         let Swept {
             fraction,
             aperture,
+            solid,
             residual,
             disagreement,
         } = sweep(&sums, n);
@@ -326,20 +469,39 @@ impl CutCells {
             };
             return Err(format!("cell ({i}, {j}, {k}) comes out {f} solid, {why}"));
         }
+        // A point on the surface by each centroid, from the pieces cut again: keeping them from
+        // the first cut would hold the whole cut mesh at once.
+        let mut aim: BTreeMap<usize, Aim> = sums
+            .iter()
+            .filter(|(_, s)| s.area > 0.0)
+            .map(|(&i, s)| (i, Aim::new(s)))
+            .collect();
+        let mut aim_labelled: BTreeMap<(usize, usize), Aim> = labelled
+            .iter()
+            .filter(|(_, s)| s.area > 0.0)
+            .map(|(&key, s)| (key, Aim::new(s)))
+            .collect();
+        for (t, &name) in triangles.iter().zip(&names) {
+            let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+            for_each_piece(t, normal, n, &mut |cell, piece| {
+                if let Some(a) = aim.get_mut(&index(cell)) {
+                    a.offer(piece);
+                }
+                if let Some(a) = aim_labelled.get_mut(&(index(cell), name)) {
+                    a.offer(piece);
+                }
+            });
+        }
         // Back to metres. The index order of the map is the order of the list.
         let wetted: Vec<(usize, Wetted)> = sums
-            .into_iter()
+            .iter()
             .filter(|(_, s)| s.area > 0.0)
-            .map(|(i, s)| {
-                (
-                    i,
-                    Wetted {
-                        area: Area::from_si(s.area * dx * dx),
-                        normal: s.normal * (dx * dx),
-                        centroid: LengthVec::from_si(o + s.first / s.area * dx),
-                    },
-                )
-            })
+            .map(|(&i, s)| (i, wetted_of(s, &aim[&i], o, dx)))
+            .collect();
+        let walls: Vec<(usize, usize, Wetted)> = labelled
+            .iter()
+            .filter(|(_, s)| s.area > 0.0)
+            .map(|(&(i, name), s)| (i, name, wetted_of(s, &aim_labelled[&(i, name)], o, dx)))
             .collect();
         Ok(CutCells {
             counts,
@@ -348,6 +510,8 @@ impl CutCells {
             fraction,
             aperture,
             wetted,
+            walls,
+            solid,
             residual,
             disagreement,
         })
@@ -409,12 +573,39 @@ impl CutCells {
             .map(|n| self.wetted[n].1)
     }
 
+    /// The centre of the solid part of cell `(i, j, k)`, or `None` where the cell holds nothing.
+    /// The centre of the cell where it is full. Panics outside the grid.
+    ///
+    /// Where a conduction scheme measures a cut cell from: a cell's centre can lie outside its solid
+    /// part, and a distance from it to the surface can be nothing or negative. From the divergence
+    /// theorem again, with the field `(x − x_low)²/2`, so exact as the fraction is; held inside the
+    /// cell, which a part of a billionth of a cell can need, since its centre is then one rounding
+    /// divided by another.
+    pub fn solid_centroid(&self, i: usize, j: usize, k: usize) -> Option<LengthVec> {
+        let at = self.at(i, j, k);
+        (self.fraction[at] > 0.0).then(|| {
+            let low = DVec3::new(i as f64, j as f64, k as f64);
+            LengthVec::from_si(self.origin + (low + self.solid[at]) * self.dx)
+        })
+    }
+
     /// Every cell the surface runs through, as `((i, j, k), wetted)`, in index order.
     pub fn cut(&self) -> impl Iterator<Item = ((usize, usize, usize), Wetted)> + '_ {
         let (nx, ny, _) = self.counts;
         self.wetted
             .iter()
             .map(move |&(n, w)| ((n % nx, (n / nx) % ny, n / (nx * ny)), w))
+    }
+
+    /// The surface in every cell it runs through, kept apart by the label
+    /// [`CutCells::onto_labelled`] gave its triangles, as `((i, j, k), label, wetted)` in index
+    /// order and then label order. A cell's entries sum to its [`CutCells::wetted`]; with
+    /// [`CutCells::onto`] every label is 0 and they are the same list.
+    pub fn walls(&self) -> impl Iterator<Item = ((usize, usize, usize), usize, Wetted)> + '_ {
+        let (nx, ny, _) = self.counts;
+        self.walls
+            .iter()
+            .map(move |&(n, name, w)| ((n % nx, (n / nx) % ny, n / (nx * ny)), name, w))
     }
 
     /// The solid volume, `Σ fraction · dx³`: the mesh's own, to rounding.
@@ -441,32 +632,53 @@ impl CutCells {
     }
 }
 
-/// A planar convex polygon's `∫ n dA`, its area, and its centroid.
-fn measure(piece: &[DVec3]) -> (DVec3, f64, DVec3) {
+/// What one piece contributes.
+struct Measured {
+    /// `∫ n dA`.
+    vector: DVec3,
+    area: f64,
+    centroid: DVec3,
+    /// Per axis `a`, `∫ (x_a − low_a)² n_a dA`.
+    second: DVec3,
+}
+
+/// A planar convex polygon's `∫ n dA`, its area, its centroid, and its second moments from
+/// `low`; `None` for one of no area.
+fn measure(piece: &[DVec3], low: DVec3) -> Option<Measured> {
     let p0 = piece[0];
     let mut vector = DVec3::ZERO;
-    let mut fans: Vec<(DVec3, DVec3)> = Vec::with_capacity(piece.len());
+    let mut fans: Vec<(DVec3, [DVec3; 3])> = Vec::with_capacity(piece.len());
     for w in piece[1..].windows(2) {
         let v = 0.5 * (w[0] - p0).cross(w[1] - p0);
         vector += v;
-        fans.push((v, (p0 + w[0] + w[1]) / 3.0));
+        fans.push((v, [p0, w[0], w[1]]));
     }
     let area = vector.length();
     if area == 0.0 {
-        return (vector, 0.0, p0);
+        return None;
     }
     // Each fan triangle's share signed along the piece's normal: in a convex piece they all have
     // its orientation, and a sliver turned the other way by rounding counts against it.
     let unit = vector / area;
     let mut first = DVec3::ZERO;
+    let mut square = DVec3::ZERO;
     let mut weight = 0.0;
-    for (v, c) in fans {
+    for (v, [a, b, c]) in fans {
         let w = v.dot(unit);
-        first += c * w;
+        first += (a + b + c) / 3.0 * w;
+        // `∫ u² dA` over a triangle is its area times the mean of the six products of its
+        // corners' `u`, taken in pairs with repetition, over the six of them.
+        let (a, b, c) = (a - low, b - low, c - low);
+        square += (a * a + b * b + c * c + a * b + b * c + c * a) * (w / 6.0);
         weight += w;
     }
     let centroid = if weight != 0.0 { first / weight } else { p0 };
-    (vector, area, centroid)
+    Some(Measured {
+        vector,
+        area,
+        centroid,
+        second: unit * square,
+    })
 }
 
 /// Cut a triangle, in cells, into one convex piece per cell it crosses, handing each to `emit`
@@ -607,13 +819,7 @@ mod tests {
             let t = [t.a, t.b, t.c];
             let normal = (t[1] - t[0]).cross(t[2] - t[0]);
             for_each_piece(&t, normal, n, &mut |cell, piece| {
-                let (vector, area, centroid) = measure(piece);
-                let low = DVec3::new(cell[0] as f64, cell[1] as f64, cell[2] as f64);
-                let s = sums.entry(index(cell)).or_default();
-                s.area += area;
-                s.normal += vector;
-                s.first += centroid * area;
-                s.moment += vector * (centroid - low);
+                add_piece(&mut sums, index(cell), cell, piece);
             });
         }
         let whole = sweep(&sums, n);
