@@ -8,7 +8,7 @@
 //! converged coupling. `Puck` and `Waves` both did it. The puck did not claim
 //! `Domain::supports_restore`, so nothing could reach it; `Waves` did.
 //!
-//! A domain's own tests restore once, which cannot see it. So this holds each of the eighteen
+//! A domain's own tests restore once, which cannot see it. So this holds each of the nineteen
 //! domains in the library that claim a restore, one of them twice, to the schedule's use of one:
 //! checkpointed,
 //! stepped, and restored three times, each restore giving back what the checkpoint showed and each
@@ -481,6 +481,63 @@ fn claimants() -> Vec<Claimant> {
                 .collect()
         })
         .listed(),
+        // Held at one end, losing through a film at the other and generating heat, so a step moves
+        // the temperatures, the heat lost and the heat made.
+        claimant(|| {
+            use pantometry::thermal::{CutGeometry, CutSolid, Wall};
+            let block = CutGeometry::staircase(
+                (3, 2, 2),
+                Length::mm(1.0),
+                LengthVec::m(0.0, 0.0, 0.0),
+                |_, _, _| true,
+                |_, n| {
+                    if n.x < -0.5 {
+                        0
+                    } else if n.x > 0.5 {
+                        1
+                    } else {
+                        2
+                    }
+                },
+            );
+            let walls = [
+                Wall::Held(Temperature::celsius(20.0)),
+                Wall::Film {
+                    ambient: Temperature::celsius(20.0),
+                    w_per_m2_k: 1000.0,
+                },
+                Wall::Insulated,
+            ];
+            let s = CutSolid::new(
+                &block,
+                &Substance::copper(),
+                &walls,
+                Temperature::celsius(80.0),
+            )
+            .expect("a block")
+            .dissipating(Power::w(1.0), |_, _, _| true)
+            .expect("a source")
+            .named("cut block");
+            // Else `generated` holds still, and a restore that forgot it would pass.
+            assert!(s.generated_power().to_si() > 0.0, "the source generates");
+            s
+        })
+        .showing(|s: &pantometry::thermal::CutSolid| {
+            let mut out = vec![
+                format!("lost {}", bits(s.lost_energy().to_si())),
+                format!("generated {}", bits(s.generated_energy().to_si())),
+            ];
+            for k in 0..2 {
+                for j in 0..2 {
+                    for i in 0..3 {
+                        let t = s.temperature_at(i, j, k).expect("whole");
+                        out.push(format!("T {i} {j} {k} {}", bits(t.to_si())));
+                    }
+                }
+            }
+            out
+        })
+        .listed(),
     ]
 }
 
@@ -735,9 +792,9 @@ fn every_claim_in_the_library_is_in_the_list() {
     }
     // What it could not read first, because a header it cannot read is also one it did not count.
     assert!(unread.is_empty(), "a claim this cannot read: {unread:?}");
-    // **A walk that found nothing would pass for ever.** Twenty-four is how many the library has.
+    // **A walk that found nothing would pass for ever.** Twenty-five is how many the library has.
     assert!(
-        impls >= 24,
+        impls >= 25,
         "only {impls} `impl Domain for` found under crates/"
     );
 
@@ -750,5 +807,5 @@ fn every_claim_in_the_library_is_in_the_list() {
         missing.is_empty() && extra.is_empty(),
         "claimed and not tested here: {missing:?}; listed and not claimed: {extra:?}"
     );
-    assert_eq!(claims.len(), 18, "the count this file's prose states");
+    assert_eq!(claims.len(), 19, "the count this file's prose states");
 }

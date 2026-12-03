@@ -227,12 +227,21 @@ fn tube(r1: f64) -> Run {
     }
 }
 
+/// The inside of a shell held hot and the outside cold.
+fn held() -> [Wall; 2] {
+    [
+        Wall::Held(Temperature::kelvin(HOT)),
+        Wall::Held(Temperature::kelvin(COLD)),
+    ]
+}
+
 /// A shell's cut solid and its staircase, of radii `r1` and `2 r1` cells about a centre `offset`
-/// from the middle of a cell, the inside hot and the outside cold; the closed form's heat and its
-/// field, `T = HOT + a (1/r1 − 1/r)`.
+/// from the middle of a cell, its inside wall and its outside as `walls` says; and, for [`held`],
+/// the closed form's heat and its field, `T = HOT + a (1/r1 − 1/r)`.
 fn shell_solids(
     r1: f64,
     offset: DVec3,
+    walls: [Wall; 2],
 ) -> (CutSolid, CutSolid, f64, impl Fn(LengthVec) -> Temperature) {
     let r2 = 2.0 * r1;
     let side = (2.0 * r2 + 3.0).ceil() as usize;
@@ -258,10 +267,6 @@ fn shell_solids(
             1
         }
     };
-    let walls = [
-        Wall::Held(Temperature::kelvin(HOT)),
-        Wall::Held(Temperature::kelvin(COLD)),
-    ];
     let counts = (side, side, side);
     let cut = CutCells::onto_labelled(
         &mesh,
@@ -301,7 +306,7 @@ fn shell_solids(
 }
 
 fn shell(r1: f64, offset: DVec3) -> Run {
-    let (mut solid, mut stair, exact, field) = shell_solids(r1, offset);
+    let (mut solid, mut stair, exact, field) = shell_solids(r1, offset, held());
     solid.set_field(field).unwrap();
     let hot = -solid.heat_out_through(0).to_si() / exact - 1.0;
     let cold = solid.heat_out_through(1).to_si() / exact - 1.0;
@@ -465,6 +470,399 @@ fn cooling(r: f64) -> (f64, f64, usize) {
     (cut_tau / exact - 1.0, stair_tau / exact - 1.0, merged)
 }
 
+/// The rise a source is sized to lift a body's hottest point by over its walls, K.
+const RISE: f64 = 100.0;
+
+/// Every node against `field` at its own point: the worst difference, as a share of [`RISE`].
+fn worst_node(
+    solid: &CutSolid,
+    counts: (usize, usize, usize),
+    field: impl Fn(DVec3) -> f64,
+) -> f64 {
+    let mut out = 0.0;
+    let mut seen = 0;
+    for k in 0..counts.2 {
+        for j in 0..counts.1 {
+            for i in 0..counts.0 {
+                if let (Some(t), Some(p)) = (solid.temperature_at(i, j, k), solid.point_at(i, j, k))
+                {
+                    out = worst([out, (t.to_si() - field(p.to_si())) / RISE]);
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(seen, solid.nodes() + solid.merged(), "every cell compared");
+    out
+}
+
+/// What a body generating heat gives: the worst node against the closed form at its own point,
+/// cut and as a staircase.
+#[derive(Debug)]
+struct Heated {
+    cut: f64,
+    stair: f64,
+}
+
+/// A ball of radius `r` cells about a centre `offset` from the middle of a cell, generating heat
+/// evenly, its surface held: `q (R² − r²)/(6k)` above it.
+fn heated_ball(r: f64, offset: DVec3) -> Heated {
+    let side = (2.0 * r + 3.0).ceil() as usize;
+    let centre = DVec3::splat(0.5 * side as f64) + offset;
+    let k = copper().thermal.unwrap().conductivity.to_si();
+    let big = r * DX;
+    let q = 6.0 * k * RISE / (big * big);
+    let watts = Power::from_si(q * 4.0 / 3.0 * PI * big * big * big);
+    let c = centre * DX;
+    let field = |p: DVec3| COLD + q * (big * big - (p - c).length_squared()) / (6.0 * k);
+    let walls = [Wall::Held(Temperature::kelvin(COLD))];
+    let ball = Primitive::sphere(Length::m(big))
+        .unwrap()
+        .at(LengthVec::from_si(c))
+        .unwrap();
+    let counts = (side, side, side);
+    let cut = CutCells::onto(
+        &ball.mesh(sides(r)).unwrap(),
+        LengthVec::m(0.0, 0.0, 0.0),
+        counts,
+        Length::m(DX),
+    )
+    .unwrap();
+    let solved = |solid: CutSolid| {
+        let mut solid = solid.dissipating(watts, |_, _, _| true).unwrap();
+        solid.steady_state().unwrap();
+        solid
+    };
+    let cut = solved(
+        CutSolid::new(
+            &from_cut(&cut),
+            &copper(),
+            &walls,
+            Temperature::kelvin(COLD),
+        )
+        .unwrap(),
+    );
+    let inside = |i: usize, j: usize, k: usize| {
+        (DVec3::new(i as f64, j as f64, k as f64) + 0.5 - centre).length() < r
+    };
+    let stair = CutGeometry::staircase(
+        counts,
+        Length::m(DX),
+        LengthVec::m(0.0, 0.0, 0.0),
+        inside,
+        |_, _| 0,
+    );
+    let stair = solved(
+        CutSolid::new(&stair, &copper(), &walls, Temperature::kelvin(COLD))
+            .unwrap()
+            .secant_walls(),
+    );
+    Heated {
+        cut: worst_node(&cut, counts, field),
+        stair: worst_node(&stair, counts, field),
+    }
+}
+
+/// A rod of radius `r` cells along `z`, its axis `offset` across from the middle of a cell, two
+/// cells long, its ends on the grid's planes and insulated, generating heat evenly with its side
+/// held: `q (R² − r²)/(4k)` above it.
+fn heated_rod(r: f64, offset: DVec3) -> Heated {
+    let nz = 2;
+    let side = (2.0 * r + 3.0).ceil() as usize;
+    let centre = DVec3::new(
+        0.5 * side as f64 + offset.x,
+        0.5 * side as f64 + offset.y,
+        0.5 * nz as f64,
+    );
+    let k = copper().thermal.unwrap().conductivity.to_si();
+    let big = r * DX;
+    let long = nz as f64 * DX;
+    let q = 4.0 * k * RISE / (big * big);
+    let watts = Power::from_si(q * PI * big * big * long);
+    let flat = DVec3::new(1.0, 1.0, 0.0);
+    let c = centre * DX;
+    let field = |p: DVec3| COLD + q * (big * big - ((p - c) * flat).length_squared()) / (4.0 * k);
+    let walls = [Wall::Insulated, Wall::Held(Temperature::kelvin(COLD))];
+    let label = |normal: DVec3| usize::from(normal.z.abs() <= 0.5 * normal.length());
+    let rod = Primitive::cylinder(Length::m(big), Length::m(long))
+        .unwrap()
+        .at(LengthVec::from_si(c))
+        .unwrap();
+    let counts = (side, side, nz);
+    let cut = CutCells::onto_labelled(
+        &rod.mesh(sides(r)).unwrap(),
+        LengthVec::m(0.0, 0.0, 0.0),
+        counts,
+        Length::m(DX),
+        |t| label(t.normal_area()),
+    )
+    .expect("the rod cuts");
+    let solved = |solid: CutSolid| {
+        let mut solid = solid.dissipating(watts, |_, _, _| true).unwrap();
+        solid.steady_state().unwrap();
+        solid
+    };
+    let cut = solved(
+        CutSolid::new(
+            &from_cut(&cut),
+            &copper(),
+            &walls,
+            Temperature::kelvin(COLD),
+        )
+        .unwrap(),
+    );
+    let inside = |i: usize, j: usize, _k: usize| {
+        ((DVec3::new(i as f64 + 0.5, j as f64 + 0.5, 0.0) - centre) * flat).length() < r
+    };
+    let stair = CutGeometry::staircase(
+        counts,
+        Length::m(DX),
+        LengthVec::m(0.0, 0.0, 0.0),
+        inside,
+        |_, out| label(out),
+    );
+    let stair = solved(
+        CutSolid::new(&stair, &copper(), &walls, Temperature::kelvin(COLD))
+            .unwrap()
+            .secant_walls(),
+    );
+    Heated {
+        cut: worst_node(&cut, counts, field),
+        stair: worst_node(&stair, counts, field),
+    }
+}
+
+/// A ball's shell of radii `r1` and `2 r1` cells generating heat evenly, both surfaces held at one
+/// temperature: `T = −q r²/(6k) + A/r + B`, zero at both radii, which sends `4π (−q r1³/3 − kA)`
+/// out through the bore — a share conservation does not decide, since only the total is the
+/// source's. The worst node, and the bore's heat solved and read off the closed form's own field,
+/// each as an error: cut, then as a staircase.
+fn heated_shell(r1: f64, offset: DVec3) -> (Heated, [f64; 3]) {
+    let walls = [
+        Wall::Held(Temperature::kelvin(COLD)),
+        Wall::Held(Temperature::kelvin(COLD)),
+    ];
+    let (solid, stair, _, _) = shell_solids(r1, offset, walls);
+    let side = (4.0 * r1 + 3.0).ceil() as usize;
+    let counts = (side, side, side);
+    let c = (DVec3::splat(0.5 * side as f64) + offset) * DX;
+    let k = copper().thermal.unwrap().conductivity.to_si();
+    let (a1, a2) = (r1 * DX, 2.0 * r1 * DX);
+    // Hottest where `dT/dr = 0`, `r³ = −3kA/q = 3 r1³` for `r2 = 2 r1`, and `T` there is
+    // `(7/6 − 3^(2/3)/2) q r1²/k`, 0.127: sized so that is the rise. Sized as the ball, by `r2`,
+    // its hottest point rose 0.19 of it.
+    let cube_root = 3f64.cbrt();
+    let q = RISE * k / ((7.0 / 6.0 - 0.5 * cube_root * cube_root) * a1 * a1);
+    let watts = Power::from_si(q * 4.0 / 3.0 * PI * (a2 * a2 * a2 - a1 * a1 * a1));
+    let a = q * (a1 * a1 - a2 * a2) / (6.0 * k * (1.0 / a1 - 1.0 / a2));
+    let b = q * a1 * a1 / (6.0 * k) - a / a1;
+    let field = move |p: DVec3| {
+        let r = (p - c).length();
+        COLD - q * r * r / (6.0 * k) + a / r + b
+    };
+    let exact = 4.0 * PI * (-q * a1 * a1 * a1 / 3.0 - k * a);
+    let mut cut = solid.dissipating(watts, |_, _, _| true).unwrap();
+    cut.set_field(|p| Temperature::kelvin(field(p.to_si())))
+        .unwrap();
+    let read = cut.heat_out_through(0).to_si() / exact - 1.0;
+    cut.steady_state().unwrap();
+    let mut stair = stair.dissipating(watts, |_, _, _| true).unwrap();
+    stair.steady_state().unwrap();
+    let bore = |s: &CutSolid| s.heat_out_through(0).to_si() / exact - 1.0;
+    (
+        Heated {
+            cut: worst_node(&cut, counts, field),
+            stair: worst_node(&stair, counts, field),
+        },
+        [bore(&cut), bore(&stair), read],
+    )
+}
+
+/// **A ball and a rod generating heat evenly are nearer cut than as a staircase at every node,
+/// and converge at second order**, against `q (R² − r²)/(6k)` and `/(4k)` at each node's own
+/// point, over three placements. Measured, the worst node as a share of the rise: the ball 0.87% to
+/// 1.36% at 3 cells and 0.133% to 0.141% at 9, against the staircase's 16% to 18% and 5.0% to 6.0%,
+/// 12 to 44 times nearer; the rod 0.94% to 1.16% and 0.145% to 0.151% against 16% to 20% and 5.5%
+/// to 6.8%, 16 to 45 times. Averaged over the placements, over the threefold cell the ball's fell
+/// 7.95-fold and the rod's 7.05-fold: 9 is second order and 3 first.
+///
+/// At each node's point and not as a mean: the nodes' mean stood 8.1% above the closed form's at
+/// three cells, nearly all of it `0.625/R²`, the gap between a quadratic at a cell's centre and its
+/// mean over the cell — see [`CutSolid::temperature_at`].
+#[test]
+fn a_source_in_a_ball_and_a_rod_is_nearer_cut_at_every_node() {
+    for (body, of) in [
+        ("ball", heated_ball as fn(f64, DVec3) -> Heated),
+        ("rod", heated_rod),
+    ] {
+        let mut mean = [0.0; 3];
+        for (n, r) in [3.0, 6.0, 9.0].into_iter().enumerate() {
+            for o in OFFSETS {
+                let run = of(r, o);
+                eprintln!("heated {body} r {r} {o:?}: {run:?}");
+                assert!(
+                    8.0 * run.cut < run.stair,
+                    "heated {body} at {r} cells, {o:?}: {run:?}"
+                );
+                mean[n] += run.cut / OFFSETS.len() as f64;
+            }
+        }
+        let ratio = mean[0] / mean[2];
+        eprintln!("heated {body}, threefold: {ratio:.2}");
+        assert!(
+            ratio >= 6.0,
+            "the heated {body}'s worst node fell {ratio}-fold over a threefold cell"
+        );
+    }
+}
+
+/// **A shell generating heat evenly, both surfaces held alike, is nearer cut at every node, and
+/// the heat out through its bore converges at second order.** Over three placements at a bore of
+/// 3 and 9 cells, measured: the worst node 8.1% to 8.6% and 1.5% to 1.8% of the rise, against the
+/// staircase's 38% to 54% and 15% to 19% — 4.4 to 10.5 times nearer; it fell 4.9-fold on
+/// average, between first order and second, its worst node beside the bore where `A/r` curves
+/// most. The bore's heat, solved, fell 7.0-fold, 0.46% to 0.066% on average; read off the closed
+/// form's own field, 9.4-fold.
+///
+/// Not the bore's heat against the staircase's: its errors cancel between its two surfaces by
+/// the grid's luck, and on average it was as near as the cut at 6 and 9 cells, 0.17% and 0.060%,
+/// and 0.024% at 4.5 cells placed once, where the cut was 0.33%.
+#[test]
+fn a_source_in_a_shell_is_nearer_cut_at_every_node() {
+    let mean = |runs: &[(Heated, [f64; 3])], of: fn(&(Heated, [f64; 3])) -> f64| {
+        runs.iter().map(|r| of(r).abs()).sum::<f64>() / runs.len() as f64
+    };
+    let at = |r1: f64| -> Vec<(Heated, [f64; 3])> {
+        OFFSETS.iter().map(|o| heated_shell(r1, *o)).collect()
+    };
+    let (coarse, fine) = (at(3.0), at(9.0));
+    for (r1, runs) in [(3.0, &coarse), (9.0, &fine)] {
+        for (o, (run, bore)) in OFFSETS.iter().zip(runs.iter()) {
+            eprintln!("heated shell r1 {r1} {o:?}: {run:?}, bore {bore:?}");
+            assert!(
+                3.0 * run.cut < run.stair,
+                "heated shell at {r1} cells, {o:?}: {run:?}"
+            );
+        }
+    }
+    for (what, of, least) in [
+        (
+            "worst node",
+            (|r: &(Heated, [f64; 3])| r.0.cut) as fn(&_) -> f64,
+            4.0,
+        ),
+        ("bore, solved", |r| r.1[0], 5.0),
+        ("bore, read", |r| r.1[2], 6.0),
+    ] {
+        let ratio = mean(&coarse, of) / mean(&fine, of);
+        eprintln!("heated shell, threefold, {what}: {ratio:.2}");
+        assert!(
+            ratio >= least,
+            "the heated shell's {what} fell {ratio}-fold over a threefold cell"
+        );
+    }
+}
+
+/// **Stepped as a domain under the conservation audit, a ball generating heat reaches the steady
+/// state the solver finds**, and takes the same steps as [`CutSolid::step`], bit for bit. That
+/// last says only that the schedule hands the domain each step whole and the domain adds nothing:
+/// both sides run `CutSolid::step`. What checks the step is the steady state, which conjugate
+/// gradients reach through a matrix and a right-hand side built apart from the step's flows. Measured:
+/// 600 steps to 3.4e-11 of the rise, and the generated joules the watts times the time to 1.2e-14.
+#[test]
+fn a_source_stepped_as_a_domain_reaches_its_steady_state() {
+    let r: f64 = 3.0;
+    let side = (2.0 * r + 3.0).ceil() as usize;
+    let centre = DVec3::splat(0.5 * side as f64) + OFFSETS[0];
+    let k = copper().thermal.unwrap().conductivity.to_si();
+    let big = r * DX;
+    let q = 6.0 * k * RISE / (big * big);
+    let watts = Power::from_si(q * 4.0 / 3.0 * PI * big * big * big);
+    let ball = Primitive::sphere(Length::m(big))
+        .unwrap()
+        .at(LengthVec::from_si(centre * DX))
+        .unwrap();
+    let counts = (side, side, side);
+    let cut = CutCells::onto(
+        &ball.mesh(sides(r)).unwrap(),
+        LengthVec::m(0.0, 0.0, 0.0),
+        counts,
+        Length::m(DX),
+    )
+    .unwrap();
+    let solid = CutSolid::new(
+        &from_cut(&cut),
+        &copper(),
+        &[Wall::Held(Temperature::kelvin(COLD))],
+        Temperature::kelvin(COLD),
+    )
+    .unwrap()
+    .dissipating(watts, |_, _, _| true)
+    .unwrap()
+    .named("ball");
+    let mut steady = solid.clone();
+    steady.steady_state().unwrap();
+    let mut alone = solid.clone();
+    let gap = |m: &CutSolid| {
+        let mut g = 0.0;
+        for k in 0..side {
+            for j in 0..side {
+                for i in 0..side {
+                    if let (Some(x), Some(y)) =
+                        (m.temperature_at(i, j, k), steady.temperature_at(i, j, k))
+                    {
+                        g = worst([g, (x.to_si() - y.to_si()) / RISE]);
+                    }
+                }
+            }
+        }
+        g
+    };
+    let start = gap(&solid);
+    assert!(
+        start > 0.5,
+        "starting {start} of the rise from the steady state"
+    );
+    let dt = solid.stable_step();
+    let mut world = Simulation::new(Schedule::Multirate).with(solid);
+    let mut steps = 0;
+    let reached = loop {
+        world
+            .advance(dt)
+            .unwrap_or_else(|v| panic!("step {steps}: {v}"));
+        alone.step(dt).unwrap();
+        steps += 1;
+        if steps % 100 == 0 {
+            let g = gap(world.domain_as::<CutSolid>("ball").unwrap());
+            if g.is_nan() || g < 1e-10 || steps >= 10_000 {
+                break g;
+            }
+        }
+    };
+    let ball = world.domain_as::<CutSolid>("ball").unwrap();
+    let made = ball.generated_energy().to_si() / (watts.to_si() * dt.to_si() * steps as f64) - 1.0;
+    eprintln!("heated ball as a domain: {steps} steps, gap {reached:.3e}, generated {made:+.3e}");
+    assert!(
+        reached < 1e-10,
+        "after {steps} steps, {reached:e} of the rise from the steady state"
+    );
+    assert!(
+        made.abs() < 1e-12,
+        "generated {made:e} off the watts times the time"
+    );
+    for k in 0..side {
+        for j in 0..side {
+            for i in 0..side {
+                assert_eq!(
+                    ball.temperature_at(i, j, k).map(|t| t.to_si().to_bits()),
+                    alone.temperature_at(i, j, k).map(|t| t.to_si().to_bits()),
+                    "cell ({i}, {j}, {k}) stepped as a domain and alone"
+                );
+            }
+        }
+    }
+}
+
 /// The centres a shell is moved by from the middle of a cell, so that no one placement's luck
 /// with the grid carries a result.
 const OFFSETS: [DVec3; 3] = [
@@ -603,7 +1001,7 @@ fn a_ball_cools_at_its_areas_rate() {
 /// ΔT from a start nearly ΔT away, and the books within 3.2e-12 of the heat out a step.
 #[test]
 fn steps_reach_the_steady_state() {
-    let (solid, _, exact, _) = shell_solids(3.0, OFFSETS[0]);
+    let (solid, _, exact, _) = shell_solids(3.0, OFFSETS[0], held());
     let side = (4.0 * 3.0 + 3.0f64).ceil() as usize;
     let mut steady = solid.clone();
     steady.steady_state().unwrap();

@@ -5,9 +5,17 @@
 //!
 //! This is the smallest scheme that can say whether cut cells beat the staircase, and it is here to
 //! be measured: one substance, conduction only, a wall per labelled surface that is held at a
-//! temperature, loses to a film, or is insulated, and the steady state or an explicit step.
-//! [`Solid3D`](crate::Solid3D) is the domain; whether this becomes part of it is decided by what
-//! the tests in `crates/pantometry/tests/cut_cells_against_the_staircase.rs` measure.
+//! temperature, loses to a film, or is insulated, a source spread over chosen cells by the solid
+//! each holds, and the steady state or an explicit step. It is a [`Domain`] of its own, which
+//! steps under a schedule's conservation audit and restores, and takes no heat off the bus.
+//! [`Solid3D`](crate::Solid3D) is the domain a scene builds; whether this becomes part of it is
+//! decided by what the tests in `crates/pantometry/tests/cut_cells_against_the_staircase.rs`
+//! measure.
+//!
+//! Generating heat evenly, every node of a ball, a rod and a shell is 4.4 to 44 times nearer its
+//! closed form at its own point than the staircase's, and the ball's and the rod's worst node
+//! converge at second order. The temperatures are at points, which the mean of a curved field
+//! is not: see [`CutSolid::temperature_at`].
 //!
 //! # The scheme
 //!
@@ -77,8 +85,11 @@
 //! usual scheme, `kA/dx` a face and `kA/(dx/2)` a wall, so the two are compared through one
 //! solver.
 
-use pantometry_core::Substance;
-use pantometry_units::{Area, Length, LengthVec, Power, Temperature, Time};
+use pantometry_core::conserved::quantity;
+use pantometry_core::{Domain, Exchange, Ledger, Reading, Substance, Violation};
+use pantometry_units::{Area, Energy, Length, LengthVec, Power, Temperature, Time};
+
+use crate::HEAT;
 
 use glam::DVec3;
 
@@ -352,6 +363,22 @@ pub struct CutSolid {
     order: f64,
     /// Per node, the centre of its solid, m.
     centre: Vec<DVec3>,
+    /// What it is called, as a domain.
+    name: String,
+    /// Per cell, its solid share where it belongs to a node, and nothing where it does not: what
+    /// a source is spread by.
+    share: Vec<f64>,
+    /// Per cell, the watts it generates, as [`CutSolid::dissipating`] last set them.
+    cell_power: Vec<f64>,
+    /// Per node, the watts its cells generate.
+    power: Vec<f64>,
+    /// The temperature its stored heat is counted from: the start's.
+    reference: f64,
+    /// Joules out through its walls, and generated, by the steps taken.
+    lost: f64,
+    supplied: f64,
+    /// What [`Domain::checkpoint`] saved: the temperatures and the two counts.
+    saved: Option<(Vec<f64>, f64, f64)>,
 }
 
 /// A point a gradient is fitted to.
@@ -556,11 +583,13 @@ impl CutSolid {
         let mut held: Vec<f64> = Vec::new();
         let mut first_of = vec![usize::MAX; cells];
         let mut merged = 0;
+        let mut share = vec![0.0; cells];
         for c in 0..cells {
             if !holds(c) {
                 continue;
             }
             let f = g.fraction[c];
+            share[c] = f;
             let r = root(&mut parent, c);
             if first_of[r] == usize::MAX {
                 first_of[r] = capacity.len();
@@ -732,7 +761,95 @@ impl CutSolid {
             merged,
             order: 2.0,
             centre,
+            name: "cut solid".to_string(),
+            share,
+            cell_power: vec![0.0; cells],
+            power: vec![0.0; nodes],
+            reference: start,
+            lost: 0.0,
+            supplied: 0.0,
+            saved: None,
         })
+    }
+
+    /// The same, called `name` as a domain. It is `"cut solid"` until given one.
+    pub fn named(mut self, name: impl Into<String>) -> CutSolid {
+        self.name = name.into();
+        self
+    }
+
+    /// Generate `watts` spread over the cells `where_` selects **by the solid each holds**,
+    /// replacing what those cells generated before.
+    ///
+    /// By the solid and not by the cell, so a uniform source is uniform per volume: a cell a wall
+    /// cuts in half generates half of what a whole one does, and a source over a ball is the
+    /// `q = P/V` a closed form states. On whole cells that is [`Solid3D::dissipating`]'s even
+    /// spread. A cell merged into a neighbour gives its share to the node it joined.
+    ///
+    /// The total is the watts given, so a source does not move when the grid refines.
+    ///
+    /// Refuses watts that are not a number or are below zero — taking heat out needs a guard
+    /// against going below absolute zero that this does not have — and a selection holding no
+    /// solid, whose watts would have nowhere to go: a scene saying 20 W and meaning none.
+    ///
+    /// [`Solid3D::dissipating`]: crate::Solid3D::dissipating
+    pub fn dissipating(
+        mut self,
+        watts: Power,
+        where_: impl Fn(usize, usize, usize) -> bool,
+    ) -> Result<CutSolid, String> {
+        let w = watts.to_si();
+        if !(w.is_finite() && w >= 0.0) {
+            return Err(format!(
+                "a source of {w} W: it must be a number, and zero or more"
+            ));
+        }
+        let (nx, ny, nz) = self.counts;
+        let mut chosen = Vec::new();
+        let mut held = 0.0;
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    if where_(i, j, k) {
+                        let c = i + nx * (j + ny * k);
+                        chosen.push(c);
+                        held += self.share[c];
+                    }
+                }
+            }
+        }
+        if held <= 0.0 {
+            return Err(format!(
+                "a source of {w} W over {} cells holding no solid, which has nowhere to go",
+                chosen.len()
+            ));
+        }
+        for c in chosen {
+            self.cell_power[c] = w * self.share[c] / held;
+        }
+        self.power = vec![0.0; self.nodes()];
+        for (c, p) in self.cell_power.iter().enumerate() {
+            let node = self.node_of[c];
+            if node != usize::MAX {
+                self.power[node] += p;
+            }
+        }
+        Ok(self)
+    }
+
+    /// The watts it generates.
+    pub fn generated_power(&self) -> Power {
+        Power::from_si(self.power.iter().sum())
+    }
+
+    /// The joules it has generated over the steps taken.
+    pub fn generated_energy(&self) -> Energy {
+        Energy::from_si(self.supplied)
+    }
+
+    /// The joules that have left through its walls over the steps taken.
+    pub fn lost_energy(&self) -> Energy {
+        Energy::from_si(self.lost)
     }
 
     /// Every node set to `field` at the centre of its solid: a starting field that is not
@@ -837,20 +954,34 @@ impl CutSolid {
         into
     }
 
-    /// The heat into each node through every face and wall, the correction included.
-    fn flows(&self, kelvin: &[f64]) -> Vec<f64> {
-        let mut into = self.corrections(&self.gradients(kelvin));
+    /// The heat into a node through one wall, the correction included; `None` for a wall that
+    /// passes nothing.
+    fn wall_into(&self, w: &WallLink, kelvin: &[f64], gradient: &[Local]) -> Option<f64> {
+        self.wall(w).map(|(g, t, share)| {
+            g * (t - kelvin[w.node])
+                + share * w.ka * wall_correction(self.order, w, &gradient[w.node])
+        })
+    }
+
+    /// The heat into each node through every face and wall, the correction included, and the
+    /// heat out through the walls in all.
+    fn flows(&self, kelvin: &[f64]) -> (Vec<f64>, f64) {
+        let gradient = self.gradients(kelvin);
+        let mut into = vec![0.0; self.nodes()];
         for l in &self.links {
-            let f = l.g * (kelvin[l.q] - kelvin[l.p]);
+            let f = l.g * (kelvin[l.q] - kelvin[l.p])
+                + l.ka * (0.5 * (gradient[l.p].gradient() + gradient[l.q].gradient())).dot(l.bend);
             into[l.p] += f;
             into[l.q] -= f;
         }
+        let mut out = 0.0;
         for w in &self.walls {
-            if let Some((g, t, _)) = self.wall(w) {
-                into[w.node] += g * (t - kelvin[w.node]);
+            if let Some(f) = self.wall_into(w, kelvin, &gradient) {
+                into[w.node] += f;
+                out -= f;
             }
         }
-        into
+        (into, out)
     }
 
     /// The longest explicit step for which the matrix's part keeps every node between its
@@ -877,22 +1008,28 @@ impl CutSolid {
         )
     }
 
-    /// One explicit step. Refuses a step longer than [`CutSolid::stable_step`] or not a positive
-    /// number.
+    /// One explicit step, its sources included. Refuses a step longer than
+    /// [`CutSolid::stable_step`] or not a positive number.
     pub fn step(&mut self, dt: Time) -> Result<(), String> {
         let dt = dt.to_si();
         let limit = self.stable_step().to_si();
         if !(dt > 0.0 && dt <= limit) {
             return Err(format!("a step of {dt} s, where {limit} s is stable"));
         }
-        let flow = self.flows(&self.kelvin);
-        for (t, (f, c)) in self.kelvin.iter_mut().zip(flow.iter().zip(&self.capacity)) {
-            *t += dt * f / c;
+        let (flow, out) = self.flows(&self.kelvin);
+        for (t, ((f, p), c)) in self
+            .kelvin
+            .iter_mut()
+            .zip(flow.iter().zip(&self.power).zip(&self.capacity))
+        {
+            *t += dt * (f + p) / c;
         }
+        self.lost += dt * out;
+        self.supplied += dt * self.power.iter().sum::<f64>();
         Ok(())
     }
 
-    /// Solve for the steady state.
+    /// Solve for the steady state, its sources included.
     ///
     /// The matrix is the faces' and walls' first terms, symmetric and positive definite once every
     /// connected body has a wall that passes heat, and solved by conjugate gradients; the
@@ -948,7 +1085,12 @@ impl CutSolid {
         // hundred rounds is far past what the tests' shapes measured needing.
         for _ in 0..100 {
             let correction = self.corrections(&self.gradients(&x));
-            let rhs: Vec<f64> = fixed.iter().zip(&correction).map(|(f, c)| f + c).collect();
+            let rhs: Vec<f64> = fixed
+                .iter()
+                .zip(&correction)
+                .zip(&self.power)
+                .map(|((f, c), p)| f + c + p)
+                .collect();
             let next = conjugate_gradients(&apply, &diagonal, &rhs, x.clone())?;
             // `f64::max` drops a NaN, so a fold with it would read a field gone to NaN as settled.
             let largest = |m: f64, v: f64| if v.is_nan() || v > m { v } else { m };
@@ -972,14 +1114,34 @@ impl CutSolid {
 
     /// The temperature of cell `(i, j, k)`, or `None` where it holds nothing. Panics outside the
     /// grid.
+    ///
+    /// It is the temperature **at a point**, [`CutSolid::point_at`], and not the cell's mean: the
+    /// two differ by the field's curvature over the cell. Averaged over a ball three cells in
+    /// radius generating heat, the nodes' temperatures stood 8.1% of its mean rise above the closed
+    /// form's mean, 6.9% of it `0.625/R²`, `R` in cells, the gap between a quadratic at a cell's
+    /// centre and its mean over the cell; every node was within 1.4% of the hottest point's rise
+    /// of the field at its own point.
     pub fn temperature_at(&self, i: usize, j: usize, k: usize) -> Option<Temperature> {
+        self.node_at(i, j, k)
+            .map(|node| Temperature::from_si(self.kelvin[node]))
+    }
+
+    /// Where the temperature of cell `(i, j, k)` is: the centre of the solid of the node it belongs
+    /// to, which for a cell merged into another is not its own. `None` where it holds nothing.
+    /// Panics outside the grid.
+    pub fn point_at(&self, i: usize, j: usize, k: usize) -> Option<LengthVec> {
+        self.node_at(i, j, k)
+            .map(|node| LengthVec::from_si(self.centre[node]))
+    }
+
+    fn node_at(&self, i: usize, j: usize, k: usize) -> Option<usize> {
         let (nx, ny, nz) = self.counts;
         assert!(
             i < nx && j < ny && k < nz,
             "cell ({i}, {j}, {k}) is outside"
         );
         let node = self.node_of[i + nx * (j + ny * k)];
-        (node != usize::MAX).then(|| Temperature::from_si(self.kelvin[node]))
+        (node != usize::MAX).then_some(node)
     }
 
     /// The heat leaving the solid through the walls labelled `label`, now, the correction
@@ -995,13 +1157,8 @@ impl CutSolid {
             self.walls
                 .iter()
                 .filter(|w| which(w.label))
-                .filter_map(|w| {
-                    self.wall(w).map(|(g, t, share)| {
-                        let into = g * (t - self.kelvin[w.node])
-                            + share * w.ka * wall_correction(self.order, w, &gradient[w.node]);
-                        -into
-                    })
-                })
+                .filter_map(|w| self.wall_into(w, &self.kelvin, &gradient))
+                .map(|into| -into)
                 .sum(),
         )
     }
@@ -1013,6 +1170,140 @@ impl CutSolid {
             .zip(&self.kelvin)
             .map(|(c, t)| c * t)
             .sum()
+    }
+
+    /// The hottest node.
+    pub fn peak_temperature(&self) -> Temperature {
+        // `f64::max` would drop a NaN.
+        let hotter = |m: f64, v: f64| if v.is_nan() || v > m { v } else { m };
+        Temperature::from_si(self.kelvin.iter().copied().fold(f64::NEG_INFINITY, hotter))
+    }
+
+    /// The coldest node.
+    pub fn coldest_temperature(&self) -> Temperature {
+        let colder = |m: f64, v: f64| if v.is_nan() || v < m { v } else { m };
+        Temperature::from_si(self.kelvin.iter().copied().fold(f64::INFINITY, colder))
+    }
+
+    /// The mean over the solid, each node weighed by the solid it holds: a cell a wall cuts in
+    /// half counts for half. Of the nodes' temperatures, which are at points: see
+    /// [`CutSolid::temperature_at`] for how far that is from the mean of the field.
+    pub fn mean_temperature(&self) -> Temperature {
+        let held: f64 = self.capacity.iter().sum();
+        Temperature::from_si(self.heat() / held)
+    }
+
+    /// `Σ C (T − T_start)`: the heat stored since it started, counted from the start's temperature
+    /// so the books' scale is the heat that moved and not the heat above absolute zero.
+    fn stored(&self) -> f64 {
+        self.capacity
+            .iter()
+            .zip(&self.kelvin)
+            .map(|(c, t)| c * (t - self.reference))
+            .sum()
+    }
+}
+
+impl Domain for CutSolid {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn max_stable_dt(&self, _now: Time) -> Time {
+        self.stable_step()
+    }
+
+    /// [`CutSolid::step`] from the bus's point of view. A step of nothing moves nothing.
+    ///
+    /// **Heat on the bus is refused**, naming this domain: where in the solid it would go is not
+    /// decided here, and a step that left it on the bus would lose it from the books without a
+    /// word.
+    fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+        if let Some((what, value)) = crate::step_fault(dt).or_else(|| crate::heat_fault(bus)) {
+            return Err(Violation::at(&self.name, what, value));
+        }
+        let offered = bus.peek_share(HEAT, dt);
+        if offered != 0.0 {
+            return Err(Violation::at(
+                &self.name,
+                "heat on the bus, which a cut solid has nowhere to put, in joules",
+                offered,
+            ));
+        }
+        if dt.to_si() == 0.0 {
+            return Ok(());
+        }
+        let limit = self.stable_step().to_si();
+        if dt.to_si() > limit {
+            return Err(Violation {
+                quantity: "explicit step, in seconds".to_string(),
+                site: format!("{} (cut-cell conduction)", self.name),
+                before: limit,
+                after: dt.to_si(),
+                scale: limit,
+                tolerance: 0.0,
+            });
+        }
+        self.step(dt)
+            .map_err(|why| Violation::at(&self.name, why, dt.to_si()))
+    }
+
+    fn books_balance(&self) -> bool {
+        true
+    }
+
+    /// `stored + lost − generated`, three entries and not their sum, so the audit judges a change
+    /// against the largest of them: see [`Solid3D`](crate::Solid3D)'s.
+    fn ledger(&self) -> Ledger {
+        Ledger::new()
+            .with(quantity::ENERGY, self.stored())
+            .with(quantity::ENERGY, self.lost)
+            .with(quantity::ENERGY, -self.supplied)
+    }
+
+    fn checkpoint(&mut self) {
+        self.saved = Some((self.kelvin.clone(), self.lost, self.supplied));
+    }
+
+    /// Back to the last checkpoint, which is kept. Nothing to go back to before one.
+    fn restore(&mut self) {
+        if let Some((kelvin, lost, supplied)) = &self.saved {
+            self.kelvin.clone_from(kelvin);
+            self.lost = *lost;
+            self.supplied = *supplied;
+        }
+    }
+
+    fn supports_restore(&self) -> bool {
+        true
+    }
+
+    /// Peak, mean and coldest, in celsius, and what it generated where it generates anything or
+    /// has: a source replaced by nothing keeps the joules it made in the report.
+    fn readings(&self) -> Vec<Reading> {
+        let celsius = |t: Temperature| t.to_si() - 273.15;
+        let mut out = vec![
+            Reading::new(&self.name, "peak", celsius(self.peak_temperature()), "C"),
+            Reading::new(&self.name, "mean", celsius(self.mean_temperature()), "C"),
+            Reading::new(
+                &self.name,
+                "coldest",
+                celsius(self.coldest_temperature()),
+                "C",
+            ),
+        ];
+        if self.supplied != 0.0 || self.power.iter().any(|p| *p != 0.0) {
+            out.push(Reading::new(&self.name, "generated", self.supplied, "J"));
+        }
+        out
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 
@@ -1743,5 +2034,265 @@ mod tests {
             (s.capacity.iter().sum::<f64>() - (whole.nodes() as f64 - 0.7) * rho_c).abs()
                 < 1e-12 * rho_c
         );
+    }
+
+    /// The block's source that lifts its middle `rise` kelvin above the line between its ends:
+    /// `q L²/(8k)`, over its twelve whole cells.
+    fn lifting(rise: f64) -> Power {
+        let k = Substance::copper()
+            .thermal
+            .expect("copper")
+            .conductivity
+            .to_si();
+        let long = 3.0 * DX;
+        Power::from_si(8.0 * k * rise / (long * long) * 12.0 * DX * DX * DX)
+    }
+
+    /// **A source in the block makes its parabola**, `T = line + q x (L − x)/(2k)`: a quadratic,
+    /// which every face of a staircase and its one-sided walls carry exactly, so this is the source
+    /// checked and not the scheme. Within the solver's stopping point, as the line is.
+    #[test]
+    fn a_source_in_the_block_makes_its_parabola() {
+        let k = Substance::copper()
+            .thermal
+            .expect("copper")
+            .conductivity
+            .to_si();
+        let rise = 50.0;
+        let mut s = CutSolid::new(
+            &block(),
+            &Substance::copper(),
+            &sides(),
+            Temperature::from_si(350.0),
+        )
+        .expect("the block")
+        .dissipating(lifting(rise), |_, _, _| true)
+        .expect("a source");
+        s.steady_state().expect("held at both ends");
+        let long = 3.0 * DX;
+        let q = 8.0 * k * rise / (long * long);
+        for i in 0..3 {
+            let x = (i as f64 + 0.5) * DX;
+            let want = 300.0 + 100.0 * x / long + q * x * (long - x) / (2.0 * k);
+            let got = s.temperature_at(i, 1, 1).expect("whole").to_si();
+            assert!((got - want).abs() < 1e-8, "cell {i} at {got} for {want}");
+        }
+        // And what the source makes leaves: through both ends together, all of it.
+        let out = s.heat_out_where(|l| l < 2).to_si();
+        let made = lifting(rise).to_si();
+        assert!(
+            (out - made).abs() < 1e-9 * made,
+            "{out} W out of {made} W made"
+        );
+    }
+
+    /// **A source is spread by the solid each cell holds, and a second replaces the first where
+    /// they meet**: a cell 0.6 solid takes 0.6 of a whole one's share, and a cell 0.3 solid, merged
+    /// into its neighbour, gives its share to the node it joined.
+    #[test]
+    fn a_source_is_spread_by_the_solid_each_cell_holds() {
+        let cu = Substance::copper();
+        let start = Temperature::from_si(350.0);
+        let mut g = block();
+        g.fraction[1] = 0.6;
+        g.fraction[4] = 0.3;
+        let s = CutSolid::new(&g, &cu, &sides(), start)
+            .expect("cut cells")
+            .dissipating(Power::from_si(11.0), |_, _, _| true)
+            .expect("a source");
+        assert_eq!(s.merged(), 1, "the 0.3 cell merged");
+        // Twelve cells, ten whole: 11.0 W over 10.9 cells' worth of solid.
+        let per = 11.0 / 10.9;
+        let at = |i: usize, j: usize, k: usize| s.cell_power[i + 3 * (j + 2 * k)];
+        assert!((at(0, 0, 0) - per).abs() < 1e-14 * per);
+        assert!((at(1, 0, 0) - 0.6 * per).abs() < 1e-14 * per);
+        assert!((at(1, 1, 0) - 0.3 * per).abs() < 1e-14 * per);
+        let joined = s.node_of[4];
+        let sum = |s: &CutSolid| s.power.iter().sum::<f64>();
+        assert!((sum(&s) - 11.0).abs() < 1e-14 * 11.0, "{} W", sum(&s));
+        // The node the merged cell joined generates both cells' shares.
+        let shares: f64 = (0..12)
+            .filter(|c| s.node_of[*c] == joined)
+            .map(|c| s.cell_power[c])
+            .sum();
+        assert_eq!(s.power[joined], shares);
+        // It joined one whole cell, so its node makes 1.3 cells' worth.
+        assert!(
+            (s.power[joined] - 1.3 * per).abs() < 1e-14 * per,
+            "the merged cell's node makes {} W, for {} W",
+            s.power[joined],
+            1.3 * per
+        );
+
+        // A second source over one column replaces those cells' shares and leaves the rest.
+        let s = s
+            .dissipating(Power::from_si(2.0), |i, _, _| i == 0)
+            .expect("a second");
+        assert!((at_of(&s, 0, 0, 0) - 0.5).abs() < 1e-15, "replaced");
+        assert!((at_of(&s, 2, 0, 0) - per).abs() < 1e-14 * per, "kept");
+        assert!((sum(&s) - (11.0 - 4.0 * per + 2.0)).abs() < 1e-13 * 11.0);
+    }
+
+    fn at_of(s: &CutSolid, i: usize, j: usize, k: usize) -> f64 {
+        s.cell_power[i + 3 * (j + 2 * k)]
+    }
+
+    /// **The mean is weighed by the solid each node holds**: over a linear field it is the field at
+    /// the solid's centroid, which with one cell 0.6 solid lies off the middle of the block.
+    #[test]
+    fn the_mean_is_weighed_by_the_solid() {
+        let mut g = block();
+        g.fraction[0] = 0.6;
+        let mut s = CutSolid::new(
+            &g,
+            &Substance::copper(),
+            &sides(),
+            Temperature::from_si(350.0),
+        )
+        .expect("a 0.6 cell");
+        s.set_field(|p| Temperature::from_si(300.0 + 1e5 * p.to_si().x))
+            .expect("a line");
+        // Four cells a slice, one of the first slice's 0.6. Not the middle slice's: taking solid
+        // from it leaves the centroid where it was.
+        let x = (0.5 * 3.6 + 1.5 * 4.0 + 2.5 * 4.0) / 11.6 * DX;
+        let want = 300.0 + 1e5 * x;
+        let got = s.mean_temperature().to_si();
+        assert!((got - want).abs() < 1e-12 * want, "{got} for {want}");
+        let even = 300.0 + 1e5 * 1.5 * DX;
+        assert!((got - even).abs() > 0.1, "{got} is the unweighted {even}");
+    }
+
+    /// **A source that cannot be is refused by name**, and the solid it was asked of is gone with
+    /// it rather than generating something else.
+    #[test]
+    fn an_impossible_source_is_refused_by_name() {
+        let cu = Substance::copper();
+        let start = Temperature::from_si(350.0);
+        let fresh = || CutSolid::new(&block(), &cu, &sides(), start).expect("the block");
+        for w in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            refused(
+                "watts that cannot be",
+                fresh().dissipating(Power::from_si(w), |_, _, _| true),
+                &format!("{w} W"),
+            );
+        }
+        refused(
+            "a source over no cell",
+            fresh().dissipating(Power::from_si(1.0), |_, _, _| false),
+            "nowhere",
+        );
+        // Cells that are there and hold nothing.
+        let mut g = block();
+        g.fraction[0] = 0.0;
+        let s = CutSolid::new(&g, &cu, &sides(), start).expect("one cell empty");
+        refused(
+            "a source over an empty cell",
+            s.dissipating(Power::from_si(1.0), |i, j, k| (i, j, k) == (0, 0, 0)),
+            "over 1 cells",
+        );
+        fresh()
+            .dissipating(Power::from_si(0.0), |_, _, _| true)
+            .expect("nothing generated is a source of nothing, not a mistake");
+    }
+
+    /// **As a domain, it steps as itself, keeps its books, and refuses what it cannot take.**
+    #[test]
+    fn as_a_domain_it_keeps_its_books_and_refuses_what_it_cannot_take() {
+        let cu = Substance::copper();
+        let start = Temperature::from_si(350.0);
+        let built = CutSolid::new(&block(), &cu, &sides(), start)
+            .expect("the block")
+            .dissipating(lifting(50.0), |_, _, _| true)
+            .expect("a source")
+            .named("cut block");
+        assert_eq!(built.name(), "cut block");
+        let dt = built.stable_step();
+
+        // The same bits as the step it wraps.
+        let (mut a, mut b) = (built.clone(), built.clone());
+        let mut bus = Exchange::new();
+        for n in 0..20 {
+            Domain::step(&mut a, dt * n as f64, dt, &mut bus).expect("inside the limit");
+            b.step(dt).expect("inside the limit");
+        }
+        assert_eq!(a.kelvin, b.kelvin, "a domain's step is the solid's");
+
+        // Its books: what it stores, less what it made, plus what it lost, stays where it began.
+        let total = |s: &CutSolid| {
+            let l = s.ledger();
+            l.get(quantity::ENERGY).expect("energy")
+        };
+        let scale = a.generated_energy().to_si();
+        assert!(scale > 0.0 && a.lost_energy().to_si() != 0.0);
+        // Measured exactly zero here; the bound is rounding's, about an ulp of each of twelve
+        // temperatures a step, times twenty steps, of a scale far smaller than what crossed the
+        // ends. They balance by construction, so this sees the books kept, not the flux right.
+        assert!(
+            total(&a).abs() <= 1e-12 * scale,
+            "the books are {} J out of {scale} J made",
+            total(&a)
+        );
+        let (peak, mean, cold) = (
+            a.peak_temperature().to_si(),
+            a.mean_temperature().to_si(),
+            a.coldest_temperature().to_si(),
+        );
+        assert!(cold < mean && mean < peak, "{cold} {mean} {peak}");
+        let readings = a.readings();
+        let generated = readings
+            .iter()
+            .find(|r| r.label == "generated")
+            .expect("a source is in its readings");
+        assert_eq!(generated.value, a.generated_energy().to_si());
+        // A source replaced by nothing keeps what it made in the report.
+        let off = a
+            .clone()
+            .dissipating(Power::from_si(0.0), |_, _, _| true)
+            .expect("none");
+        let kept = off.readings();
+        let kept = kept
+            .iter()
+            .find(|r| r.label == "generated")
+            .expect("what was made is still reported");
+        assert_eq!(kept.value, a.generated_energy().to_si());
+
+        // A step of nothing moves nothing.
+        let state = |s: &CutSolid| (s.kelvin.clone(), s.lost, s.supplied);
+        let before = state(&a);
+        Domain::step(&mut a, Time::ZERO, Time::ZERO, &mut bus).expect("a step of nothing");
+        assert_eq!(state(&a), before);
+
+        // Refused, each by name, and nothing moved by any of them.
+        let over = Time::from_si(dt.to_si() * 1.01);
+        let v = Domain::step(&mut a, Time::ZERO, over, &mut bus).expect_err("over the limit");
+        assert_eq!((v.before, v.after), (dt.to_si(), over.to_si()));
+        assert!(v.site.contains("cut block"), "{v:?}");
+        for bad in [f64::NAN, -1.0, f64::INFINITY] {
+            let v = Domain::step(&mut a, Time::ZERO, Time::from_si(bad), &mut bus)
+                .expect_err("a step that is not one");
+            // The step's own refusal, not the limit's or the solid's, which both say "step" too.
+            assert!(v.quantity.contains("finite and zero or more"), "{v:?}");
+            assert!(v.before.to_bits() == v.after.to_bits(), "{v:?}");
+        }
+        let mut heated = Exchange::new();
+        heated.publish(HEAT, 1.0);
+        let v = Domain::step(&mut a, Time::ZERO, dt, &mut heated).expect_err("heat on the bus");
+        assert!(v.quantity.contains("nowhere to put"), "{v:?}");
+        assert_eq!(heated.peek(HEAT), 1.0, "left on the bus");
+        let mut poisoned = Exchange::new();
+        poisoned.publish(HEAT, f64::NAN);
+        let v = Domain::step(&mut a, Time::ZERO, dt, &mut poisoned).expect_err("NaN heat");
+        assert!(v.quantity.contains("finite"), "{v:?}");
+        assert_eq!(state(&a), before, "nothing moved by a refusal");
+
+        // Back to a checkpoint, the books with it, as many times as asked.
+        a.checkpoint();
+        let (kelvin, books) = (a.kelvin.clone(), (a.lost, a.supplied));
+        for _ in 0..2 {
+            Domain::step(&mut a, Time::ZERO, dt, &mut bus).expect("a step");
+            assert_ne!(a.kelvin, kelvin);
+            a.restore();
+            assert_eq!((&a.kelvin, (a.lost, a.supplied)), (&kelvin, books));
+        }
     }
 }

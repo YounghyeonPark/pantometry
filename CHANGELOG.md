@@ -69,6 +69,23 @@ protects nothing.
   two cells long, whose `z` and `z²` are the same column, fell back to a linear fit everywhere,
   its bore's heat 0.79% to 0.52% off over a fourfold cell, so a second derivative the points
   cannot tell is now dropped alone.
+- **`CutSolid` generates heat and is a `Domain`.** `dissipating` spreads watts over chosen cells
+  by the solid each holds, so a source is uniform per volume and a cell a wall halves makes half;
+  a merged cell's share goes to its node, the total is the watts given, and watts that are not a
+  number, below zero, or over cells holding no solid are refused by name. As a domain it steps
+  under a schedule's conservation audit, its books `stored + lost − generated`; restores, the
+  nineteenth claimant of `a_restore_can_be_repeated`; reports peak, mean and coldest and what it
+  generated; and refuses heat on the bus, which it has nowhere yet to put. `point_at` says where
+  each temperature is: at the centre of the node's solid, not the cell's mean, which over a
+  curved field differs — averaged over a ball three cells in radius, the nodes stood 8.1% of its
+  mean rise above the closed form's mean, 6.9% of it the gap between a quadratic at a cell's centre
+  and over the cell. So it is checked node by node against closed forms at each node's own point:
+  generating heat evenly, a ball and a rod are 12 to 45 times nearer than the staircase over three
+  placements and converge 7.95- and 7.05-fold for a threefold cell; a shell held alike on both
+  surfaces 4.4 to 10.5 times nearer at its worst node, and the heat out through its bore, which
+  conservation does not decide, converges 7.0-fold. That bore's heat is not compared with the
+  staircase's, whose two surfaces' errors cancel by the grid's luck: on average it was as near as
+  the cut at 6 and 9 cells.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times
