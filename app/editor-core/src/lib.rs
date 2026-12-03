@@ -301,125 +301,18 @@ const AROUND: usize = 48;
 
 /// A [`pantometry::shape::Primitive`]'s surface as triangles, in metres, wound outward.
 ///
-/// **For the eye, not for the solver.** The solver never sees these: it takes cells from the
-/// primitive's exact test, so the platform `sin` and `cos` here — which differ in the last bit
-/// between machines and are kept out of everything that computes — cost a picture nothing.
+/// [`pantometry::shape::Primitive::mesh`] at 48 sides, the tessellation a cut-cell domain cuts, so
+/// what is drawn is a mesh the library itself can measure rather than a second one kept here.
 pub fn surface(shape: &pantometry::shape::Primitive) -> Vec<[[f64; 3]; 3]> {
-    use pantometry::shape::Form;
-    let c = shape.centre().to_si();
-    let [ex, ey, ez] = shape.axes();
-    // A point given in the shape's own frame, in the world's.
-    let at = |u: f64, v: f64, w: f64| {
-        let p = c + ex * u + ey * v + ez * w;
-        [p.x, p.y, p.z]
-    };
-    let mut out = Vec::new();
-    fn quad(out: &mut Vec<[[f64; 3]; 3]>, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) {
-        out.push([a, b, c]);
-        out.push([a, c, d]);
-    }
-    // By index, wrapped, so the last segment ends on the first one's vertex bit for bit: `cos(2π)`
-    // is not 1 in a double and a seam computed from it is a hairline gap.
-    let ring = |k: usize| {
-        let t = std::f64::consts::TAU * (k % AROUND) as f64 / AROUND as f64;
-        (t.cos(), t.sin())
-    };
-    match shape.form() {
-        Form::Cuboid { size } => {
-            let h = size.to_si() * 0.5;
-            let p = |sx: f64, sy: f64, sz: f64| at(sx * h.x, sy * h.y, sz * h.z);
-            // Each face counter-clockwise seen from outside.
-            quad(
-                &mut out,
-                p(1., -1., -1.),
-                p(1., 1., -1.),
-                p(1., 1., 1.),
-                p(1., -1., 1.),
-            );
-            quad(
-                &mut out,
-                p(-1., -1., -1.),
-                p(-1., -1., 1.),
-                p(-1., 1., 1.),
-                p(-1., 1., -1.),
-            );
-            quad(
-                &mut out,
-                p(-1., 1., -1.),
-                p(-1., 1., 1.),
-                p(1., 1., 1.),
-                p(1., 1., -1.),
-            );
-            quad(
-                &mut out,
-                p(-1., -1., -1.),
-                p(1., -1., -1.),
-                p(1., -1., 1.),
-                p(-1., -1., 1.),
-            );
-            quad(
-                &mut out,
-                p(-1., -1., 1.),
-                p(1., -1., 1.),
-                p(1., 1., 1.),
-                p(-1., 1., 1.),
-            );
-            quad(
-                &mut out,
-                p(-1., -1., -1.),
-                p(-1., 1., -1.),
-                p(1., 1., -1.),
-                p(1., -1., -1.),
-            );
-        }
-        Form::Cylinder { radius, length } => {
-            let (r, h) = (radius.to_si(), length.to_si() * 0.5);
-            for k in 0..AROUND {
-                let ((c0, s0), (c1, s1)) = (ring(k), ring(k + 1));
-                quad(
-                    &mut out,
-                    at(r * c0, r * s0, -h),
-                    at(r * c1, r * s1, -h),
-                    at(r * c1, r * s1, h),
-                    at(r * c0, r * s0, h),
-                );
-                out.push([at(0., 0., h), at(r * c0, r * s0, h), at(r * c1, r * s1, h)]);
-                out.push([
-                    at(0., 0., -h),
-                    at(r * c1, r * s1, -h),
-                    at(r * c0, r * s0, -h),
-                ]);
-            }
-        }
-        Form::Sphere { radius } => {
-            let r = radius.to_si();
-            let rows = AROUND / 2;
-            // The poles exactly: `sin(π)` is 1.2e-16, which would ring the south pole with a
-            // circle of that radius instead of closing it on one point.
-            let band = |m: usize| match m {
-                0 => (1.0, 0.0),
-                m if m == rows => (-1.0, 0.0),
-                m => {
-                    let t = std::f64::consts::PI * m as f64 / rows as f64;
-                    (t.cos(), t.sin())
-                }
-            };
-            for m in 0..rows {
-                let ((z0, q0), (z1, q1)) = (band(m), band(m + 1));
-                for k in 0..AROUND {
-                    let ((c0, s0), (c1, s1)) = (ring(k), ring(k + 1));
-                    quad(
-                        &mut out,
-                        at(r * q0 * c0, r * q0 * s0, r * z0),
-                        at(r * q1 * c0, r * q1 * s0, r * z1),
-                        at(r * q1 * c1, r * q1 * s1, r * z1),
-                        at(r * q0 * c1, r * q0 * s1, r * z0),
-                    );
-                }
-            }
-        }
-    }
-    out
+    // Every primitive takes 48 sides, so this refuses only if the library's bounds move, and an
+    // empty picture would hide that.
+    shape
+        .mesh(AROUND)
+        .expect("every primitive takes 48 sides")
+        .triangles()
+        .iter()
+        .map(|t| [t.a, t.b, t.c].map(|v| [v.x, v.y, v.z]))
+        .collect()
 }
 
 /// A point in a domain's own frame, in the world's.

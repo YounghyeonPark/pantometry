@@ -23,6 +23,28 @@ protects nothing.
 
 ### Added
 
+- **`CutCells`: a closed mesh cut by the grid, cell by cell and face by face.** A cell was in or
+  out, and a staircase's surface does not converge: a round bar's is `4/π` of the bar's at every
+  cell size, a ball's `3/2` — measured 1.35 or more here on a ball of radius 6.3 cells, where the
+  cut's is the ball's to 0.09%, the polygon's own shortfall. Each triangle is cut into one piece
+  per cell; the solid fraction, the open share of every face and the surface, normal and centroid
+  in every cell follow by the divergence theorem, and sum to the mesh's volume and area to
+  rounding (6.7e-16 and 2.4e-14). The three directions' volumes and the sweeps' ends are reported
+  as `disagreement` and `residual`. Checked against a box off the grid on a 5 × 6 × 7 grid off
+  the origin, every quantity in every cell; a slab turned 30° against the area of a square below
+  a line, `6.6e-14`; and a ball's closed form. **Cut in the grid's own cells**: cut in metres, a
+  ball five cells across on a `1e-7` m grid a metre from the origin came out `1 + 1.2e-9` full
+  and was refused as two parts overlapping; it now holds its closed form to `5.4e-11`. A part
+  wound inside out among others, or two parts overlapping, is refused at the cell it spoils,
+  down to a millionth of a cell. No domain uses it yet — that is the next step, and it is to be
+  held to closed forms and dropped if it does not beat the staircase.
+- **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
+  so it is the same bits everywhere and a quarter turn round the equator lands on the axis
+  exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times
+  `(1 + cos(π/R))/2` of a ball — and refuses more than 2²⁴ triangles. The editor draws its
+  shapes from it, so what is drawn is what is cut; it had its own tessellation, on the
+  platform's `sin`.
+
 - **`Mesh::turned` and `Mesh::moved`, and `turns` and `at_mm` on a scene's `parts`.** A part sat
   where its STL put it, so the same bracket at two places was two files that had to be kept the
   same, and a part on its side was another export. A mesh now turns about its file's origin and

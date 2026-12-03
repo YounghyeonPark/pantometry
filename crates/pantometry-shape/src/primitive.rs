@@ -1,8 +1,10 @@
 //! A box, a cylinder or a sphere, placed and turned: a shape stated by its dimensions rather than
 //! read from a file.
 
+use crate::mesh::{Mesh, Triangle};
 use crate::turn::Turn;
 use glam::DVec3;
+use pantometry_core::math::sin_cos_turns;
 use pantometry_units::{Area, Length, LengthVec, Volume};
 use std::f64::consts::PI;
 
@@ -215,6 +217,145 @@ impl Primitive {
                 4.0 * PI * r * r
             }
         })
+    }
+
+    /// Its surface as a closed [`Mesh`], wound outward: a cylinder as a prism on a regular polygon of
+    /// `around` sides, a ball as `around / 2` bands of `around` segments closed by a fan at each pole,
+    /// and a cuboid as its twelve triangles whatever `around` says.
+    ///
+    /// **Every vertex is on the true surface, to rounding, so the mesh is inside it** and short of
+    /// it by a closed form. A cylinder's polygon holds `P = N sin(2π/N) / 2π` of the circle, `N`
+    /// the sides around: a loss of `(2π/N)²/6` to leading order, `1.0e-4` at 256. A ball's mesh
+    /// holds `P · (1 + cos(π/R)) / 2` of the ball, `R = ⌊N/2⌋` its bands — the tetrahedra from
+    /// its centre summed band by band. A cuboid loses nothing.
+    ///
+    /// **The same bits on every platform**: each vertex's sine and cosine are the kernel's
+    /// [`sin_cos_turns`](pantometry_core::math::sin_cos_turns) of a whole fraction of a turn, so
+    /// [`CutCells`](crate::CutCells) of a primitive are the same everywhere. Each ring is indexed and
+    /// wrapped rather than computed again at a full turn, so the seam closes on one vertex, and each
+    /// pole is one vertex, so [`Mesh::is_closed`] holds.
+    ///
+    /// Refuses fewer than three sides, or for a ball fewer than four, and a mesh of more than 2²⁴
+    /// triangles: a ball's count grows as the square of its sides, and `2²⁰` around would ask for
+    /// a trillion.
+    pub fn mesh(&self, around: usize) -> Result<Mesh, String> {
+        let (what, least, count) = match self.form {
+            Form::Cuboid { .. } => ("cuboid", 3, Some(12)),
+            Form::Cylinder { .. } => ("cylinder", 3, around.checked_mul(4)),
+            Form::Sphere { .. } => (
+                "sphere",
+                4,
+                (around / 2)
+                    .checked_sub(1)
+                    .and_then(|r| r.checked_mul(around))
+                    .and_then(|t| t.checked_mul(2)),
+            ),
+        };
+        if around < least {
+            return Err(format!(
+                "a {what} needs at least {least} sides around, was given {around}"
+            ));
+        }
+        match count {
+            Some(c) if c <= 1 << 24 => {}
+            _ => {
+                return Err(format!(
+                    "a {what} of {around} sides around is more than 16777216 triangles"
+                ))
+            }
+        }
+        let [ex, ey, ez] = self.axes;
+        let c = self.centre;
+        // A point in the shape's own frame, in the world's — one expression, so a vertex two
+        // triangles share comes out as one set of bits.
+        let at = |u: f64, v: f64, w: f64| c + ex * u + ey * v + ez * w;
+        let mut out: Vec<Triangle> = Vec::new();
+        let tri = |out: &mut Vec<Triangle>, a: DVec3, b: DVec3, c: DVec3| {
+            out.push(Triangle { a, b, c });
+        };
+        let quad = |out: &mut Vec<Triangle>, a: DVec3, b: DVec3, c: DVec3, d: DVec3| {
+            out.push(Triangle { a, b, c });
+            out.push(Triangle { a, b: c, c: d });
+        };
+        let ring = |k: usize| {
+            let (s, c) = sin_cos_turns((k % around) as f64 / around as f64);
+            (c, s)
+        };
+        match self.form {
+            Form::Cuboid { size } => {
+                let h = size.to_si() * 0.5;
+                let p = |sx: f64, sy: f64, sz: f64| at(sx * h.x, sy * h.y, sz * h.z);
+                // Each face counter-clockwise seen from outside.
+                let faces = [
+                    [(1., -1., -1.), (1., 1., -1.), (1., 1., 1.), (1., -1., 1.)],
+                    [
+                        (-1., -1., -1.),
+                        (-1., -1., 1.),
+                        (-1., 1., 1.),
+                        (-1., 1., -1.),
+                    ],
+                    [(-1., 1., -1.), (-1., 1., 1.), (1., 1., 1.), (1., 1., -1.)],
+                    [
+                        (-1., -1., -1.),
+                        (1., -1., -1.),
+                        (1., -1., 1.),
+                        (-1., -1., 1.),
+                    ],
+                    [(-1., -1., 1.), (1., -1., 1.), (1., 1., 1.), (-1., 1., 1.)],
+                    [
+                        (-1., -1., -1.),
+                        (-1., 1., -1.),
+                        (1., 1., -1.),
+                        (1., -1., -1.),
+                    ],
+                ];
+                for f in faces {
+                    let [a, b, cc, d] = f.map(|(x, y, z)| p(x, y, z));
+                    quad(&mut out, a, b, cc, d);
+                }
+            }
+            Form::Cylinder { radius, length } => {
+                let (r, h) = (radius.to_si(), length.to_si() * 0.5);
+                let (top, bottom) = (at(0.0, 0.0, h), at(0.0, 0.0, -h));
+                for k in 0..around {
+                    let ((c0, s0), (c1, s1)) = (ring(k), ring(k + 1));
+                    let (a0, a1) = (at(r * c0, r * s0, -h), at(r * c1, r * s1, -h));
+                    let (b0, b1) = (at(r * c0, r * s0, h), at(r * c1, r * s1, h));
+                    quad(&mut out, a0, a1, b1, b0);
+                    tri(&mut out, top, b0, b1);
+                    tri(&mut out, bottom, a1, a0);
+                }
+            }
+            Form::Sphere { radius } => {
+                let r = radius.to_si();
+                let rows = around / 2;
+                // Half a turn from pole to pole; the kernel's turn of exactly a half is (0, −1),
+                // so the bands meet the poles on the axis.
+                let band = |m: usize| {
+                    let (s, c) = sin_cos_turns(m as f64 / (2 * rows) as f64);
+                    (c, s)
+                };
+                let (north, south) = (at(0.0, 0.0, r), at(0.0, 0.0, -r));
+                let point = |m: usize, k: usize| {
+                    let ((z, q), (c, s)) = (band(m), ring(k));
+                    at(r * q * c, r * q * s, r * z)
+                };
+                for k in 0..around {
+                    tri(&mut out, north, point(1, k), point(1, k + 1));
+                    tri(&mut out, south, point(rows - 1, k + 1), point(rows - 1, k));
+                    for m in 1..rows - 1 {
+                        quad(
+                            &mut out,
+                            point(m, k),
+                            point(m + 1, k),
+                            point(m + 1, k + 1),
+                            point(m, k + 1),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(Mesh::new(out))
     }
 
     /// The smallest box along the world's axes that holds it: low corner, high corner.

@@ -51,14 +51,24 @@
 //!
 //! The predicate on the right is exactly the signature those three already take, which is why this
 //! needed no change to any of them.
+//!
+//! # And how much of each cell
+//!
+//! A cell that is in or out draws a staircase, and a staircase's surface does not converge: a round
+//! bar's is `4/π` of the bar's at every cell size, a ball's `3/2`. [`CutCells`] cuts the same mesh
+//! by the same grid exactly — the solid fraction of each cell, the open share of each face and the
+//! surface in each cell, summing to the mesh's own volume and area — for a domain that can use
+//! more than one bit a cell. A [`Primitive`] is cut through its [`Primitive::mesh`].
 
 #![deny(missing_docs)]
 
+mod cut;
 mod mesh;
 mod primitive;
 mod turn;
 mod voxels;
 
+pub use cut::{Axis, CutCells, Wetted};
 pub use mesh::{Mesh, Triangle};
 pub use primitive::{Form, Primitive};
 pub use voxels::{Loss, Voxels};
