@@ -86,7 +86,9 @@
 //! solver.
 
 use pantometry_core::conserved::quantity;
-use pantometry_core::{Domain, Exchange, Ledger, Reading, Substance, Violation};
+use pantometry_core::{
+    Domain, Exchange, Lattice, Ledger, Reading, ScalarField, Substance, Violation,
+};
 use pantometry_units::{Area, Energy, Length, LengthVec, Power, Temperature, Time};
 
 use crate::solid::{radiating_film, radiating_film_slope};
@@ -130,6 +132,8 @@ pub struct WallPiece {
 pub struct CutGeometry {
     counts: (usize, usize, usize),
     dx: f64,
+    /// The grid's low corner, m: where cell `(0, 0, 0)` starts.
+    origin: DVec3,
     fraction: Vec<f64>,
     aperture: [Vec<f64>; 3],
     /// Per cell, in metres.
@@ -138,7 +142,8 @@ pub struct CutGeometry {
 }
 
 impl CutGeometry {
-    /// A geometry from its parts, in the grid's index order `i + nx (j + ny k)`.
+    /// A geometry from its parts, in the grid's index order `i + nx (j + ny k)`, the grid's low
+    /// corner at `origin`.
     ///
     /// `aperture[a]` holds the face on the low side of each cell across axis `a`, with one more
     /// along that axis for the far side, in the same order over the face counts. `solid` is the
@@ -147,10 +152,12 @@ impl CutGeometry {
     /// Refuses arrays of the wrong length, a share that is not a number or is outside `[0, 1]` by
     /// more than a billionth, a solid centre that is not a finite place in a cell holding some, a
     /// wall outside the grid, of an area that is not a finite non-negative number, or whose point
-    /// or normal is not finite, and a cell or a cell size that is not a positive number.
+    /// or normal is not finite, a cell or a cell size that is not a positive number, and an origin
+    /// that is not a finite place.
     pub fn new(
         counts: (usize, usize, usize),
         cell: Length,
+        origin: LengthVec,
         fraction: Vec<f64>,
         aperture: [Vec<f64>; 3],
         solid: Vec<LengthVec>,
@@ -159,6 +166,10 @@ impl CutGeometry {
         let dx = cell.to_si();
         if !(dx.is_finite() && dx > 0.0) {
             return Err(format!("a cell size must be finite and positive, is {dx}"));
+        }
+        let origin = origin.to_si();
+        if !origin.is_finite() {
+            return Err(format!("a grid's origin must be finite, is {origin:?} m"));
         }
         let n = [counts.0, counts.1, counts.2];
         let cells = n[0] * n[1] * n[2];
@@ -227,6 +238,7 @@ impl CutGeometry {
         Ok(CutGeometry {
             counts,
             dx,
+            origin,
             fraction,
             aperture,
             solid,
@@ -315,6 +327,7 @@ impl CutGeometry {
         CutGeometry {
             counts,
             dx,
+            origin: o,
             fraction,
             aperture,
             solid: solid.iter().map(|p| p.to_si()).collect(),
@@ -357,6 +370,9 @@ pub enum Wall {
 #[derive(Clone, Debug)]
 pub struct CutSolid {
     counts: (usize, usize, usize),
+    /// The grid's low corner and its cell, m: where a place is in it, for its field.
+    origin: DVec3,
+    dx: f64,
     /// Per cell, the node it belongs to; `usize::MAX` for a cell that holds nothing.
     node_of: Vec<usize>,
     /// Per node, J/K.
@@ -783,6 +799,8 @@ impl CutSolid {
         }
         let mut solid = CutSolid {
             counts: g.counts,
+            origin: g.origin,
+            dx: g.dx,
             node_of,
             capacity,
             links,
@@ -1076,24 +1094,39 @@ impl CutSolid {
 
     /// Each node's gradient and second derivatives, fitted to `kelvin`; zero where none can be.
     fn gradients(&self, kelvin: &[f64]) -> Vec<Local> {
-        (0..self.nodes())
-            .map(|p| {
-                let mut g = [0.0; 9];
-                for &(point, c) in &self.around[p] {
-                    let t = match point {
-                        Point::Node(q) => kelvin[q],
-                        Point::Wall(at) => match self.boundary[self.walls[at].label] {
-                            Wall::Held(t) => t.to_si(),
-                            _ => unreachable!("only a held wall is fitted to"),
-                        },
-                    };
-                    for (a, x) in g.iter_mut().enumerate() {
-                        *x += c[a] * (t - kelvin[p]);
-                    }
-                }
-                Local(g)
-            })
-            .collect()
+        (0..self.nodes()).map(|p| self.local(p, kelvin)).collect()
+    }
+
+    /// One node's, of [`CutSolid::gradients`].
+    fn local(&self, p: usize, kelvin: &[f64]) -> Local {
+        let mut g = [0.0; 9];
+        for &(point, c) in &self.around[p] {
+            let t = match point {
+                Point::Node(q) => kelvin[q],
+                Point::Wall(at) => match self.boundary[self.walls[at].label] {
+                    Wall::Held(t) => t.to_si(),
+                    _ => unreachable!("only a held wall is fitted to"),
+                },
+            };
+            for (a, x) in g.iter_mut().enumerate() {
+                *x += c[a] * (t - kelvin[p]);
+            }
+        }
+        Local(g)
+    }
+
+    /// The node holding the cell `p` is in, the cell clamped into the grid; `None` where that cell
+    /// holds nothing or `p` is not a place.
+    fn node_holding(&self, p: LengthVec) -> Option<usize> {
+        let x = (p.to_si() - self.origin) / self.dx;
+        if !x.is_finite() {
+            return None;
+        }
+        let n = [self.counts.0, self.counts.1, self.counts.2];
+        // `as usize` saturates, so a place below the grid is its first cell, and `min` takes one
+        // past the far side to the last.
+        let c: [usize; 3] = std::array::from_fn(|a| (x[a].floor() as usize).min(n[a] - 1));
+        self.node_at(c[0], c[1], c[2])
     }
 
     /// The correction's heat into each node, from the gradients.
@@ -1569,6 +1602,66 @@ impl Domain for CutSolid {
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
+
+    /// A temperature field, so a viewer, a probe or a report can read it without knowing it is
+    /// cut.
+    fn as_field(&self) -> Option<&dyn ScalarField> {
+        Some(self)
+    }
+}
+
+/// **The node's own temperature over every cell it holds**, `NaN` over a cell that holds nothing,
+/// in kelvin.
+///
+/// Not interpolated, because a cut field has nothing between its nodes to interpolate on that the
+/// scheme itself uses: a node's temperature is at the centre of its solid, which is not its cell's
+/// centre, and a cell merged into a neighbour has none of its own. So a sample anywhere in a cell
+/// is that cell's node, exactly — which is what makes a picture of it agree with
+/// [`peak`](CutSolid::peak_temperature) and [`coldest`](CutSolid::coldest_temperature): the
+/// hottest sample on the field's own grid *is* the hottest node. A sample between centres is off
+/// by up to the gradient across half a cell; a reading that needs better asks
+/// [`temperature_at`](CutSolid::temperature_at) and [`point_at`](CutSolid::point_at) together.
+impl ScalarField for CutSolid {
+    /// **Centred**: one sample a cell, at its centre, and none on the grid's boundary.
+    fn lattice(&self) -> Lattice {
+        Lattice::Centred
+    }
+
+    /// **Kelvin**, because that is what the nodes hold.
+    fn unit(&self) -> &'static str {
+        "K"
+    }
+
+    /// The temperature of the node holding the cell `p` is in, clamped into the grid at its faces
+    /// as [`Solid3D`](crate::Solid3D)'s is; `NaN` over a cell holding nothing and at a place that
+    /// is not one.
+    fn at(&self, p: LengthVec, _t: Time) -> f64 {
+        self.node_holding(p).map_or(f64::NAN, |n| self.kelvin[n])
+    }
+
+    /// The node's own fitted gradient — the one its faces and walls are corrected by, not a
+    /// difference of [`at`](ScalarField::at), which is flat across a cell and jumps between them.
+    /// `NaN` over a cell holding nothing, and for a node with nothing around it to fit to.
+    fn gradient(&self, p: LengthVec, _t: Time, _h: Length) -> DVec3 {
+        match self.node_holding(p) {
+            Some(n) if !self.around[n].is_empty() => self.local(n, &self.kelvin).gradient(),
+            _ => DVec3::splat(f64::NAN),
+        }
+    }
+
+    /// **`NaN`: not offered.** A difference of [`at`](ScalarField::at), which is what the trait
+    /// would otherwise take, is nothing inside a cell and a spike across a face between two, and a
+    /// number would be plotted.
+    fn laplacian(&self, _p: LengthVec, _t: Time, _h: Length) -> f64 {
+        f64::NAN
+    }
+
+    /// **`NaN`: not offered**, for the reason [`laplacian`](ScalarField::laplacian) is not: a
+    /// difference of a stored field over a time it does not step is nothing, and would be read as
+    /// a field holding still.
+    fn rate(&self, _p: LengthVec, _t: Time, _dt: Time) -> f64 {
+        f64::NAN
+    }
 }
 
 /// The inverse of a symmetric 3 × 3 matrix by its rows, or `None` when its determinant is not a
@@ -2040,6 +2133,7 @@ mod tests {
         CutGeometry::new(
             g.counts,
             Length::from_si(g.dx),
+            LengthVec::from_si(g.origin),
             g.fraction.clone(),
             g.aperture.clone(),
             g.solid.iter().map(|p| LengthVec::from_si(*p)).collect(),
@@ -2057,6 +2151,58 @@ mod tests {
     /// **The block's steady state is the line between its ends**, so the refusals below are
     /// refusals of something that works. Within 1.0e-9 K, measured: the solver stops once a round
     /// moves the temperatures less than 1e-11 of themselves, 4e-9 K here.
+    /// **A staircase's field is read against its own corner**, which is not the origin here, and a
+    /// place past a face is the cell at that face: clamped, as `Solid3D`'s is.
+    #[test]
+    fn a_staircase_is_read_against_its_own_corner() {
+        let corner = DVec3::new(0.37, -1.25, 2.0);
+        let g = CutGeometry::staircase(
+            (3, 2, 2),
+            Length::from_si(DX),
+            LengthVec::from_si(corner),
+            |_, _, _| true,
+            |_, n| {
+                if n.x < -0.5 {
+                    0
+                } else if n.x > 0.5 {
+                    1
+                } else {
+                    2
+                }
+            },
+        );
+        let mut s = CutSolid::new(
+            &g,
+            &Substance::copper(),
+            &sides(),
+            Temperature::from_si(350.0),
+        )
+        .expect("the block");
+        s.steady_state().expect("held at both ends");
+        let now = Time::from_si(0.0);
+        let field = s.as_field().expect("a field");
+        let t = |i, j, k| s.temperature_at(i, j, k).expect("whole").to_si();
+        let at = |x: f64, y: f64, z: f64| {
+            field.at(LengthVec::from_si(corner + DVec3::new(x, y, z) * DX), now)
+        };
+        for k in 0..2 {
+            for j in 0..2 {
+                for i in 0..3 {
+                    let (x, y, z) = (i as f64 + 0.5, j as f64 + 0.5, k as f64 + 0.5);
+                    assert!(at(x, y, z) == t(i, j, k), "cell ({i}, {j}, {k})");
+                }
+            }
+        }
+        assert!(t(0, 0, 0) < t(2, 0, 0) - 50.0, "the ends are not apart");
+        assert!(at(-5.0, -5.0, -5.0) == t(0, 0, 0), "below the grid");
+        assert!(at(10.0, 0.5, 0.5) == t(2, 0, 0), "past its far face");
+        // Every cell holds a node, so a place that is not one has no empty cell to land in.
+        assert!(
+            at(f64::NAN, 0.5, 0.5).is_nan(),
+            "a place that is not one was read"
+        );
+    }
+
     #[test]
     fn a_block_conducts_in_a_line() {
         let mut s = CutSolid::new(
@@ -2188,6 +2334,12 @@ mod tests {
         let mut g = block();
         g.dx = 0.0;
         refused("a cell of nothing", rebuilt(&g), "cell size");
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut g = block();
+            g.origin.y = bad;
+            refused("a corner nowhere", rebuilt(&g), "origin");
+        }
+        assert!(rebuilt(&block()).is_ok(), "the block itself is refused");
     }
 
     /// **Each impossible way of conducting on one is refused by name**, the bad entry second.

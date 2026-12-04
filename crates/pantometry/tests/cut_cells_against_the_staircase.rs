@@ -5,6 +5,7 @@
 
 use glam::DVec3;
 use pantometry::core::math::sin_cos_turns;
+use pantometry::core::Lattice;
 use pantometry::prelude::*;
 use pantometry::shape::{Axis, CutCells, Mesh, Primitive, Triangle};
 use pantometry::thermal::{CutGeometry, CutSolid, Wall, WallPiece};
@@ -52,7 +53,16 @@ fn from_cut(c: &CutCells) -> CutGeometry {
             point: w.surface,
         })
         .collect();
-    CutGeometry::new(c.counts(), c.cell(), fraction, aperture, solid, walls).expect("a geometry")
+    CutGeometry::new(
+        c.counts(),
+        c.cell(),
+        c.origin(),
+        fraction,
+        aperture,
+        solid,
+        walls,
+    )
+    .expect("a geometry")
 }
 
 fn flipped(m: Mesh) -> Vec<Triangle> {
@@ -1347,5 +1357,139 @@ fn steps_reach_the_steady_state() {
     assert!(
         books <= 1e-9,
         "the books are {books:e} of the heat out a step"
+    );
+}
+
+/// **A cut solid's field is its nodes over their cells**, on a grid whose corner is off the
+/// origin, so a field that read a place against the wrong corner reads the wrong cell.
+///
+/// A ball of three cells, a linear field put on its nodes: every cell's samples, at its centre and
+/// at two other places in it, are its node's temperature exactly, a merged cell's its host's;
+/// every empty cell's are `NaN`; and the gradient at each node with a fit is the field's, which a
+/// fit through a linear field is to rounding. Then solved with a source, and the hottest sample on
+/// the field's own grid is the peak reading, to the bit.
+#[test]
+fn a_cut_solids_field_is_its_nodes_over_their_cells() {
+    let corner = DVec3::new(-0.0123, 0.0047, 0.031);
+    let dx = 1e-3;
+    let side = side_for(3.0);
+    let counts = (side, side, side);
+    let centre = corner + (DVec3::splat(0.5 * side as f64) + OFFSETS[0]) * dx;
+    let ball = Primitive::sphere(Length::m(3.0 * dx))
+        .unwrap()
+        .at(LengthVec::from_si(centre))
+        .unwrap();
+    let cut = CutCells::onto(
+        &ball.mesh(sides(3.0)).unwrap(),
+        LengthVec::from_si(corner),
+        counts,
+        Length::m(dx),
+    )
+    .unwrap();
+    let start = Temperature::kelvin(COLD);
+    let film = [convecting(30.0)];
+    let mut solid = CutSolid::new(&from_cut(&cut), &poor_conductor(), &film, start).unwrap();
+    assert!(
+        solid.merged() > 0,
+        "no cell is merged, so a host is never read"
+    );
+    let slope = DVec3::new(1000.0, -2000.0, 500.0);
+    let linear = |p: DVec3| COLD + slope.dot(p - corner);
+    solid
+        .set_field(|p| Temperature::kelvin(linear(p.to_si())))
+        .unwrap();
+
+    let field: &dyn ScalarField = solid.as_field().expect("a cut solid is a field");
+    assert_eq!(field.unit(), "K");
+    assert_eq!(field.lattice(), Lattice::Centred);
+    let now = Time::from_si(0.0);
+    let (mut held, mut empty, mut hosted, mut fitted) = (0, 0, 0, 0);
+    for k in 0..side {
+        for j in 0..side {
+            for i in 0..side {
+                let low = corner + DVec3::new(i as f64, j as f64, k as f64) * dx;
+                let places =
+                    [0.5, 0.01, 0.99].map(|f| LengthVec::from_si(low + DVec3::splat(f * dx)));
+                let node = solid.temperature_at(i, j, k);
+                for p in places {
+                    let got = field.at(p, now);
+                    match node {
+                        Some(t) => assert!(
+                            got == t.to_si(),
+                            "cell ({i}, {j}, {k}) sampled {got} K for its node's {} K",
+                            t.to_si()
+                        ),
+                        None => assert!(got.is_nan(), "empty cell ({i}, {j}, {k}) sampled {got}"),
+                    }
+                }
+                let Some(point) = solid.point_at(i, j, k) else {
+                    empty += 1;
+                    continue;
+                };
+                held += 1;
+                let own = cut.solid_centroid(i, j, k).expect("a held cell holds some");
+                // A cell merged into another, or one hosting some, reads a node centred off its
+                // own solid.
+                if (point.to_si() - own.to_si()).length() > 1e-12 {
+                    hosted += 1;
+                }
+                let g = field.gradient(places[0], now, Length::m(dx));
+                if g.is_nan() {
+                    continue;
+                }
+                fitted += 1;
+                assert!(
+                    (g - slope).length() <= 1e-9 * slope.length(),
+                    "cell ({i}, {j}, {k}): a gradient of {g:?} for {slope:?}"
+                );
+            }
+        }
+    }
+    eprintln!(
+        "{held} cells held, {} merged, {hosted} read off a node centred off their own solid, \
+         {empty} empty, {fitted} fitted",
+        solid.merged()
+    );
+    assert!(held > 0 && empty > 0 && hosted >= solid.merged() && fitted > 0);
+    let nowhere = LengthVec::from_si(DVec3::new(f64::NAN, 0.0, 0.0));
+    assert!(
+        field.at(nowhere, now).is_nan(),
+        "a place that is not one was read"
+    );
+    let middle = LengthVec::from_si(centre);
+    let h = Length::m(dx);
+    assert!(
+        field.laplacian(middle, now, h).is_nan(),
+        "a Laplacian was offered"
+    );
+    let dt = Time::from_si(1.0);
+    assert!(field.rate(middle, now, dt).is_nan(), "a rate was offered");
+
+    let mut solid = solid
+        .dissipating(Power::from_si(0.05), |_, _, _| true)
+        .unwrap();
+    solid.steady_state().unwrap();
+    let field = solid.as_field().unwrap();
+    let mut hottest = f64::NEG_INFINITY;
+    for k in 0..side {
+        for j in 0..side {
+            for i in 0..side {
+                let p = corner + (DVec3::new(i as f64, j as f64, k as f64) + 0.5) * dx;
+                let v = field.at(LengthVec::from_si(p), now);
+                if v > hottest {
+                    hottest = v;
+                }
+            }
+        }
+    }
+    let peak = solid.peak_temperature().to_si();
+    assert!(
+        peak > COLD + 1.0,
+        "the source warmed it by {} K",
+        peak - COLD
+    );
+    assert!(
+        hottest == peak,
+        "the hottest sample is {hottest} K, the peak {peak} K"
     );
 }

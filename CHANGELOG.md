@@ -107,6 +107,14 @@ protects nothing.
   to 138 rounds where it had taken 34 to 43 — and the same balls settle in 15 to 26 rounds,
   radiating in 18 to 27, to the same answers: the stiffening is balanced at the last round's
   temperatures, so it moves the rounds and not where they stop.
+- **`CutSolid` is a temperature field**, so a viewer, a probe or a report reads it without knowing
+  it is cut; `CutGeometry::new` takes the grid's corner, which it did not have, and refuses one
+  that is not a finite place. A sample is the temperature of the node holding its cell — a merged
+  cell's host's — and `NaN` over a cell holding nothing: a node's temperature is at the centre of
+  its solid, not of its cell, so there is nothing between nodes to interpolate on that the scheme
+  uses, and the hottest sample on the field's own grid is the peak reading to the bit. The
+  gradient is the node's own fit, exact on a linear field to `1e-9`; the Laplacian and the rate,
+  which the trait would take as differences of a field flat across a cell, are `NaN`.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times
