@@ -505,6 +505,7 @@ fn claimants() -> Vec<Claimant> {
                 Wall::Film {
                     ambient: Temperature::celsius(20.0),
                     w_per_m2_k: 1000.0,
+                    emissivity: 0.0,
                 },
                 Wall::Insulated,
             ];

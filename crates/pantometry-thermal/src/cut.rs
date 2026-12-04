@@ -5,7 +5,7 @@
 //!
 //! This is the smallest scheme that can say whether cut cells beat the staircase, and it is here to
 //! be measured: one substance, conduction only, a wall per labelled surface that is held at a
-//! temperature, loses to a film, or is insulated, a source spread over chosen cells by the solid
+//! temperature, loses to a film that may radiate, or is insulated, a source spread over chosen cells by the solid
 //! each holds, and the steady state or an explicit step. It is a [`Domain`] of its own, which
 //! steps under a schedule's conservation audit and restores, and takes no heat off the bus.
 //! [`Solid3D`](crate::Solid3D) is the domain a scene builds; whether this becomes part of it is
@@ -89,7 +89,9 @@ use pantometry_core::conserved::quantity;
 use pantometry_core::{Domain, Exchange, Ledger, Reading, Substance, Violation};
 use pantometry_units::{Area, Energy, Length, LengthVec, Power, Temperature, Time};
 
+use crate::solid::{radiating_film, radiating_film_slope};
 use crate::HEAT;
+use pantometry_units::STEFAN_BOLTZMANN;
 
 use glam::DVec3;
 
@@ -333,12 +335,21 @@ pub enum Wall {
     Insulated,
     /// Held at a temperature.
     Held(Temperature),
-    /// Loses to surroundings at `ambient` through a film of this coefficient.
+    /// Loses to surroundings at `ambient` through a film of this coefficient, and radiates to them
+    /// with this emissivity.
+    ///
+    /// The surface sheds `A[h(T − T∞) + εσ(T⁴ − T∞⁴)]` at **its own** temperature, which is
+    /// found where that equals what conduction brings it — `Solid3D`'s radiating film, read from
+    /// the node through the wall's correction: see [`CutSolid::steady_state`]. An emissivity of
+    /// zero takes the linear film's path, which is the series form of the same balance.
     Film {
         /// The surroundings.
         ambient: Temperature,
         /// The film, W·m⁻²·K⁻¹.
         w_per_m2_k: f64,
+        /// The surface's emissivity, `0..=1`. Given and not read off the substance, as a scene
+        /// reads it, so that a film said to be convective is.
+        emissivity: f64,
     },
 }
 
@@ -379,6 +390,9 @@ pub struct CutSolid {
     supplied: f64,
     /// What [`Domain::checkpoint`] saved: the temperatures and the two counts.
     saved: Option<(Vec<f64>, f64, f64)>,
+    /// Per node, W/K: how much its own correction stiffens it beyond its row of the matrix — see
+    /// [`CutSolid::stiffening`].
+    stiff: Vec<f64>,
 }
 
 /// A point a gradient is fitted to.
@@ -450,8 +464,9 @@ impl CutSolid {
     ///
     /// Refuses a substance with no thermal properties or ones that are not positive numbers, a
     /// wall label with no entry in `walls`, a film or a held temperature that is not a number, a
-    /// negative film, a start that is not a number, and a wall that passes heat whose surface
-    /// folds back on itself so that it has no normal.
+    /// negative film, an emissivity outside `0..=1`, a radiating film whose surroundings are
+    /// below absolute zero, a start that is not a number, and a wall that passes heat whose
+    /// surface folds back on itself so that it has no normal.
     pub fn new(
         geometry: &CutGeometry,
         substance: &Substance,
@@ -477,7 +492,24 @@ impl CutSolid {
                 Wall::Film {
                     ambient,
                     w_per_m2_k,
-                } => ambient.to_si().is_finite() && w_per_m2_k.is_finite() && w_per_m2_k >= 0.0,
+                    emissivity,
+                } => {
+                    if !(0.0..=1.0).contains(&emissivity) {
+                        return Err(format!(
+                            "wall {n} radiates with an emissivity of {emissivity}, which must be \
+                             from 0 to 1"
+                        ));
+                    }
+                    // What it radiates to is `σT∞⁴` of a room, and a room below absolute zero has
+                    // no `T∞⁴` that means anything.
+                    if emissivity > 0.0 && ambient.to_si() < 0.0 {
+                        return Err(format!(
+                            "wall {n} radiates to surroundings at {} K, below absolute zero",
+                            ambient.to_si()
+                        ));
+                    }
+                    ambient.to_si().is_finite() && w_per_m2_k.is_finite() && w_per_m2_k >= 0.0
+                }
             };
             if !fine {
                 return Err(format!("wall {n} is {w:?}, which no surface can be"));
@@ -749,7 +781,7 @@ impl CutSolid {
             let fit = fit_quadratic(&points, dx).or_else(|| fit_linear(&first));
             around.push(fit.unwrap_or_default());
         }
-        Ok(CutSolid {
+        let mut solid = CutSolid {
             counts: g.counts,
             node_of,
             capacity,
@@ -769,7 +801,10 @@ impl CutSolid {
             lost: 0.0,
             supplied: 0.0,
             saved: None,
-        })
+            stiff: Vec::new(),
+        };
+        solid.stiff = solid.stiffening();
+        Ok(solid)
     }
 
     /// The same, called `name` as a domain. It is `"cut solid"` until given one.
@@ -885,7 +920,86 @@ impl CutSolid {
     /// For comparing against; see the wall flux on the private `WallLink` for the two.
     pub fn secant_walls(mut self) -> CutSolid {
         self.order = 1.0;
+        self.stiff = self.stiffening();
         self
+    }
+
+    /// Per node, how much the correction's dependence on the node's **own** temperature stiffens
+    /// it beyond what its row of the matrix says, W/K: `−∂c/∂T_p` where it is positive, and
+    /// nothing where the correction loosens it instead.
+    ///
+    /// The correction is read from a fit through the node itself, `∇T = Σ c (T_q − T_p)`, so it
+    /// has a part in `T_p`. On a whole cell it is small. On a node merged from slivers, whose
+    /// centre lies far from its cells' and whose faces therefore bend far from their axes, it is
+    /// not: **measured, 0.85 of the node's diagonal** on a ball of 9 cells, nearly all of it from
+    /// the faces' corrections and 1% of it from the walls'. Taken a round late, as deferred
+    /// correction takes it, that part is what the last rounds move: on that ball the move between
+    /// rounds came to lie on that one node, every other under 0.08 of it, and fell by 0.78 a
+    /// round. A ball 3, 6 and 9 cells in radius at three placements each, losing to 30 W/m²K,
+    /// took 34 to 246 rounds, and four of the nine did not settle in the 100 it is held to;
+    /// radiating, 29 to 199, and two did not. A share above the diagonal would never settle.
+    ///
+    /// So this part is in the matrix of [`CutSolid::steady_state`], as `CutSolid::stiff_links`
+    /// spreads it, balanced on the right by the same times the last temperatures, which leaves the
+    /// answer where it was and keeps the matrix symmetric and definite: the same balls then settle
+    /// in 15 to 26 rounds, and radiating in 18 to 27. A part that loosens is left in the
+    /// correction: in the matrix it could take the definiteness away. A radiating wall's is left
+    /// out, since its share follows the temperatures; the walls' part is the small one.
+    fn stiffening(&self) -> Vec<f64> {
+        let own: Vec<Local> = self
+            .around
+            .iter()
+            .map(|around| {
+                let mut g = [0.0; 9];
+                for &(_, c) in around {
+                    for (a, v) in g.iter_mut().enumerate() {
+                        *v -= c[a];
+                    }
+                }
+                Local(g)
+            })
+            .collect();
+        let mut loosens = vec![0.0; self.nodes()];
+        for l in &self.links {
+            loosens[l.p] += l.ka * (0.5 * own[l.p].gradient()).dot(l.bend);
+            loosens[l.q] -= l.ka * (0.5 * own[l.q].gradient()).dot(l.bend);
+        }
+        for w in &self.walls {
+            if let Some((_, _, share)) = self.wall(w) {
+                loosens[w.node] += share * w.ka * wall_correction(self.order, w, &own[w.node]);
+            }
+        }
+        loosens
+            .iter()
+            .map(|b| if *b < 0.0 { -b } else { 0.0 })
+            .collect()
+    }
+
+    /// The stiffening as conductances: per link, each end's share of its own spread over its
+    /// links; per node, a node with no link keeps its own.
+    ///
+    /// **Over the links and not on the diagonal**, because the correction of a uniform field is
+    /// nothing, and so must be anything standing in for a part of it. On the diagonal it held
+    /// every node to the last round's temperature like an implicit step of time, and a body
+    /// losing to a weak film moves as a whole: measured, a ball 3 mm in radius on a 1 mm grid,
+    /// losing to 30 W/m²K, took 120 to 138 rounds where it had taken 34 to 43. A conductance added
+    /// to a link
+    /// stiffens each end at least by its own share and leaves a uniform shift free.
+    fn stiff_links(&self) -> (Vec<f64>, Vec<f64>) {
+        let mut degree = vec![0usize; self.nodes()];
+        for l in &self.links {
+            degree[l.p] += 1;
+            degree[l.q] += 1;
+        }
+        let share = |n: usize| self.stiff[n] / degree[n] as f64;
+        let links = self.links.iter().map(|l| share(l.p) + share(l.q)).collect();
+        let alone = self
+            .stiff
+            .iter()
+            .zip(&degree)
+            .map(|(s, d)| if *d == 0 { *s } else { 0.0 })
+            .collect();
+        (links, alone)
     }
 
     /// How many cells were merged into another.
@@ -896,15 +1010,17 @@ impl CutSolid {
     /// A wall's conductance in the matrix, the temperature it pulls toward, and the share of its
     /// conduction correction that reaches the node — all of it through a held surface, and
     /// through a film the share the conduction's resistance is of the two in series. `None` for
-    /// a wall that passes nothing.
+    /// a wall that passes nothing and for one that radiates, which [`CutSolid::radiating`] has.
     fn wall(&self, w: &WallLink) -> Option<(f64, f64, f64)> {
         let conduction = self.order * w.ka / w.d;
         match self.boundary[w.label] {
             Wall::Insulated => None,
             Wall::Held(t) => Some((conduction, t.to_si(), 1.0)),
+            Wall::Film { emissivity, .. } if emissivity > 0.0 => None,
             Wall::Film {
                 ambient,
                 w_per_m2_k,
+                ..
             } => {
                 let film = w_per_m2_k * w.area;
                 (film > 0.0).then(|| {
@@ -913,6 +1029,49 @@ impl CutSolid {
                 })
             }
         }
+    }
+
+    /// A radiating film's `(h, εσ, T∞)`; `None` for every other wall.
+    fn radiating(&self, w: &WallLink) -> Option<(f64, f64, f64)> {
+        match self.boundary[w.label] {
+            Wall::Film {
+                ambient,
+                w_per_m2_k,
+                emissivity,
+            } if emissivity > 0.0 => Some((
+                w_per_m2_k,
+                emissivity * STEFAN_BOLTZMANN.to_si(),
+                ambient.to_si(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Where a radiating wall's conduction reads the node from, `T_e`, and its conductance.
+    ///
+    /// The heat in through a wall is `G (T_w − T_p) + kA c`, the correction `c` from the fit, which
+    /// is `G (T_w − T_e)` with `T_e = T_p − kA c / G`: conduction from a node at `T_e`, with nothing
+    /// else. That is what `Solid3D`'s radiating film solves, the surface found between `T_e` and
+    /// the room, and for a linear film it is the series form [`CutSolid::wall`] gives.
+    fn effective(&self, w: &WallLink, kelvin: &[f64], gradient: &[Local]) -> (f64, f64) {
+        let conduction = self.order * w.ka / w.d;
+        let c = w.ka * wall_correction(self.order, w, &gradient[w.node]);
+        (kelvin[w.node] - c / conduction, conduction)
+    }
+
+    /// The heat into a node through a radiating wall, and how fast it falls as the node warms,
+    /// W/K: the series of the conduction and the surface's tangent, read at the surface.
+    fn radiated_into(
+        &self,
+        w: &WallLink,
+        kelvin: &[f64],
+        gradient: &[Local],
+    ) -> Option<(f64, f64)> {
+        let (h, er, ambient) = self.radiating(w)?;
+        let (at, conduction) = self.effective(w, kelvin, gradient);
+        let g = radiating_film(conduction, w.area, h, er, at, ambient);
+        let slope = radiating_film_slope(conduction, w.area, h, er, at, ambient);
+        Some((g * (ambient - at), slope))
     }
 
     /// Each node's gradient and second derivatives, fitted to `kelvin`; zero where none can be.
@@ -957,6 +1116,9 @@ impl CutSolid {
     /// The heat into a node through one wall, the correction included; `None` for a wall that
     /// passes nothing.
     fn wall_into(&self, w: &WallLink, kelvin: &[f64], gradient: &[Local]) -> Option<f64> {
+        if let Some((into, _)) = self.radiated_into(w, kelvin, gradient) {
+            return Some(into);
+        }
         self.wall(w).map(|(g, t, share)| {
             g * (t - kelvin[w.node])
                 + share * w.ka * wall_correction(self.order, w, &gradient[w.node])
@@ -986,16 +1148,45 @@ impl CutSolid {
 
     /// The longest explicit step for which the matrix's part keeps every node between its
     /// neighbours' temperatures and its walls': the least `C / ΣG`. The correction is not in it;
-    /// it is a share of the same flows, measured small against them on the tests' shapes.
+    /// it is a share of the same flows, measured small against them on the tests' shapes — except
+    /// on a node merged from slivers, where its part in the node's own temperature was 0.85 of the
+    /// node's `ΣG` (see `CutSolid::stiffening`). Such a node was never the one that sets the
+    /// limit: put in the sum, that part left the limit the same to the bit on a ball of 3, 6 and 9
+    /// cells at three placements each. Were one to set it, the step would still be stable while
+    /// the part stays under `ΣG`, and would swing that node past its neighbours.
+    ///
+    /// A radiating wall's `G` is its conduction in series with the surface's tangent
+    /// `A(h + 4εσT³)` at the hottest of the node, the temperature its conduction reads it at
+    /// through the wall's correction, `T_e`, and the room — the surface lies between the last two
+    /// — which bounds the secant the surface sheds by as long as none moves past it, as `Solid3D`
+    /// bounds its own. So the limit is the temperatures' now, and shortens as a radiating body
+    /// warms.
     pub fn stable_step(&self) -> Time {
         let mut sum = vec![0.0; self.nodes()];
         for l in &self.links {
             sum[l.p] += l.g;
             sum[l.q] += l.g;
         }
+        let radiates = self.walls.iter().any(|w| self.radiating(w).is_some());
+        let gradient = if radiates {
+            self.gradients(&self.kelvin)
+        } else {
+            Vec::new()
+        };
         for w in &self.walls {
             if let Some((g, _, _)) = self.wall(w) {
                 sum[w.node] += g;
+            } else if let Some((h, er, ambient)) = self.radiating(w) {
+                let (at, _) = self.effective(w, &self.kelvin, &gradient);
+                // Not `f64::max`, which would drop a `NaN` and give a limit for a field that has
+                // none.
+                let hottest = |a: f64, b: f64| if a.is_nan() || a > b { a } else { b };
+                let t = hottest(hottest(self.kelvin[w.node], at), ambient);
+                let tangent = w.area * (h + 4.0 * er * t * t * t);
+                let conduction = self.order * w.ka / w.d;
+                if tangent > 0.0 {
+                    sum[w.node] += 1.0 / (1.0 / conduction + 1.0 / tangent);
+                }
             }
         }
         Time::from_si(
@@ -1009,11 +1200,13 @@ impl CutSolid {
     }
 
     /// One explicit step, its sources included. Refuses a step longer than
-    /// [`CutSolid::stable_step`] or not a positive number.
+    /// [`CutSolid::stable_step`] or not a finite positive number: the limit is infinite for a body
+    /// nothing leaves yet, a radiating one at a room at absolute zero, and a step of forever
+    /// would take it to infinity.
     pub fn step(&mut self, dt: Time) -> Result<(), String> {
         let dt = dt.to_si();
         let limit = self.stable_step().to_si();
-        if !(dt > 0.0 && dt <= limit) {
+        if !(dt > 0.0 && dt.is_finite() && dt <= limit) {
             return Err(format!("a step of {dt} s, where {limit} s is stable"));
         }
         let (flow, out) = self.flows(&self.kelvin);
@@ -1037,6 +1230,11 @@ impl CutSolid {
     /// until the temperatures stop moving — deferred correction, which keeps the solver symmetric.
     /// Refuses a body no wall passes heat to, whose temperature is whatever it started at, and a
     /// correction that does not settle.
+    ///
+    /// A radiating wall is linearised in the same rounds, by Newton: what it carries at the last
+    /// temperatures and its slope there, `radiating_film_slope`, on the diagonal — the surface
+    /// read where it is, between `T_e` and the room. So a radiating body settles in the rounds the
+    /// correction would take, or in Newton's from the start's temperatures if that is more.
     pub fn steady_state(&mut self) -> Result<(), String> {
         let nodes = self.nodes();
         let mut diagonal = vec![0.0; nodes];
@@ -1051,12 +1249,29 @@ impl CutSolid {
             }
         }
         let mut anchored = vec![false; nodes];
+        // A body a linear wall holds, which every round's matrix anchors whatever it radiates.
+        let mut linear = vec![false; nodes];
         for w in &self.walls {
             if let Some((g, t, _)) = self.wall(w) {
                 diagonal[w.node] += g;
                 fixed[w.node] += g * t;
                 anchored[w.node] = true;
+                linear[w.node] = true;
             }
+            // By what it is and not by its conductance now, which for a surface at a room at
+            // absolute zero is nothing until it warms: see the round below.
+            if self.radiating(w).is_some() {
+                anchored[w.node] = true;
+            }
+        }
+        let radiates = self.walls.iter().any(|w| self.radiating(w).is_some());
+        let (extra, alone) = self.stiff_links();
+        for (l, e) in self.links.iter().zip(&extra) {
+            diagonal[l.p] += e;
+            diagonal[l.q] += e;
+        }
+        for (d, a) in diagonal.iter_mut().zip(&alone) {
+            *d += a;
         }
         let mut body_anchored = vec![false; nodes];
         for (node, &held) in anchored.iter().enumerate() {
@@ -1070,28 +1285,77 @@ impl CutSolid {
                 "node {node} is in a body no wall passes heat to, which has no steady state"
             ));
         }
+        let body: Vec<usize> = (0..nodes).map(|n| root(&mut parent, n)).collect();
+        let mut held_linear = vec![false; nodes];
+        for (n, &l) in linear.iter().enumerate() {
+            if l {
+                held_linear[body[n]] = true;
+            }
+        }
         let links = &self.links;
-        let apply = |x: &[f64], out: &mut [f64]| {
+        let apply = |diagonal: &[f64], x: &[f64], out: &mut [f64]| {
             for (o, (d, v)) in out.iter_mut().zip(diagonal.iter().zip(x)) {
                 *o = d * v;
             }
-            for l in links {
-                out[l.p] -= l.g * x[l.q];
-                out[l.q] -= l.g * x[l.p];
+            for (l, e) in links.iter().zip(&extra) {
+                out[l.p] -= (l.g + e) * x[l.q];
+                out[l.q] -= (l.g + e) * x[l.p];
             }
         };
         let mut x = self.kelvin.clone();
         // A correction that settles does so geometrically, by the share of each flow it is; a
         // hundred rounds is far past what the tests' shapes measured needing.
         for _ in 0..100 {
-            let correction = self.corrections(&self.gradients(&x));
-            let rhs: Vec<f64> = fixed
+            let gradient = self.gradients(&x);
+            let correction = self.corrections(&gradient);
+            let mut rhs: Vec<f64> = fixed
                 .iter()
                 .zip(&correction)
                 .zip(&self.power)
-                .map(|((f, c), p)| f + c + p)
+                .zip(alone.iter().zip(&x))
+                .map(|(((f, c), p), (a, t))| f + c + p + a * t)
                 .collect();
-            let next = conjugate_gradients(&apply, &diagonal, &rhs, x.clone())?;
+            // The stiffening in the matrix, balanced here at the last temperatures.
+            for (l, e) in self.links.iter().zip(&extra) {
+                let across = e * (x[l.p] - x[l.q]);
+                rhs[l.p] += across;
+                rhs[l.q] -= across;
+            }
+            // A radiating wall is Newton's: what it carries at the last temperatures, and its
+            // slope there on the diagonal, so the matrix stays symmetric.
+            let mut round = None;
+            if radiates {
+                let mut d = diagonal.clone();
+                let mut sloped = held_linear.clone();
+                for w in &self.walls {
+                    if let Some((into, slope)) = self.radiated_into(w, &x, &gradient) {
+                        d[w.node] += slope;
+                        rhs[w.node] += into + slope * x[w.node];
+                        if slope > 0.0 {
+                            sloped[body[w.node]] = true;
+                        }
+                    }
+                }
+                // A surface at absolute zero radiating to a room there, with no film, carries
+                // nothing and has no slope, and a body held by nothing else is a matrix with no
+                // anchor against a source: conjugate gradients, asked, said only that they had not
+                // converged.
+                if let Some(node) = (0..nodes).find(|&n| !sloped[body[n]]) {
+                    return Err(format!(
+                        "node {node} is in a body whose only walls radiate from absolute zero to a \
+                         room there, which carry nothing and give Newton nothing to start from: \
+                         start it above absolute zero"
+                    ));
+                }
+                round = Some(d);
+            }
+            let diagonal = round.as_deref().unwrap_or(&diagonal);
+            let next = conjugate_gradients(
+                &|v: &[f64], out: &mut [f64]| apply(diagonal, v, out),
+                diagonal,
+                &rhs,
+                x.clone(),
+            )?;
             // `f64::max` drops a NaN, so a fold with it would read a field gone to NaN as settled.
             let largest = |m: f64, v: f64| if v.is_nan() || v > m { v } else { m };
             let moved = next
@@ -1838,6 +2102,7 @@ mod tests {
             Wall::Film {
                 ambient: Temperature::from_si(400.0),
                 w_per_m2_k: h,
+                emissivity: 0.0,
             },
             Wall::Insulated,
         ];
@@ -1939,12 +2204,50 @@ mod tests {
         walls[1] = Wall::Film {
             ambient: Temperature::from_si(300.0),
             w_per_m2_k: -1.0,
+            emissivity: 0.0,
         };
         refused(
             "a negative film",
             CutSolid::new(&g, &cu, &walls, start),
             "wall 1 ",
         );
+        for e in [1.5, -0.1, f64::NAN] {
+            walls[1] = Wall::Film {
+                ambient: Temperature::from_si(300.0),
+                w_per_m2_k: 10.0,
+                emissivity: e,
+            };
+            refused(
+                "an emissivity outside 0 to 1",
+                CutSolid::new(&g, &cu, &walls, start),
+                "wall 1 radiates with an emissivity",
+            );
+        }
+        walls[1] = Wall::Film {
+            ambient: Temperature::from_si(-1.0),
+            w_per_m2_k: 10.0,
+            emissivity: 0.5,
+        };
+        refused(
+            "radiating to a room below absolute zero",
+            CutSolid::new(&g, &cu, &walls, start),
+            "wall 1 radiates to surroundings at -1 K",
+        );
+        // The bounds are in it: a black surface, and a room at absolute zero.
+        walls[1] = Wall::Film {
+            ambient: Temperature::from_si(0.0),
+            w_per_m2_k: 0.0,
+            emissivity: 1.0,
+        };
+        assert!(CutSolid::new(&g, &cu, &walls, start).is_ok());
+        // The refusal is radiation's: a film that only convects is a line in its room's
+        // temperature, which can be anywhere, as it was before films radiated.
+        walls[1] = Wall::Film {
+            ambient: Temperature::from_si(-1.0),
+            w_per_m2_k: 10.0,
+            emissivity: 0.0,
+        };
+        assert!(CutSolid::new(&g, &cu, &walls, start).is_ok());
         refused(
             "a start of NaN",
             CutSolid::new(&g, &cu, &sides(), Temperature::from_si(f64::NAN)),
@@ -2016,6 +2319,114 @@ mod tests {
         });
         refused("a field of NaN", got, "NaN");
         assert_eq!(s.heat(), before, "nothing set");
+    }
+
+    /// **A radiating wall's slope is how fast what it carries falls as its node warms**, the fit
+    /// held: a central difference of `radiated_into`, whose error is `δ²` of the third derivative.
+    /// Newton's fixed point does not depend on the slope, so nothing else here would see one that
+    /// is wrong but still converges. On a block curved enough that every wall's correction moves
+    /// `T_e` off its node.
+    #[test]
+    fn a_radiating_walls_slope_is_what_it_carries_rising() {
+        let walls = [
+            Wall::Held(Temperature::from_si(300.0)),
+            Wall::Film {
+                ambient: Temperature::from_si(300.0),
+                w_per_m2_k: 20.0,
+                emissivity: 0.9,
+            },
+            Wall::Insulated,
+        ];
+        let mut s = CutSolid::new(
+            &block(),
+            &Substance::copper(),
+            &walls,
+            Temperature::from_si(300.0),
+        )
+        .expect("the block");
+        s.set_field(|x| {
+            let x = x.to_si();
+            Temperature::from_si(500.0 + 4e7 * x.x * x.x + 2e7 * x.y * x.z)
+        })
+        .expect("a field");
+        let gradient = s.gradients(&s.kelvin);
+        let (mut checked, mut moved) = (0, 0.0f64);
+        for w in &s.walls {
+            let Some((_, slope)) = s.radiated_into(w, &s.kelvin, &gradient) else {
+                continue;
+            };
+            let (at, _) = s.effective(w, &s.kelvin, &gradient);
+            moved = moved.max((at - s.kelvin[w.node]).abs());
+            let delta = 1e-3;
+            let into = |by: f64| {
+                let mut k = s.kelvin.clone();
+                k[w.node] += by;
+                s.radiated_into(w, &k, &gradient).expect("radiating").0
+            };
+            let difference = (into(-delta) - into(delta)) / (2.0 * delta);
+            assert!(
+                (difference / slope - 1.0).abs() < 1e-6,
+                "a slope of {slope} W/K where what it carries falls by {difference}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 4, "the high face's four walls");
+        assert!(
+            moved > 0.1,
+            "T_e within {moved} K of its node: no correction in it"
+        );
+    }
+
+    /// **A body radiating to a room at absolute zero, from absolute zero**, where its surface
+    /// carries nothing: it steps, by what its source makes, and a step of forever is refused; its
+    /// steady state is refused by name from there, and found once it has warmed.
+    #[test]
+    fn a_body_radiating_to_a_room_at_absolute_zero() {
+        let one = CutGeometry::staircase(
+            (1, 1, 1),
+            Length::from_si(DX),
+            LengthVec::from_si(DVec3::ZERO),
+            |_, _, _| true,
+            |_, _| 0,
+        );
+        let black = Wall::Film {
+            ambient: Temperature::from_si(0.0),
+            w_per_m2_k: 0.0,
+            emissivity: 1.0,
+        };
+        let s = CutSolid::new(
+            &one,
+            &Substance::copper(),
+            &[black],
+            Temperature::from_si(0.0),
+        )
+        .expect("a cell")
+        .dissipating(Power::from_si(1e-3), |_, _, _| true)
+        .expect("a source");
+        let mut stepped = s.clone();
+        assert_eq!(
+            stepped.stable_step().to_si(),
+            f64::INFINITY,
+            "nothing leaves it yet"
+        );
+        refused(
+            "a step of forever",
+            stepped.step(Time::from_si(f64::INFINITY)),
+            "a step of inf s",
+        );
+        stepped.step(Time::from_si(1.0)).expect("a second");
+        let warmed = 1e-3 / stepped.capacity[0];
+        assert_eq!(stepped.kelvin, vec![warmed], "all it made, kept");
+        let mut cold = s.clone();
+        refused(
+            "a steady state from absolute zero",
+            cold.steady_state(),
+            "start it above absolute zero",
+        );
+        assert_eq!(cold.kelvin, vec![0.0], "nothing moved");
+        stepped.steady_state().expect("from above absolute zero");
+        let out = stepped.heat_out_through(0).to_si() / 1e-3 - 1.0;
+        assert!(out.abs() < 1e-9, "radiating {out:e} off what it makes");
     }
 
     /// **A cell less than half solid is merged** into its neighbour, and the two hold what both

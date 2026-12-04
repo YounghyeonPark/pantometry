@@ -200,7 +200,7 @@ const SURFACE_STEPS: usize = 64;
 /// with the centre below it, to the rounding of the centre, and is found here exactly as it was;
 /// a centre at or above zero has its surface there always.
 #[inline(never)]
-fn radiating_film(
+pub(crate) fn radiating_film(
     behind: f64,
     share: f64,
     convection: f64,
@@ -271,7 +271,7 @@ fn film_surface(
 /// is not this: for a cell below its room it reads `T∞³` where the surface is at `|s|³`, and
 /// [`Solid3D::steady_state`] took it for the slope. A centre with nothing behind its surface has
 /// the surface's own tangent, and a film without limit carries `behind` itself.
-fn radiating_film_slope(
+pub(crate) fn radiating_film_slope(
     behind: f64,
     share: f64,
     convection: f64,

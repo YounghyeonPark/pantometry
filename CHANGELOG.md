@@ -86,6 +86,27 @@ protects nothing.
   conservation does not decide, converges 7.0-fold. That bore's heat is not compared with the
   staircase's, whose two surfaces' errors cancel by the grid's luck: on average it was as near as
   the cut at 6 and 9 cells.
+- **`CutSolid`'s films radiate, and its steady state settles where a weak film held it back.**
+  `Wall::Film` takes an `emissivity`, given rather than read off the substance so that a film said
+  to be convective is: the surface sheds `A[h(T − T∞) + εσ(T⁴ − T∞⁴)]` at its own temperature,
+  found by `Solid3D`'s radiating film from the node read through the wall's correction; the steady
+  state takes it by Newton, its slope checked against a difference of what it carries, and the
+  step's limit by the tangent at the hottest of the node, that reading and the room. An emissivity
+  outside 0 to 1, radiating to a room below absolute zero, a step of forever, and a steady state
+  sought from absolute zero in a room there, which radiates nothing to start from, are refused by
+  name. A ball 9 mm in radius generating heat that only radiates, its surface at 816 K, is 79 to
+  511 times nearer its closed form at every node than the staircase and falls 6.52-fold for a
+  threefold cell; a copper cell stepped at the limit reaches its room without passing it, from
+  3000 K, from 30 K in a room at 3000 K, and beside a film.
+  **The steady state did not settle on a ball losing to a weak film**, which no test had asked of
+  it: at 30 W/m²K four placements of nine went past the 100 rounds allowed, and unbounded took up
+  to 246. The move between rounds lay on one node merged from slivers, whose faces' corrections
+  depend on its own temperature by 0.85 of its diagonal and were taken a round late. That part is
+  now in the matrix, spread over the node's faces so that a uniform shift stays free — put on the
+  diagonal it held the whole body back instead, and a ball 3 mm in radius on a 1 mm grid took 120
+  to 138 rounds where it had taken 34 to 43 — and the same balls settle in 15 to 26 rounds,
+  radiating in 18 to 27, to the same answers: the stiffening is balanced at the last round's
+  temperatures, so it moves the rounds and not where they stop.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times

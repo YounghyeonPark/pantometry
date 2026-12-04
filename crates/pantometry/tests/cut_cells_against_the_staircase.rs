@@ -8,6 +8,7 @@ use pantometry::core::math::sin_cos_turns;
 use pantometry::prelude::*;
 use pantometry::shape::{Axis, CutCells, Mesh, Primitive, Triangle};
 use pantometry::thermal::{CutGeometry, CutSolid, Wall, WallPiece};
+use pantometry::units::STEFAN_BOLTZMANN;
 use std::f64::consts::PI;
 
 /// A cut handed to the solver: every array as `CutCells` gives it, in the grid's order.
@@ -422,6 +423,7 @@ fn cooling(r: f64) -> (f64, f64, usize) {
     let walls = [Wall::Film {
         ambient: Temperature::kelvin(COLD),
         w_per_m2_k: h,
+        emissivity: 0.0,
     }];
     let tau = |solid: CutSolid| {
         let mut solid = solid;
@@ -493,6 +495,8 @@ fn worst_node(
         }
     }
     assert_eq!(seen, solid.nodes() + solid.merged(), "every cell compared");
+    // A body of nothing compares nothing and is nearest of all.
+    assert!(seen > 0, "no cell compared");
     out
 }
 
@@ -861,6 +865,294 @@ fn a_source_stepped_as_a_domain_reaches_its_steady_state() {
             }
         }
     }
+}
+
+/// The emissivity the radiating bodies here have, and the conductivity: low, so the surface is
+/// hundreds of kelvin above the room and the loss far from linear in it.
+const EMISSIVITY: f64 = 0.9;
+const POOR: f64 = 1.0;
+
+fn poor_conductor() -> Substance {
+    let mut s = copper();
+    s.thermal.as_mut().unwrap().conductivity = ThermalConductivity::w_per_m_k(POOR);
+    s
+}
+
+/// A surface that only radiates.
+fn radiating() -> Wall {
+    Wall::Film {
+        ambient: Temperature::kelvin(COLD),
+        w_per_m2_k: 0.0,
+        emissivity: EMISSIVITY,
+    }
+}
+
+/// A surface that only convects, by `h`.
+fn convecting(h: f64) -> Wall {
+    Wall::Film {
+        ambient: Temperature::kelvin(COLD),
+        w_per_m2_k: h,
+        emissivity: 0.0,
+    }
+}
+
+/// The radius of a ball losing through a film, m: one ball, refined. A film's balance is not the
+/// same at every size — `hR/k` grows with `R` — so a ball grown with its cells, as the held ones
+/// are, would mix a change of problem into the convergence.
+const BALL: f64 = 9e-3;
+
+/// The cells a grid takes along each side to hold a ball of `r` cells with room around it.
+fn side_for(r: f64) -> usize {
+    (2.0 * r + 3.0).ceil() as usize
+}
+
+/// A ball [`BALL`] in radius and `r` cells across its radius, generating heat evenly, losing it
+/// through `wall` alone, which either only radiates or only convects: the surface is where
+/// `qR/3 = εσ(T_s⁴ − T∞⁴)`, or `h(T_s − T∞)`, and the inside `q (R² − r²)/(6k)` above it, the
+/// source sized so that is [`RISE`]. With the solid that solved it, cut and not yet solved, for a
+/// test that steps it.
+fn ball_losing(r: f64, offset: DVec3, wall: Wall) -> (Heated, CutSolid) {
+    let side = side_for(r);
+    let centre = DVec3::splat(0.5 * side as f64) + offset;
+    let big = BALL;
+    let dx = big / r;
+    let q = 6.0 * POOR * RISE / (big * big);
+    let watts = Power::from_si(q * 4.0 / 3.0 * PI * big * big * big);
+    let flux = q * big / 3.0;
+    let surface = match wall {
+        Wall::Film {
+            w_per_m2_k: 0.0,
+            emissivity,
+            ..
+        } => {
+            let er = emissivity * STEFAN_BOLTZMANN.to_si();
+            (flux / er + COLD * COLD * COLD * COLD).sqrt().sqrt()
+        }
+        Wall::Film {
+            w_per_m2_k,
+            emissivity: 0.0,
+            ..
+        } => COLD + flux / w_per_m2_k,
+        _ => unreachable!("a ball here only radiates or only convects"),
+    };
+    let c = centre * dx;
+    let field = |p: DVec3| surface + q * (big * big - (p - c).length_squared()) / (6.0 * POOR);
+    let walls = [wall];
+    let ball = Primitive::sphere(Length::m(big))
+        .unwrap()
+        .at(LengthVec::from_si(c))
+        .unwrap();
+    let counts = (side, side, side);
+    let cut = CutCells::onto(
+        &ball.mesh(sides(r)).unwrap(),
+        LengthVec::m(0.0, 0.0, 0.0),
+        counts,
+        Length::m(dx),
+    )
+    .unwrap();
+    let solved = |solid: CutSolid| {
+        let mut solid = solid.dissipating(watts, |_, _, _| true).unwrap();
+        solid.steady_state().unwrap();
+        solid
+    };
+    let start = || Temperature::kelvin(COLD);
+    let unsolved = CutSolid::new(&from_cut(&cut), &poor_conductor(), &walls, start()).unwrap();
+    let cut = solved(unsolved.clone());
+    let inside = |i: usize, j: usize, k: usize| {
+        (DVec3::new(i as f64, j as f64, k as f64) + 0.5 - centre).length() < r
+    };
+    let stair = CutGeometry::staircase(
+        counts,
+        Length::m(dx),
+        LengthVec::m(0.0, 0.0, 0.0),
+        inside,
+        |_, _| 0,
+    );
+    let stair = solved(
+        CutSolid::new(&stair, &poor_conductor(), &walls, start())
+            .unwrap()
+            .secant_walls(),
+    );
+    (
+        Heated {
+            cut: worst_node(&cut, counts, field),
+            stair: worst_node(&stair, counts, field),
+        },
+        unsolved.dissipating(watts, |_, _, _| true).unwrap(),
+    )
+}
+
+/// Every node of a ball losing through `wall`, over three placements at 3, 6 and 9 cells: each
+/// `nearer` times nearer than the staircase's, and the worst node falling at least `falls`-fold
+/// on average over the threefold cell.
+fn ball_converges(what: &str, wall: Wall, nearer: f64, falls: f64) {
+    let mut mean = [0.0; 3];
+    for (n, r) in [3.0, 6.0, 9.0].into_iter().enumerate() {
+        for o in OFFSETS {
+            let (run, _) = ball_losing(r, o, wall);
+            eprintln!("{what} ball r {r} {o:?}: {run:?}");
+            assert!(
+                nearer * run.cut < run.stair,
+                "{what} ball at {r} cells, {o:?}: {run:?}"
+            );
+            mean[n] += run.cut / OFFSETS.len() as f64;
+        }
+    }
+    let ratio = mean[0] / mean[2];
+    eprintln!("{what} ball, threefold: {ratio:.2}, means {mean:?}");
+    assert!(
+        ratio >= falls,
+        "the {what} ball's worst node fell {ratio}-fold over a threefold cell"
+    );
+}
+
+/// **A ball generating heat that only radiates is nearer cut at every node, and converges.**
+/// Its surface at 816 K in a room at 300, where `εσT³` is twenty times what it is at the room,
+/// so the loss is far from linear in the surface. Measured, the worst node 1.15% to 1.32% of the
+/// rise at 3 cells and 0.17% to 0.20% at 9, falling 6.52-fold — the heated ball's held surface
+/// gave 7.95 — against the staircase's 88% to 117%, whose surface is 3/2 of the ball's and sheds
+/// the watts nearer the room: 79 times nearer at the least, at 3 cells, and 511 at 9.
+/// The fold is held to 5.5, between first order's 3 and second's 9.
+#[test]
+fn a_radiating_ball_is_nearer_cut_at_every_node() {
+    ball_converges("radiating", radiating(), 50.0, 5.5);
+}
+
+/// **A ball losing to a weak film settles in every placement, and converges.** `hR/k` is 0.27,
+/// so the surface stands 7.4 times the inside's rise above the room. The steady state of this one
+/// is what found `CutSolid::stiffening`: four placements of nine did not settle in the rounds
+/// allowed without it. Measured, the worst node 1.32% to 1.48% of the rise at 3 cells and 0.20%
+/// to 0.24% at 9, 6.42-fold, against the staircase's 261% to 306%: 187 times nearer at the least.
+/// Grown with its cells instead, as the held balls are, it fell 8.26-fold, a third of it the
+/// change of `hR/k`.
+#[test]
+fn a_ball_losing_to_a_weak_film_settles_in_every_placement() {
+    ball_converges("convecting", convecting(30.0), 100.0, 5.5);
+}
+
+/// **A radiating cell stepped at the limit never passes the room**, from 3000 K in a room at 300,
+/// from 30 K in a room at 3000, and from 3000 K with a film beside the radiation. The limit is
+/// what keeps a node between its walls' temperatures, and a radiating wall's conductance at the
+/// surface is its secant, which the tangent at the hotter of the node and the room bounds: each
+/// step takes the cell nearer the room and not past it. A copper cell, so the wall's conduction
+/// is 260 times the tangent at 3000 K and the limit is the tangent's. Read at the room when the
+/// cell is the hotter, or at the cell when the room is, the tangent is a thousand times too
+/// small; and near the room radiation's tangent is under a thousandth of the film's, so a
+/// tangent without the film is a limit a thousand times too long.
+/// Measured, within a microkelvin of the room at steps 12, 8 and 4.
+#[test]
+fn a_radiating_cell_stepped_at_the_limit_never_passes_the_room() {
+    let one = CutGeometry::staircase(
+        (1, 1, 1),
+        Length::m(DX),
+        LengthVec::m(0.0, 0.0, 0.0),
+        |_, _, _| true,
+        |_, _| 0,
+    );
+    // From, room, film: hot in a cool room; cold in a hot one, where the tangent must be read at
+    // the room and not at the cell; and with a film beside the radiation, which the tangent must
+    // carry too — near the room it is nearly all of it.
+    for (from, room, h) in [
+        (3000.0, COLD, 0.0),
+        (30.0, 3000.0, 0.0),
+        (3000.0, COLD, 5000.0),
+    ] {
+        let black = Wall::Film {
+            ambient: Temperature::kelvin(room),
+            w_per_m2_k: h,
+            emissivity: 1.0,
+        };
+        let mut cell = CutSolid::new(&one, &copper(), &[black], Temperature::kelvin(from)).unwrap();
+        let mut last: f64 = from;
+        let mut within = None;
+        for step in 1..=40 {
+            let dt = cell.stable_step();
+            cell.step(dt).unwrap();
+            let t = cell.peak_temperature().to_si();
+            // Between where it was and the room, whichever side the room is on.
+            let between =
+                (t - room) * (last - room) >= 0.0 && (t - room).abs() <= (last - room).abs();
+            assert!(
+                between,
+                "from {from} K in a room at {room} K under {h} W/m²K, step {step} of {:e} s took \
+                 the cell from {last} K to {t} K",
+                dt.to_si()
+            );
+            if within.is_none() && (t - room).abs() < 1e-6 {
+                within = Some(step);
+            }
+            last = t;
+        }
+        eprintln!("radiating cell from {from} K, room {room} K, film {h}: within a microkelvin at step {within:?}");
+        assert!(within.is_some(), "{last} K after 40 steps");
+    }
+}
+
+/// **Stepped as a domain under the conservation audit, a radiating ball reaches the steady state
+/// the solver finds**, each step the limit at the temperatures it starts from, and radiates
+/// what it makes. The steady state is Newton's on the walls and the steps are explicit, so the
+/// two meet only if both read the surface alike — through the same `radiated_into`, so this says
+/// nothing of whether it is right, which the closed form above does. The audit's books balance
+/// by construction: what a step moves and what it counts lost come from one set of flows.
+/// Measured: 600 steps over 2908 s to 1.0e-10 of the rise, the watts radiated to 3.6e-11; held to
+/// 1e-9, since the steady state stops at a move of `1e-11` of 1000 K, `1e-10` of the rise.
+#[test]
+fn a_radiating_ball_stepped_as_a_domain_reaches_its_steady_state() {
+    let (_, solid) = ball_losing(3.0, OFFSETS[0], radiating());
+    let solid = solid.named("ball");
+    let mut steady = solid.clone();
+    steady.steady_state().unwrap();
+    let side = side_for(3.0);
+    let gap = |m: &CutSolid| {
+        let mut g = 0.0;
+        for k in 0..side {
+            for j in 0..side {
+                for i in 0..side {
+                    if let (Some(x), Some(y)) =
+                        (m.temperature_at(i, j, k), steady.temperature_at(i, j, k))
+                    {
+                        g = worst([g, (x.to_si() - y.to_si()) / RISE]);
+                    }
+                }
+            }
+        }
+        g
+    };
+    let start = gap(&solid);
+    assert!(
+        start > 5.0,
+        "starting {start} of the rise from the steady state"
+    );
+    let watts = solid.generated_power().to_si();
+    let mut world = Simulation::new(Schedule::Multirate).with(solid);
+    let mut steps = 0;
+    let mut time = 0.0;
+    let reached = loop {
+        let dt = world.domain_as::<CutSolid>("ball").unwrap().stable_step();
+        world
+            .advance(dt)
+            .unwrap_or_else(|v| panic!("step {steps}: {v}"));
+        time += dt.to_si();
+        steps += 1;
+        if steps % 100 == 0 {
+            let g = gap(world.domain_as::<CutSolid>("ball").unwrap());
+            if g.is_nan() || g < 1e-9 || steps >= 100_000 {
+                break g;
+            }
+        }
+    };
+    let ball = world.domain_as::<CutSolid>("ball").unwrap();
+    let out = ball.heat_out_through(0).to_si() / watts - 1.0;
+    eprintln!(
+        "radiating ball as a domain: {steps} steps over {time:.1} s, gap {reached:.3e}, \
+         radiated {out:+.3e} off the watts"
+    );
+    // The loop leaves at this or at 100 000 steps, so what this asserts is that it got here.
+    assert!(
+        reached < 1e-9,
+        "after {steps} steps, {reached:e} of the rise from the steady state"
+    );
+    assert!(out.abs() < 1e-8, "radiating {out:e} off the watts it makes");
 }
 
 /// The centres a shell is moved by from the middle of a cell, so that no one placement's luck
