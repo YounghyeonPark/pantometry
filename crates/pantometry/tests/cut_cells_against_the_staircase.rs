@@ -7,62 +7,14 @@ use glam::DVec3;
 use pantometry::core::math::sin_cos_turns;
 use pantometry::core::Lattice;
 use pantometry::prelude::*;
-use pantometry::shape::{Axis, CutCells, Mesh, Primitive, Triangle};
-use pantometry::thermal::{CutGeometry, CutSolid, Wall, WallPiece};
+use pantometry::shape::{CutCells, Mesh, Primitive, Triangle};
+use pantometry::thermal::{CutGeometry, CutSolid, Wall};
 use pantometry::units::STEFAN_BOLTZMANN;
 use std::f64::consts::PI;
 
-/// A cut handed to the solver: every array as `CutCells` gives it, in the grid's order.
+/// A cut handed to the solver, through the facade's own handover: the one a scene uses.
 fn from_cut(c: &CutCells) -> CutGeometry {
-    let (nx, ny, nz) = c.counts();
-    let n = [nx, ny, nz];
-    let mut fraction = Vec::new();
-    let mut solid = Vec::new();
-    for k in 0..nz {
-        for j in 0..ny {
-            for i in 0..nx {
-                fraction.push(c.fraction(i, j, k));
-                solid.push(
-                    c.solid_centroid(i, j, k)
-                        .unwrap_or(LengthVec::m(0.0, 0.0, 0.0)),
-                );
-            }
-        }
-    }
-    let aperture = [Axis::X, Axis::Y, Axis::Z].map(|axis| {
-        let a = axis as usize;
-        let mut m = n;
-        m[a] += 1;
-        let mut v = Vec::new();
-        for k in 0..m[2] {
-            for j in 0..m[1] {
-                for i in 0..m[0] {
-                    v.push(c.aperture(axis, i, j, k));
-                }
-            }
-        }
-        v
-    });
-    let walls = c
-        .walls()
-        .map(|(cell, label, w)| WallPiece {
-            cell,
-            label,
-            area: w.area,
-            normal: w.normal,
-            point: w.surface,
-        })
-        .collect();
-    CutGeometry::new(
-        c.counts(),
-        c.cell(),
-        c.origin(),
-        fraction,
-        aperture,
-        solid,
-        walls,
-    )
-    .expect("a geometry")
+    pantometry::cut::geometry(c).expect("a geometry")
 }
 
 fn flipped(m: Mesh) -> Vec<Triangle> {
@@ -1491,5 +1443,98 @@ fn a_cut_solids_field_is_its_nodes_over_their_cells() {
     assert!(
         hottest == peak,
         "the hottest sample is {hottest} K, the peak {peak} K"
+    );
+}
+
+/// A ball three cells in radius off the grid's corner, cut, under `walls`.
+fn small_ball(walls: &[Wall]) -> (CutSolid, usize) {
+    let side = side_for(3.0);
+    let centre = (DVec3::splat(0.5 * side as f64) + OFFSETS[1]) * DX;
+    let ball = Primitive::sphere(Length::m(3.0 * DX))
+        .unwrap()
+        .at(LengthVec::from_si(centre))
+        .unwrap();
+    let cut = CutCells::onto(
+        &ball.mesh(sides(3.0)).unwrap(),
+        LengthVec::m(0.0, 0.0, 0.0),
+        (side, side, side),
+        Length::m(DX),
+    )
+    .unwrap();
+    let start = Temperature::kelvin(COLD);
+    let solid = CutSolid::new(&from_cut(&cut), &poor_conductor(), walls, start).unwrap();
+    (solid, side)
+}
+
+/// Every held cell's temperature, in the grid's order.
+fn held_temperatures(solid: &CutSolid, side: usize) -> Vec<f64> {
+    let mut out = Vec::new();
+    for k in 0..side {
+        for j in 0..side {
+            for i in 0..side {
+                if let Some(t) = solid.temperature_at(i, j, k) {
+                    out.push(t.to_si());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_cut_solid_settles_where_its_steady_state_is_and_says_how_far() {
+    let (solid, side) = small_ball(&[convecting(30.0)]);
+    let mut solid = solid
+        .dissipating(Power::from_si(0.05), |_, _, _| true)
+        .unwrap();
+    let mut asked = solid.clone();
+    asked.steady_state().unwrap();
+
+    let moved = solid.settle().unwrap();
+    let there = held_temperatures(&solid, side);
+    assert!(
+        !there.is_empty() && there == held_temperatures(&asked, side),
+        "settling left the solid somewhere its steady state is not"
+    );
+    // Every node started at the room and a source warms every one, so the largest move is the
+    // peak's rise.
+    let peak = solid.peak_temperature().to_si();
+    assert!(
+        peak > COLD + 1.0 && moved == peak - COLD,
+        "settled {moved} K, the peak rising {} K",
+        peak - COLD
+    );
+
+    let again = solid.settle().unwrap();
+    eprintln!(
+        "settled {moved} K, then {again} K, {:e} of the rise",
+        again / moved
+    );
+    // What a solve stops at: its rounds end when they move by `1e-11` of the temperatures, so one
+    // started where the last stopped moves by about that. Measured 4.3e-10 K at 315 K, a seventh
+    // of it.
+    assert!(
+        again <= 1e-11 * peak,
+        "a settled solid moved {again} K, past the solve's own stop at {} K",
+        1e-11 * peak
+    );
+
+    // Insulated all round, the source's heat has nowhere to go and no steady state exists: refused,
+    // and the temperatures are the ones it had.
+    let (solid, side) = small_ball(&[Wall::Insulated]);
+    let mut solid = solid
+        .dissipating(Power::from_si(0.05), |_, _, _| true)
+        .unwrap();
+    solid.step(solid.stable_step()).unwrap();
+    let before = held_temperatures(&solid, side);
+    assert!(
+        before.iter().any(|t| *t != COLD),
+        "the step warmed nothing, so a refusal that reset it would not show"
+    );
+    let refused = solid.settle();
+    assert!(refused.is_err(), "settled with nowhere for heat to go");
+    assert!(
+        held_temperatures(&solid, side) == before,
+        "a refused settle moved the temperatures"
     );
 }

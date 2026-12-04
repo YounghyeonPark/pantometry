@@ -138,9 +138,11 @@ of them commentary.
 ## What is in the box
 
 `pantometry` is a facade; every name below is re-exported through `pantometry::prelude::*`.
-It holds one module of its own, `pantometry::candidate`, which is not in the prelude: one molecule
+It holds two modules of its own, neither in the prelude. `pantometry::candidate`: one molecule
 and what was measured about it in, one verdict on absorption and binding out, with the tissue
 partitions beside it. `cargo run --release --example drug_candidate` shows it.
+`pantometry::cut::geometry`: a designed part cut by `shape::CutCells`, handed to
+`thermal::CutSolid` as the geometry it conducts on.
 
 | crate | what it holds |
 | --- | --- |

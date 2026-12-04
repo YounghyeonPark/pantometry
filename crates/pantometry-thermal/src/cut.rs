@@ -1409,6 +1409,23 @@ impl CutSolid {
         Err("the steady state's correction did not settle in 100 rounds".to_string())
     }
 
+    /// Put this solid **at** its steady state, and say how far it had to move: the largest change
+    /// any node took, in kelvin. [`Solid3D::settle`]'s contract, so a caller asking whether a run
+    /// has arrived asks both the same way: a run that settled moves by nothing.
+    ///
+    /// Refuses what [`CutSolid::steady_state`] refuses, and leaves the temperatures as they were.
+    ///
+    /// [`Solid3D::settle`]: crate::Solid3D::settle
+    pub fn settle(&mut self) -> Result<f64, String> {
+        let before = self.kelvin.clone();
+        self.steady_state()?;
+        Ok(before
+            .iter()
+            .zip(&self.kelvin)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, |m: f64, v| if v.is_nan() || v > m { v } else { m }))
+    }
+
     /// The temperature of cell `(i, j, k)`, or `None` where it holds nothing. Panics outside the
     /// grid.
     ///

@@ -2,8 +2,10 @@
 //!
 //! A facade over the workspace. The point is that a consumer writes `pantometry = "0.24"`
 //! rather than naming nineteen crates, and that the integration tests which need two domains at
-//! once have somewhere to live. One thing is implemented here, [`candidate`], because it reads a molecule
-//! from one domain and a tissue partition from another, and no domain may depend on another.
+//! once have somewhere to live. Two things are implemented here, each because it reads two crates
+//! and no domain may depend on another: [`candidate`], which reads a molecule from one domain and
+//! a tissue partition from another, and [`cut`], which hands a designed part cut by
+//! `pantometry-shape` to the conduction `pantometry-thermal` runs on it.
 //!
 //! ```
 //! use pantometry::prelude::*;
@@ -89,6 +91,7 @@
 // paragraph exists somewhere, and not in the sense a reader needs.
 #![deny(missing_docs)]
 pub mod candidate;
+pub mod cut;
 
 pub use pantometry_acoustic as acoustic;
 pub use pantometry_core as core;

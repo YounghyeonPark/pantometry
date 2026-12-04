@@ -115,6 +115,14 @@ protects nothing.
   uses, and the hottest sample on the field's own grid is the peak reading to the bit. The
   gradient is the node's own fit, exact on a linear field to `1e-9`; the Laplacian and the rate,
   which the trait would take as differences of a field flat across a cell, are `NaN`.
+- **`pantometry::cut::geometry` hands a cut to the solver**, `CutCells` in and `CutGeometry` out.
+  It was a function in one test file, and a scene that builds a cut solid from a designed part
+  needs it; the two crates may not depend on each other, so it lives in the facade, as
+  `candidate` does, and the test calls it. **`CutSolid::settle`** is `Solid3D::settle`'s
+  contract: put the solid at its steady state and return the largest move any node took, so a
+  report asks both whether a run arrived the same way. A refusal leaves the temperatures as they
+  were, and a solid settled twice moves the second time within the solve's own stop, measured
+  4.3e-10 K at 315 K.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times
