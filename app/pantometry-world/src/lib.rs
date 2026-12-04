@@ -973,6 +973,41 @@ impl GridOrigin {
     }
 }
 
+/// How a [`DomainSpec::Block`]'s parts meet its grid: filled into whole cells, or cut by them.
+///
+/// # What the staircase costs, measured
+///
+/// A part filled into whole cells has the surface of its cells, not its own: a ball's staircase
+/// has 3/2 of the ball's area at any cell size, and refining does not close that. Cut, each cell
+/// holds the share of the part inside it, each face the share of it open, and the surface is the
+/// part's own, pieces of its triangles. On a held shell the cut solved 9 to 51 times nearer the
+/// closed form than its staircase did, at second order where the staircase is at first or none.
+///
+/// # What it cannot say yet
+///
+/// A cut block is one material, every surface it names is a film on one of the grid's six faces,
+/// and the rest of its surface is insulated. `regions`, `shapes`, `hot_spot`, `contact`, a film's
+/// `contact_w_per_m2_k`, `air` and `device: "gpu"` are each **refused by name** rather than read
+/// as the staircase would read them: each is a statement about whole cells, and a cut cell may be
+/// part of its neighbour's node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Surface {
+    /// Whole cells, conducted by [`pantometry::thermal::Solid3D`]. What every block written
+    /// before this key is.
+    #[default]
+    Staircase,
+    /// Cut cells, conducted by [`pantometry::thermal::CutSolid`].
+    Cut,
+}
+
+impl Surface {
+    /// Whether this is the staircase, which a scene need not state.
+    pub fn is_staircase(&self) -> bool {
+        *self == Surface::Staircase
+    }
+}
+
 /// Something that can run a domain somewhere other than the CPU.
 ///
 /// Implemented by an application, because the library's workspace cannot carry a GPU stack — see
@@ -1473,6 +1508,15 @@ pub enum DomainSpec {
         /// this format keeps refusing.
         #[serde(default)]
         grid_origin: GridOrigin,
+        /// Whether the parts are filled into whole cells or cut by them. See [`Surface`].
+        ///
+        /// Absent is `"staircase"`, which every block written before this key is. `"cut"` takes
+        /// a film's area from the surface it names, and **refuses a stated `area_cm2` that
+        /// disagrees** with it, both numbers named: on the staircase the stated area is shared
+        /// among the cells of a face, and cut, the surface is the part's own and its area is a
+        /// measurement, not a statement.
+        #[serde(default, skip_serializing_if = "Surface::is_staircase")]
+        surface: Surface,
         /// Faces that lose heat to something, and to what. See [`CoolingSpec`].
         ///
         /// **Absent is a block insulated on all six faces**, which is what every scene written
@@ -3563,7 +3607,11 @@ impl DomainSpec {
                 // The device is the application's to honour, not the builder's: this workspace
                 // cannot carry a GPU stack. `World::build` refuses `Gpu` below, by name.
                 device: _,
+                surface,
             } => {
+                if *surface == Surface::Cut {
+                    return cut_block(self, palette, files, log);
+                }
                 let bulk = palette.get(name, material.as_deref().unwrap_or("aluminium"))?;
                 let mut block = pantometry::thermal::Solid3D::new(
                     name.clone(),
@@ -4077,6 +4125,314 @@ impl DomainSpec {
         };
         Ok(domain)
     }
+}
+
+/// A [`DomainSpec::Block`] with `"surface": "cut"`: its parts cut by the grid and conducted by
+/// [`pantometry::thermal::CutSolid`]. See [`Surface`] for what it refuses and why.
+///
+/// # Which surface a film is on
+///
+/// A cooling entry names a face of the grid and, optionally, a patch of it in cells, which is what
+/// it names on the staircase too. Cut, it is the parts' surface **facing out of that face** — its
+/// normal along it — in the cells of the grid's outer layer there, inside the patch. The rest of
+/// the surface is insulated.
+///
+/// **By the piece and not by the triangle.** A cut keeps each triangle's label, and an STL's
+/// triangles are as large as the faces they tile: scene 29's pad, 12 by 8 mm, lies across two of
+/// the five triangles of the bracket's underside and fills neither, so no label given by triangle
+/// can say it. A triangle is labelled by the face it
+/// faces out of, and each piece of it, clipped to its cell, keeps that label only in a cell the
+/// film acts on — see `pantometry::cut::geometry_relabelled`.
+///
+/// The film's area is the area its pieces measure, so a stated `area_cm2` that disagrees by more
+/// than a billionth — what a sum of the pieces' areas carries in rounding — is refused with both
+/// numbers.
+fn cut_block(
+    spec: &DomainSpec,
+    palette: &mut Palette,
+    files: &dyn Parts,
+    log: &mut BuildLog,
+) -> Result<Box<dyn Domain>, String> {
+    let DomainSpec::Block {
+        name,
+        device,
+        cells,
+        cell_mm,
+        initial_c,
+        // Unread here as it is on the staircase once there are parts: everything is the parts.
+        material: _,
+        regions,
+        shapes,
+        hot_spot,
+        parts,
+        grid_origin,
+        cooling,
+        dissipation,
+        contact,
+        air,
+        surface: _,
+    } = spec
+    else {
+        return Err(format!("{}: only a block can be cut", spec.name()));
+    };
+    let refused = |key: &str, why: &str| -> Result<Box<dyn Domain>, String> {
+        Err(format!(
+            "{name}: `{key}` cannot be said of a cut block — {why}. Leave `surface` at \
+             \"staircase\" to state it"
+        ))
+    };
+    if parts.is_empty() {
+        return refused(
+            "surface",
+            "a cut block is cut from its parts' surface, and it states no `parts`",
+        );
+    }
+    if *device != Device::Cpu {
+        return refused("device", "the accelerator runs whole cells, not cut ones");
+    }
+    if !regions.is_empty() {
+        return refused(
+            "regions",
+            "a region restates whole cells, and a cut cell may be part of its neighbour's node; \
+             draw it as a part",
+        );
+    }
+    if !shapes.is_empty() {
+        return refused(
+            "shapes",
+            "a shape is laid on as whole cells, and a hole would have to be cut from the part's \
+             surface; draw it as a part",
+        );
+    }
+    if hot_spot.is_some() {
+        return refused(
+            "hot_spot",
+            "it warms one cell, and a cut cell may be part of its neighbour's node",
+        );
+    }
+    if !contact.is_empty() {
+        return refused(
+            "contact",
+            "a joint is a face between two materials, and a cut block is one material",
+        );
+    }
+    if air.is_some() {
+        return refused(
+            "air",
+            "air over the surface no film names is not modelled for cut cells yet; name the \
+             surfaces that lose heat in `cooling`",
+        );
+    }
+    if let Some(n) = cooling.iter().position(|c| c.contact_w_per_m2_k.is_some()) {
+        return Err(format!(
+            "{name}/cooling[{n}]: `contact_w_per_m2_k` cannot be said of a cut block — a mount in \
+             series with the film is a whole cell's. Leave `surface` at \"staircase\" to state it"
+        ));
+    }
+
+    // One material: every part's, named so a mismatch says which.
+    let substance = palette.get(&format!("{name}/parts[0]"), &parts[0].material)?;
+    for (n, part) in parts.iter().enumerate().skip(1) {
+        let site = format!("{name}/parts[{n}]");
+        palette.get(&site, &part.material)?;
+        if part.material != parts[0].material {
+            return Err(format!(
+                "{site}: {:?} where parts[0] is {:?} — a cut block conducts in one material",
+                part.material, parts[0].material
+            ));
+        }
+    }
+    let emissivity = substance.thermal.as_ref().map_or(0.0, |t| t.emissivity);
+
+    // Placed, and the grid's corner taken from them, exactly as the staircase does.
+    let mut meshes = Vec::with_capacity(parts.len());
+    for (n, part) in parts.iter().enumerate() {
+        let site = format!("{name}/parts[{n}]");
+        let bytes = files.bytes(&part.stl).map_err(|e| format!("{site}: {e}"))?;
+        meshes.push(part.placed(&bytes).map_err(|e| format!("{site}: {e}"))?);
+    }
+    let [ox, oy, oz] = grid_origin.resolve(&meshes);
+    let o = glam::DVec3::new(ox, oy, oz);
+    let origin = LengthVec::from_si(o);
+    let counts = (cells[0], cells[1], cells[2]);
+    // One surface, every part's triangles: two parts that overlap leave a cell more than full,
+    // which the cut refuses by name.
+    let joined = pantometry::shape::Mesh::new(
+        meshes
+            .iter()
+            .flat_map(|m| m.triangles().iter().copied())
+            .collect(),
+    );
+
+    // Each film: its face's axis and side, and its patch in cells across the other two.
+    struct Film {
+        axis: usize,
+        high: bool,
+        across: [usize; 2],
+        lo: [usize; 2],
+        hi: [usize; 2],
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut films = Vec::with_capacity(cooling.len());
+    for (n, cool) in cooling.iter().enumerate() {
+        let site = format!("{name}/cooling[{n}]");
+        cool.check(&site, *cells)?;
+        if !seen.insert(cool.face) {
+            return Err(format!(
+                "{site}: {:?} is already cooled by an earlier entry, and a face cannot lose heat \
+                 to two different airs — add the areas, or state the one film that is really there",
+                cool.face
+            ));
+        }
+        let (axis, high) = cool.face.normal();
+        let across = cool.face.axes();
+        let (lo, hi) = match (cool.from, cool.to) {
+            (Some(lo), Some(hi)) => (lo, hi),
+            _ => ([0, 0], [cells[across[0]], cells[across[1]]]),
+        };
+        films.push(Film {
+            axis,
+            high,
+            across,
+            lo,
+            hi,
+        });
+    }
+    // A triangle's label is the face it faces out of: `n + 1` for `cooling[n]`, 0 for the rest.
+    // Along the face's normal to rounding, so a triangle tilted off it is a different surface.
+    let facing = |t: &pantometry::shape::Triangle| -> usize {
+        let n = (t.b - t.a).cross(t.c - t.a);
+        let length = n.length();
+        if length.is_nan() || length <= 0.0 {
+            return 0;
+        }
+        let n = n / length;
+        films
+            .iter()
+            .position(|f| (if f.high { n[f.axis] } else { -n[f.axis] }) >= 1.0 - 1e-9)
+            .map_or(0, |e| e + 1)
+    };
+    // A piece keeps it only in a cell of the grid's outer layer on that face, inside the patch:
+    // the cells the staircase's film acts on. The pieces are clipped to their cells, so the patch
+    // is exact on them; a surface facing that way further in — a step's top inside the part —
+    // faces out of a cell that is not on the face.
+    let on_film = |cell: (usize, usize, usize), label: usize| -> usize {
+        if label == 0 {
+            return 0;
+        }
+        let f = &films[label - 1];
+        let c = [cell.0, cell.1, cell.2];
+        let outer = if f.high {
+            c[f.axis] + 1 == cells[f.axis]
+        } else {
+            c[f.axis] == 0
+        };
+        let inside = (0..2).all(|q| c[f.across[q]] >= f.lo[q] && c[f.across[q]] < f.hi[q]);
+        if outer && inside {
+            label
+        } else {
+            0
+        }
+    };
+    let cut = pantometry::shape::CutCells::onto_labelled(
+        &joined,
+        origin,
+        counts,
+        Length::mm(*cell_mm),
+        facing,
+    )
+    .map_err(|e| format!("{name}: {e}"))?;
+
+    // Each film's area, measured from the surface it names, against what the scene states.
+    let mut area = vec![0.0; cooling.len() + 1];
+    for (cell, l, w) in cut.walls() {
+        area[on_film(cell, l)] += w.area.to_si();
+    }
+    let mut walls = vec![pantometry::thermal::Wall::Insulated];
+    for (n, cool) in cooling.iter().enumerate() {
+        let site = format!("{name}/cooling[{n}]");
+        let measured = area[n + 1];
+        if measured <= 0.0 {
+            return Err(format!(
+                "{site}: no surface of {name}'s parts faces out of {} in the grid's outer layer of \
+                 cells{}, so the film it states would cool nothing and the block would run \
+                 insulated",
+                cool.face.spelled(),
+                if cool.from.is_some() {
+                    format!(" under {:?}..{:?}", films[n].lo, films[n].hi)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        let stated = cool.area_cm2 * 1e-4;
+        if (stated - measured).abs().is_nan() || (stated - measured).abs() > 1e-9 * measured {
+            return Err(format!(
+                "{site}: states {} cm², and the surface it names measures {} cm² — a cut block's \
+                 film acts on the surface itself, so state the area it measures",
+                cool.area_cm2,
+                measured * 1e4
+            ));
+        }
+        walls.push(pantometry::thermal::Wall::Film {
+            ambient: Temperature::celsius(cool.ambient_c),
+            w_per_m2_k: cool.convection_w_per_m2_k,
+            emissivity,
+        });
+    }
+    let geometry =
+        pantometry::cut::geometry_relabelled(&cut, on_film).map_err(|e| format!("{name}: {e}"))?;
+    let mut solid = pantometry::thermal::CutSolid::new(
+        &geometry,
+        &substance,
+        &walls,
+        Temperature::celsius(*initial_c),
+    )
+    .map_err(|e| format!("{name}: {e}"))?
+    .named(name.clone());
+
+    for (n, d) in dissipation.iter().enumerate() {
+        let site = format!("{name}/dissipation[{n}]");
+        let empty = (0..3).any(|a| d.to[a] <= d.from[a]);
+        let outside = (0..3).any(|a| d.to[a] > cells[a]);
+        if empty || outside {
+            return Err(format!(
+                "{site}: {:?}..{:?} selects no cells of a {}x{}x{} block; `to` is one past the \
+                 last cell, so a single cell is `to = from + 1`",
+                d.from, d.to, cells[0], cells[1], cells[2]
+            ));
+        }
+        let inside = |i: usize, j: usize, k: usize| {
+            let p = [i, j, k];
+            (0..3).all(|a| p[a] >= d.from[a] && p[a] < d.to[a])
+        };
+        solid = solid
+            .dissipating(Power::from_si(d.watts), inside)
+            .map_err(|e| format!("{site}: {e}"))?;
+    }
+
+    // What the cut made of the parts, for a person reading `--check`.
+    let films: String = cooling
+        .iter()
+        .enumerate()
+        .map(|(n, c)| {
+            format!(
+                "; cooling[{n}] {} cm² on {}",
+                area[n + 1] * 1e4,
+                c.face.spelled()
+            )
+        })
+        .collect();
+    log.notes.push(format!(
+        "{name}: cut from {} part(s) at {cell_mm} mm — {} nodes, {} cells merged into a \
+         neighbour, {:.4} cm³ solid and {:.4} cm² of surface{films}",
+        parts.len(),
+        solid.nodes(),
+        solid.merged(),
+        cut.volume().to_si() * 1e6,
+        cut.area().to_si() * 1e4,
+    ));
+    Ok(Box::new(solid))
 }
 
 /// One designed part filled into a [`DomainSpec::Block`] from a mesh.

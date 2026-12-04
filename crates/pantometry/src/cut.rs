@@ -48,6 +48,21 @@ use crate::units::LengthVec;
 /// the same bounds, so a refusal here is two crates disagreeing about one, and is reported
 /// rather than unwrapped.
 pub fn geometry(cut: &CutCells) -> Result<CutGeometry, String> {
+    geometry_relabelled(cut, |_, label| label)
+}
+
+/// [`geometry`], each piece of surface labelled by `relabel` from its cell and the label its
+/// triangles were given.
+///
+/// **A label belongs to a piece, not to a triangle**, and this is where a piece can have one of
+/// its own. A cut keeps each triangle's label, and STL triangles are as large as the faces they
+/// tile: scene 29's bracket has its whole underside in five, and the pad it is bolted down by,
+/// 12 by 8 mm, lies across two of them and fills neither. Its pieces are clipped to their cells, so a patch stated in cells,
+/// as a scene states one, is exact on them and cannot be on the triangle.
+pub fn geometry_relabelled(
+    cut: &CutCells,
+    relabel: impl Fn((usize, usize, usize), usize) -> usize,
+) -> Result<CutGeometry, String> {
     let (nx, ny, nz) = cut.counts();
     let n = [nx, ny, nz];
     let mut fraction = Vec::with_capacity(nx * ny * nz);
@@ -80,7 +95,7 @@ pub fn geometry(cut: &CutCells) -> Result<CutGeometry, String> {
         .walls()
         .map(|(cell, label, w)| WallPiece {
             cell,
-            label,
+            label: relabel(cell, label),
             area: w.area,
             normal: w.normal,
             point: w.surface,

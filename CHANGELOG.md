@@ -123,6 +123,22 @@ protects nothing.
   report asks both whether a run arrived the same way. A refusal leaves the temperatures as they
   were, and a solid settled twice moves the second time within the solve's own stop, measured
   4.3e-10 K at 315 K.
+- **A scene's block can be cut: `"surface": "cut"`.** Its parts are cut by the grid and conducted
+  by `CutSolid`, one material, each `cooling` entry a film on the parts' own surface facing out
+  of its face in the grid's outer layer of cells, inside its patch, the rest insulated, and the
+  film radiating with the material's emissivity. Labelled **by the piece, not by the triangle**:
+  an STL's triangles are as large as the faces they tile, and scene 29's pad, 12 by 8 mm, lies
+  across two of the five on the bracket's underside and fills neither — so a triangle is labelled
+  by the face it faces and each piece, clipped to its cell, keeps that label only in a cell the
+  film acts on, through `pantometry::cut::geometry_relabelled`. A film's area is what its pieces
+  measure, and a stated `area_cm2` more than a billionth off is refused with both numbers:
+  scene 29's bracket cut measures its pad 0.9600000000000003 cm² and its top
+  16.500000000000142 cm², where the staircase counted 16.4. `regions`, `shapes`, `hot_spot`,
+  `contact`, a film's `contact_w_per_m2_k`, `air`, `device: "gpu"`, two materials and no parts
+  are each refused by name. Cut, the bracket's 20 W leaves through its two films to 3.5e-11, and
+  `verify` asks a cut block whether it arrived through `CutSolid::settle` rather than passing
+  over it. The editor's face picking on a cut block writes the face and its patch and leaves
+  the area as stated, saying so, rather than counting cells into it.
 - **`Primitive::mesh`: a box, a cylinder or a ball as a closed mesh**, from the kernel's sines,
   so it is the same bits everywhere and a quarter turn round the equator lands on the axis
   exactly. It holds a closed form of the shape — `N sin(2π/N)/2π` of a cylinder and that times

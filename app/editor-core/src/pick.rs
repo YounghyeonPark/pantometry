@@ -49,6 +49,10 @@ pub struct Target {
     /// scene that does not build — its solid cells are not known, and [`set_face`] refuses to
     /// write an area for it rather than count every cell.
     pub void: Option<Vec<bool>>,
+    /// Whether the block is `"surface": "cut"`. Its films act on the parts' own surface and its
+    /// area is measured from that surface when it builds, not shared among cells, so
+    /// [`set_face`] does not write one: see there.
+    pub cut: bool,
 }
 
 /// Where a ray met a box.
@@ -600,7 +604,19 @@ pub fn set_face(
             out = cut_member(&out, &pointer, "from")?;
         }
     }
-    if let Some(was) = entry.get("area_cm2").and_then(|a| a.as_f64()) {
+    let stated_area = entry.get("area_cm2").and_then(|a| a.as_f64());
+    // **Cut, the area is the surface's and not the cells'**, and only the cut measures it: a count
+    // of cells here would write a staircase's area into a block that refuses one that disagrees
+    // with its surface. So it is left as stated and the line says so — the build names the area
+    // the surface measures when they differ.
+    if let (true, Some(was)) = (target.cut, stated_area) {
+        said.push_str(&format!(
+            "; area_cm2 left at {} — a cut block measures it from the surface, and the check \
+             names that area if this one differs",
+            edit::as_float(was)
+        ));
+    }
+    if let Some(was) = stated_area.filter(|_| !target.cut) {
         if target.void.is_none() {
             return Err(format!(
                 "{site}: {} does not build yet, so which cells of {} are solid is not known and \

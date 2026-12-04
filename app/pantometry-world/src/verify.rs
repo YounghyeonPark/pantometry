@@ -123,7 +123,8 @@ pub struct Measured {
     /// **"Did it arrive" was a judgement and this makes it a measurement.** A design answer is a
     /// steady-state answer, and the only way to know a run had reached one was to look at the last
     /// two frames and decide. `Solid3D::steady_state` solves the balance the march converges to —
-    /// the same operator, not a second one — so the distance between them is a number.
+    /// the same operator, not a second one — so the distance between them is a number. A cut
+    /// block, `"surface": "cut"`, is asked through `CutSolid::settle`, the same contract.
     ///
     /// Empty for a block it could not measure, which is in [`unsettled`](Measured::unsettled)
     /// with the reason instead.
@@ -562,6 +563,19 @@ fn how_far_from_settled(
             .get(&(name.clone(), "C"))
             .map(|(lo, hi)| hi - lo)
             .unwrap_or(0.0);
+        // A cut block is asked the same question. It takes nothing off the bus — it refuses heat
+        // there by name — so there is no feed to set it apart, and passed over it would be a
+        // block whose arrival nothing reported.
+        if let Some(cut) = world
+            .simulation_mut()
+            .domain_as_mut::<pantometry::thermal::CutSolid>(&name)
+        {
+            match cut.settle() {
+                Ok(moved) => out.push((name, moved, travel)),
+                Err(why) => unmeasured.push((name, NotMeasured::Refused { why })),
+            }
+            continue;
+        }
         let Some(block) = world
             .simulation_mut()
             .domain_as_mut::<pantometry::thermal::Solid3D>(&name)
@@ -1761,6 +1775,7 @@ impl DomainSpec {
                 contact,
                 air,
                 device,
+                surface,
             } => {
                 if hot_spot.is_some() {
                     return Err(format!(
@@ -1775,6 +1790,9 @@ impl DomainSpec {
                     // A refinement runs where the original ran: a sweep that changed device
                     // halfway would be comparing two arithmetics and calling it a grid study.
                     device: *device,
+                    // Cut where it was cut: refined from a staircase, a cut block would be a
+                    // different scheme and its convergence a comparison of two.
+                    surface: *surface,
                     cells: [cells[0] * 2, cells[1] * 2, cells[2] * 2],
                     cell_mm: cell_mm / 2.0,
                     initial_c: *initial_c,

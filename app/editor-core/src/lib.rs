@@ -483,6 +483,13 @@ pub fn check(text: &str, files: &dyn Parts) -> Checked {
                 cell_mm,
                 place: pantometry::scene::Placed::of(placement.pose),
                 void,
+                cut: matches!(
+                    spec,
+                    DomainSpec::Block {
+                        surface: pantometry_world::Surface::Cut,
+                        ..
+                    }
+                ),
             });
         }
     }

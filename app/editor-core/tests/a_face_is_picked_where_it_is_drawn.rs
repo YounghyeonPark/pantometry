@@ -752,3 +752,51 @@ fn two_crossing_bars_count_their_cells_by_hand() {
     assert_eq!(solid, 4);
     assert!((area - 0.64).abs() < 1e-15, "{area}");
 }
+
+/// **A cut block's film is on its surface, so picking writes where and not how much.** Scene 29's
+/// bracket, cut: moving the pad's patch one row writes the patch, leaves the 0.96 cm² as stated and
+/// says so — and the check then names the area the surface measures under the new patch, six by
+/// five cells of 2 mm, 1.2 cm², which is what the person writes. A count of cells written in its
+/// place would agree here only because the pad is flat and fills its cells.
+#[test]
+fn a_cut_blocks_face_is_written_and_its_area_left_to_the_surface() {
+    let staircase = scene("29-");
+    assert!(!target(&staircase, "bracket").cut, "a staircase said cut");
+    let cut = staircase.replacen(
+        "\"name\": \"bracket\",",
+        "\"name\": \"bracket\",\n      \"surface\": \"cut\",",
+        1,
+    );
+    assert_ne!(cut, staircase, "the key was not written in");
+    assert!(checked(&cut).error.is_none(), "{:?}", checked(&cut).error);
+    let bracket = target(&cut, "bracket");
+    assert!(bracket.cut, "a cut block is not marked cut");
+
+    let (moved, said) = pick::set_face(
+        &cut,
+        &bracket,
+        "cooling",
+        0,
+        FaceSpec::ZMin,
+        Some(([2, 20], [8, 25])),
+    )
+    .expect("written")
+    .expect("a change");
+    println!("  {said}");
+    let e = entry(&moved, "bracket", "cooling", 0);
+    assert_eq!(e["from"], serde_json::json!([2, 20]));
+    assert_eq!(e["to"], serde_json::json!([8, 25]));
+    assert_eq!(
+        e["area_cm2"].as_f64(),
+        Some(0.96),
+        "the stated area was rewritten"
+    );
+    assert!(said.contains("area_cm2 left at 0.96"), "{said}");
+    let error = checked(&moved)
+        .error
+        .expect("an area the surface does not measure is refused");
+    assert!(
+        error.contains("states 0.96 cm²") && error.contains("measures 1.2"),
+        "{error}"
+    );
+}
