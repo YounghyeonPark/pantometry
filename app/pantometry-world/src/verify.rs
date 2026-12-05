@@ -1177,15 +1177,17 @@ pub fn verify_with(scene: &Scene, deep: bool, files: &dyn Parts) -> Result<Batte
     // displacement that is arithmetically correct and physically meaningless, and nothing in the
     // answer says which". The crate knew its limit; nothing checked a scene against it.
     //
-    // The free strain is an **upper bound** on what an element carries — fully constrained it
-    // takes all of it, free it takes none — so under one is a body certainly inside the model, and
-    // over it is a body that may not be. That asymmetry is the useful direction for a warning, and
-    // it is why the finding says "up to".
+    // The ratio is each element's von Mises stress against its own yield strength — the J2
+    // criterion, which is what a ductile metal yields by. It was the free strain against the yield
+    // strain, called an upper bound and reported as "up to"; it was no bound; scene 25's solder
+    // read 5.20 that way and carries 6.44 measured from the stress, because a neighbour can strain
+    // an element further than its own free strain does.
     for (domain, ratio, at) in &base.past_yield {
-        if *ratio > 1.0 {
+        if ratio.is_nan() || *ratio > 1.0 {
             findings.push(format!(
-                "{domain}: an element at {at:?} is asked for up to {ratio:.2}x the strain its own \
-                 material comes back from — `pantometry-elastic` is linear with no plasticity, so \
+                "{domain}: an element at {at:?} carries {ratio:.2}x the stress its own material \
+                 comes back from (von Mises against yield strength) — `pantometry-elastic` is \
+                 linear with no plasticity, so \
                  past yield it returns a displacement that is arithmetically correct and \
                  physically meaningless, and nothing else in this report would say which this is"
             ));
@@ -2167,11 +2169,11 @@ the other two refusals (worst step; not comparable to each other — the first i
         if !self.base.past_yield.is_empty() {
             let _ = writeln!(
                 out,
-                "\nyield (the free strain against what each element comes back from; over 1 is \
-                 outside the linear model)"
+                "\nyield (each element's von Mises stress against its material's yield \
+                 strength; over 1 is outside the linear model)"
             );
             for (domain, ratio, at) in &self.base.past_yield {
-                let _ = writeln!(out, "  {domain:<14} up to {ratio:>8.3}x at element {at:?}");
+                let _ = writeln!(out, "  {domain:<14} {ratio:>8.3}x at element {at:?}");
             }
         }
 

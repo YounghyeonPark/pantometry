@@ -5440,15 +5440,15 @@ pub struct World {
     /// would be a domain that knew about temperature, and rule 4 says it may not. The coupling is
     /// the application's to make, and this is the application.
     expansion: BTreeMap<String, Vec<f64>>,
-    /// The strain at which each element of each structure **stops coming back**, per element:
-    /// `yield_strength / E`.
+    /// The stress at which each element of each structure **stops coming back**, per element, in
+    /// pascals. Infinite for a material that does not say.
     ///
     /// `Elastic::from_substance` drops the yield strength — an elastic type with no plasticity
     /// cannot represent it and does not pretend to — so it lives here, beside the expansion
     /// coefficients, for the same reason those do.
-    yield_strain: BTreeMap<String, Vec<f64>>,
-    /// The worst `|free strain| / yield strain` any element of each structure reached over the
-    /// run, and where.
+    yield_strength: BTreeMap<String, Vec<f64>>,
+    /// The worst `von Mises / yield strength` any element of each structure reached over the run,
+    /// and where.
     ///
     /// **The linear model's own documentation is what makes this worth keeping.** `Elastic` says a
     /// solve past yield "returns a displacement that is arithmetically correct and physically
@@ -5619,7 +5619,7 @@ impl World {
         let mut palette = Palette::with_composites(&scene.materials, &scene.composites)?;
         let mut log = BuildLog::default();
         let mut expansion: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        let mut yield_strain: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut yield_strength: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for spec in &scene.domains {
             let built = spec.build(&mut palette, scene.environment.as_ref(), files, &mut log)?;
             // **Where the scene said, or an error naming why not.** The library has no device and
@@ -5715,12 +5715,12 @@ impl World {
                 base.thermal.map_or(0.0, |t| t.expansion.to_si());
                 counts.0 * counts.1 * counts.2
             ];
-            // And the strain at which each element **stops coming back**, resolved the same way.
+            // And the stress at which each element **stops coming back**, resolved the same way.
             // `f64::INFINITY` for a material that does not say what its yield is, which is a
             // material this can make no claim about rather than one that never yields.
             let yields = |s: &Substance| {
                 s.mechanical
-                    .map(|m| m.yield_strength.to_si() / m.youngs_modulus.to_si())
+                    .map(|m| m.yield_strength.to_si())
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .unwrap_or(f64::INFINITY)
             };
@@ -5742,7 +5742,7 @@ impl World {
                 }
             }
             expansion.insert(name.clone(), alpha);
-            yield_strain.insert(name.clone(), limit);
+            yield_strength.insert(name.clone(), limit);
         }
 
         // And after, because "used" means a domain asked for it, which is only known once they all
@@ -5807,7 +5807,7 @@ impl World {
             notes: log.notes,
             rasterised: log.rasterised,
             expansion,
-            yield_strain,
+            yield_strength,
             past_yield: BTreeMap::new(),
         };
         // **Before the first capture**, so a stage at `0 s` is in the picture the run opens on
@@ -6232,8 +6232,46 @@ impl World {
             })
             .collect();
         for name in names {
-            if let Some(body) = self.sim.domain_as_mut::<pantometry::elastic::Block>(&name) {
-                body.solve(1e-10);
+            let Some(body) = self.sim.domain_as_mut::<pantometry::elastic::Block>(&name) else {
+                continue;
+            };
+            body.solve(1e-10);
+            // **How far past its yield the linear model was asked to take each element**, read from
+            // the stress the solve just produced. An element's von Mises stress against its own
+            // yield strength is the J2 criterion itself, so over one is an element a ductile metal
+            // would have yielded in — not, as the free strain was, a bound on what it might carry.
+            let Some(limit) = self.yield_strength.get(&name) else {
+                continue;
+            };
+            let body = self
+                .sim
+                .domain_as::<pantometry::elastic::Block>(&name)
+                .expect("it was there a moment ago");
+            let (nx, ny, nz) = body.elements();
+            for k in 0..nz {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let Some(strength) = limit.get(i + nx * (j + ny * k)) else {
+                            continue;
+                        };
+                        if !strength.is_finite() {
+                            continue;
+                        }
+                        let ratio = body
+                            .stress_at(i, j, k)
+                            .map_or(f64::NAN, |s| s.von_mises().to_si())
+                            / strength;
+                        let worst = self
+                            .past_yield
+                            .entry(name.clone())
+                            .or_insert((0.0, [i, j, k]));
+                        // A NaN is kept, not skipped: a solve that went wrong in one element must
+                        // not report the largest of the ones that did not.
+                        if !worst.0.is_nan() && (ratio.is_nan() || ratio > worst.0) {
+                            *worst = (ratio, [i, j, k]);
+                        }
+                    }
+                }
             }
         }
     }
@@ -6274,24 +6312,6 @@ impl World {
                         let t = source.temperature_at(i, j, k).to_si();
                         if t.is_finite() {
                             strain[at] = alpha[at] * (t - reference);
-                            // **How far past the linear model this element is being asked to go.**
-                            // The free strain is what an element would take if nothing held it, so
-                            // this is an upper bound on the strain it actually carries — fully
-                            // constrained it takes all of it, free it takes none. An upper bound
-                            // is the right shape for a warning about a model that has no
-                            // plasticity: under one, the answer is certainly inside the model.
-                            if let Some(limit) = self.yield_strain.get(&structure) {
-                                let ratio = strain[at].abs() / limit[at];
-                                if ratio.is_finite() {
-                                    let worst = self
-                                        .past_yield
-                                        .entry(structure.clone())
-                                        .or_insert((0.0, [i, j, k]));
-                                    if ratio > worst.0 {
-                                        *worst = (ratio, [i, j, k]);
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -6307,21 +6327,28 @@ impl World {
         }
     }
 
-    /// How far past its own yield strain each structure was driven, and where.
+    /// How far past its own yield strength each structure was driven, and where.
     ///
-    /// `(name, ratio, element)`, the ratio being the worst `|free strain| / (yield_strength / E)`
-    /// any element reached over the whole run. **One or less is a body the linear model describes;
-    /// more is one it does not.** `pantometry-elastic` says so in its own words: it "has no yield
-    /// and no plasticity, so it cannot represent that and does not pretend to. A solve past yield
-    /// returns a displacement that is arithmetically correct and physically meaningless, and
-    /// nothing in the answer says which."
+    /// `(name, ratio, element)`, the ratio being the worst `von Mises / yield_strength` any element
+    /// reached over the whole run, read after every solve. **One or less is a body the linear
+    /// model describes; more is one it does not.** `pantometry-elastic` says so in its own words:
+    /// it "has no yield and no plasticity, so it cannot represent that and does not pretend to. A
+    /// solve past yield returns a displacement that is arithmetically correct and physically
+    /// meaningless, and nothing in the answer says which."
     ///
-    /// The free strain is an **upper bound** on what an element carries — fully constrained it
-    /// takes all of it, free it takes none — so a ratio under one is a body certainly inside the
-    /// model, and one over it is a body that may not be. That asymmetry is the useful direction
-    /// for a warning.
+    /// # It was the free strain, and that was a bound
     ///
-    /// Empty until the run has stepped, and for a structure that follows no block.
+    /// Until the block could say what stress it carried, this read `|free strain| / yield strain`:
+    /// what an element would take if nothing held it, an upper bound on what it does carry. A
+    /// bound in the safe direction, and a loose one — a fully held element takes all of its free
+    /// strain as **pressure**, which a metal does not yield under. The von Mises stress is what the
+    /// yield criterion is written in, so this is the model's own answer rather than a bound on it.
+    ///
+    /// It is an element's **mean**: where the stress varies across an element, its surface carries
+    /// more, so a ratio just under one on a coarse mesh is not a margin.
+    ///
+    /// Measured at the build's first solve and after every one since, for every structure whose
+    /// materials state a yield strength. Empty for a scene with none.
     pub fn past_yield(&self) -> Vec<(String, f64, [usize; 3])> {
         self.past_yield
             .iter()

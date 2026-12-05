@@ -1199,6 +1199,20 @@ The free strain is an **upper bound** on what an element carries — fully const
 it, free it takes none — so under one is a body certainly inside the model and over it is a body
 that may not be. That asymmetry is the useful direction for a warning, and the finding says "up to".
 
+**It was not a bound.** Once `Block` could say what stress each element carries, the same scene read
+from the stress says **6.435×**: the solder's von Mises stress against its yield strength, at the
+outer corner of the joint. An element's strain is not its own free strain held or released — the
+copper below and the silicon above strain it further, and "fully constrained it takes all of it" was
+the sentence that assumed otherwise. `World` measures von Mises against yield strength after every
+solve now, and the finding says what it carries rather than "up to".
+
+That worst element is where a bonded two-material layer meets a free edge, which is a stress
+singularity, so its number is the mesh's: **6.823** at twice the resolution. The verdict is not: at
+the build's solve every one of the 64 solder elements is past yield, the centre of the joint at
+4.15× and at 3.81 and 4.51 through the doubled mesh's two layers. The verify battery's own case is
+now a bar on rollers at both ends, uniaxial, whose ratio is `E·α·ΔT / σy` exactly — `5.515714286`
+against the closed form's `5.515714286`.
+
 **And a second thing fell out of it.** `DomainSpec::refined` passed a structure through unchanged,
 with a comment saying it was "reported as unswept". It was not. A structure that `follows` a block
 moves with it, so the block doubled, the structure did not, and `World::build` refused the pair —

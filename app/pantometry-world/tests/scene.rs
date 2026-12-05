@@ -3037,17 +3037,88 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // and physically meaningless, and nothing in the answer says which".
                 //
                 // SAC305 yields at 30 MPa against 41 GPa, a strain of **0.0732%**, and this scene
-                // asks for **0.3806%** — `5.20x`. So the strain energy below is arithmetic on a
-                // constitutive law the solder left long before, and a real joint would have
+                // asks for a free strain of **0.3806%**. So the strain energy below is arithmetic on
+                // a constitutive law the solder left long before, and a real joint would have
                 // yielded and crept instead. The scene is kept because the *coupling* is what it
                 // demonstrates and the coupling is right; what was missing is anything saying so.
-                // `verify` names it now, and this asserts the number rather than the adjective.
+                //
+                // # Which number, and why not one to four figures
+                //
+                // This pinned `5.201`, the free strain over the yield strain, and called it an
+                // upper bound. It was not one: read from the stress, the solder's worst element
+                // carries **6.435x** its yield strength in von Mises, because the copper and the
+                // silicon either side strain it further than its own free strain does. That worst
+                // element is the outer corner of the joint, where a bonded layer of two materials
+                // meets a free edge — a stress singularity, so the number is the mesh's: 6.823 at
+                // twice the resolution, measured. No closed form gives it, and this does not
+                // pretend to one.
+                //
+                // What does not move with the mesh is the verdict, so that is what is asserted:
+                // at the build's solve **every** solder element is past yield — the centre of the
+                // joint, far from any edge, carries 4.15x here and 3.81 and 4.51 through the two
+                // layers of the doubled mesh — and the run's worst is in the solder.
                 {
                     let mut probe = World::build_with(
                         serde_json::from_str::<Scene>(&text).expect("it parses again"),
                         &pantometry_world::Beside::of(dir.join(name)),
                     )
                     .expect("it builds again");
+                    let body = probe
+                        .simulation()
+                        .domain_as::<pantometry::elastic::Block>("stress")
+                        .expect("the structure is a block");
+                    let (nx, ny, nz) = body.elements();
+                    // Each material's yield strength by its modulus, all four from this scene's
+                    // file and the catalogue's copper — not from anything `World` kept.
+                    let strength = |e: f64| match e {
+                        41.0e9 => 30.0e6,
+                        130.0e9 => 7.0e9,
+                        300.0e9 => 350.0e6,
+                        _ => pantometry::core::Substance::copper()
+                            .mechanical
+                            .expect("copper is mechanical")
+                            .yield_strength
+                            .to_si(),
+                    };
+                    let mut least = (f64::INFINITY, [0usize; 3]);
+                    let mut most = (0.0f64, [0usize; 3]);
+                    let mut solder = 0;
+                    for k in 0..nz {
+                        for j in 0..ny {
+                            for i in 0..nx {
+                                let e = body.material_at(i, j, k).youngs_modulus.to_si();
+                                let ratio = body
+                                    .stress_at(i, j, k)
+                                    .expect("in the block")
+                                    .von_mises()
+                                    .to_si()
+                                    / strength(e);
+                                if ratio.is_nan() || ratio > most.0 {
+                                    most = (ratio, [i, j, k]);
+                                }
+                                // The solder is the one material this scene gives 41 GPa.
+                                if e != 41.0e9 {
+                                    continue;
+                                }
+                                solder += 1;
+                                if ratio.is_nan() || ratio < least.0 {
+                                    least = (ratio, [i, j, k]);
+                                }
+                            }
+                        }
+                    }
+                    println!(
+                        "  {name}: at the build's solve the least-strained of {solder} solder \
+                         elements carries {:.3}x its yield strength, at {:?}",
+                        least.0, least.1
+                    );
+                    assert_eq!(solder, 64, "{name}: the solder is one layer of 8 x 8");
+                    assert!(
+                        least.0 > 1.0,
+                        "{name}: a solder element inside the model, {:.3}x at {:?}",
+                        least.0,
+                        least.1
+                    );
                     probe.run().expect("it runs again");
                     let (which, ratio, at) = probe
                         .past_yield()
@@ -3055,13 +3126,22 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                         .next()
                         .unwrap_or_else(|| panic!("{name}: nothing measured its yield"));
                     println!(
-                        "  {name}: {which} is asked for {ratio:.3}x its yield strain, worst at {at:?}"
+                        "  {name}: {which} carries {ratio:.3}x its yield strength at worst, at {at:?}"
                     );
-                    // 0.3806% against 0.0732%, from the declared coefficient and the declared
-                    // yield — both in the scene, neither read back from the solve.
                     assert!(
-                        (ratio - 5.201).abs() < 0.01,
-                        "{name}: {ratio:.4}x, and the scene's own numbers say 5.201"
+                        ratio >= least.0,
+                        "{name}: the worst over the run, {ratio:.3}x, is under the least at its \
+                         start, {:.3}x",
+                        least.0
+                    );
+                    // **And it is the build's worst element, read the same way.** The joint relaxes
+                    // as it heats back towards where it was assembled — the strain energy falls
+                    // monotonically below — so the run's worst is its first solve, and this is
+                    // that solve's maximum over every element and every material, found here.
+                    assert_eq!(
+                        (ratio, at),
+                        most,
+                        "{name}: the run's worst is not the build's worst element"
                     );
                     assert_eq!(
                         at[2], 5,

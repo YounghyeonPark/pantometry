@@ -1262,15 +1262,26 @@ fn a_block_fed_over_the_bus_is_not_measured_without_its_feed() {
 /// arithmetically correct and physically meaningless, and nothing in the answer says which".
 ///
 /// The crate knew. Nothing checked a scene against it, and
-/// `25-what-140-kelvin-does-to-the-solder` ships at **5.20×** — SAC305 assembled at its 217 °C
-/// reflow and cooled to 40 takes a free strain of 0.3806% against a yield strain of 0.0732%.
+/// `25-what-140-kelvin-does-to-the-solder` ships past it in every solder element.
+///
+/// # Against a closed form
+///
+/// A copper bar on rollers at **both** ends along `x`, and on one face each across, cooled
+/// uniformly from where it was assembled: it may not shorten and may contract sideways freely, so
+/// it carries uniaxial stress `σ = −Eα·ΔT` exactly in every element, and its von Mises stress is
+/// `|σ|`. The ratio is `E·α·|ΔT| / σy` to the solve's tolerance, from the catalogue's three numbers
+/// and none of this pipeline. That is what this measures: the yield strength reached each element,
+/// the stress was read after the solve and not before, and it was read as von Mises.
+///
+/// The first version held the bar by one clamped end, and could say only "over one" — a clamp's
+/// stress has no closed form, and the ratio it gave was a bound that was not one.
 ///
 /// Both directions: the same body with a reference temperature it is already at goes nowhere, and
 /// is not named.
 #[test]
 fn a_body_strained_past_its_yield_is_a_finding() {
-    // A copper bar bonded to a block that cools a long way from where it was assembled.
-    let assembly = |reference_c: f64| {
+    // A copper bar held to its length while it cools a long way from where it was assembled.
+    let assembly = |reference_c: f64, heat: &str| {
         scene(&format!(
             r#"{{
   "title": "a bonded bar",
@@ -1279,25 +1290,37 @@ fn a_body_strained_past_its_yield_is_a_finding() {
   "conservation_tolerance": 1e-6,
   "domains": [
     {{ "kind": "block", "name": "hot", "cells": [4, 2, 2], "cell_mm": 2.0,
-      "initial_c": 20.0, "material": "copper" }},
+      "initial_c": 20.0, "material": "copper"{heat} }},
     {{ "kind": "structure", "name": "body", "cells": [4, 2, 2], "cell_mm": 2.0,
       "material": "copper", "follows": "hot", "reference_c": {reference_c},
-      "held": [{{ "face": "x-min", "as": "clamp" }}] }}
+      "held": [{{ "face": "x-min", "as": "roller" }}, {{ "face": "x-max", "as": "roller" }},
+               {{ "face": "y-min", "as": "roller" }}, {{ "face": "z-min", "as": "roller" }}] }}
   ]
 }}"#
         ))
     };
 
     // Copper yields at 0.060% strain and expands at 1.65e-5 per kelvin, so 200 K from its
-    // reference is 0.33% — five and a half times over.
-    let strained = verify(&assembly(220.0), false).expect("it runs");
+    // reference is 0.33% — five and a half times over, and exactly so.
+    let copper = pantometry::core::Substance::copper();
+    let m = copper.mechanical.expect("copper has a mechanical entry");
+    let alpha = copper.thermal.expect("and a thermal one").expansion.to_si();
+    let want = m.youngs_modulus.to_si() * alpha * 200.0 / m.yield_strength.to_si();
+    let strained = verify(&assembly(220.0, ""), false).expect("it runs");
     let (name, ratio, at) = strained
         .base
         .past_yield
         .first()
         .unwrap_or_else(|| panic!("nothing was measured: {:?}", strained.base.past_yield));
-    println!("  reference 220 C: {name} reaches {ratio:.3}x at {at:?}");
-    assert!(*ratio > 1.0, "200 K of copper is past yield: {ratio:.3}x");
+    println!("  reference 220 C: {name} reaches {ratio:.9}x at {at:?}, E alpha dT / sy {want:.9}");
+    // `World` solves to a relative residual of 1e-10, and a uniform field on this mesh comes back
+    // within a few times that. A stress read before the solve is pure pressure, von Mises zero; a
+    // yield strain where a strength belongs is off by `E`. (Uniaxial, one component *is* von Mises
+    // here, so which invariant is read is the library's tests' to hold, not this one's.)
+    assert!(
+        (ratio / want - 1.0).abs() <= 1e-8,
+        "{ratio:.12} against the closed form {want:.12}"
+    );
     let named = strained
         .findings
         .iter()
@@ -1311,17 +1334,45 @@ fn a_body_strained_past_its_yield_is_a_finding() {
     );
 
     // The same body assembled where it sits takes no free strain at all.
-    let easy = verify(&assembly(20.0), false).expect("it runs");
+    let easy = verify(&assembly(20.0, ""), false).expect("it runs");
     let (_, easy_ratio, _) = easy.base.past_yield.first().expect("it is measured too");
     println!("  reference 20 C:  {easy_ratio:.6}x");
     assert!(
-        *easy_ratio < 1.0,
-        "a body at its own reference is inside the model: {easy_ratio:.6}x"
+        *easy_ratio < 1e-12,
+        "a body at its own reference carries nothing: {easy_ratio:.6e}x"
     );
     assert!(
         !easy.findings.iter().any(|f| f.contains("comes back from")),
         "a body inside the model was named: {:?}",
         easy.findings
+    );
+
+    // **And measured after every solve, not only the first.** The same bar assembled where it
+    // sits, then heated uniformly with nothing cooling it: it stays uniform, rises by
+    // `P·t / (ρVc)`, and carries `E·α·ΔT` at the end and nothing at the build. A measurement taken
+    // only when the world was built reads zero here.
+    let (watts, seconds) = (50.0, 1.0);
+    let volume = 8.0e-3 * 4.0e-3 * 4.0e-3;
+    let rise = watts * seconds
+        / (copper.density.to_si()
+            * volume
+            * copper.thermal.expect("thermal").specific_heat.to_si());
+    let warmed_want = m.youngs_modulus.to_si() * alpha * rise / m.yield_strength.to_si();
+    let warmed = verify(
+        &assembly(
+            20.0,
+            r#", "dissipation": [{ "watts": 50.0, "from": [0, 0, 0], "to": [4, 2, 2] }]"#,
+        ),
+        false,
+    )
+    .expect("it runs");
+    let (_, warmed_ratio, _) = warmed.base.past_yield.first().expect("it is measured");
+    println!("  heated {rise:.3} K: {warmed_ratio:.9}x, E alpha dT / sy {warmed_want:.9}");
+    // The rise is exact to rounding — a uniform source in an insulated block moves no heat
+    // between cells — so the bound is the solve's, as above.
+    assert!(
+        (warmed_ratio / warmed_want - 1.0).abs() <= 1e-8,
+        "{warmed_ratio:.12} against the closed form {warmed_want:.12}"
     );
 }
 

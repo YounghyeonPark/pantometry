@@ -879,6 +879,20 @@ protects nothing.
 
 ### Fixed
 
+- **`verify`'s yield finding called the free strain an upper bound, and it was none** (the app).
+  An element's free strain over its yield strain was read as the most it could carry, and
+  scene 25's solder was reported as "up to 5.20×". Its neighbours strain it further: read from the
+  stress, its worst element carries **6.435×** its yield strength in von Mises. `World::past_yield`
+  is now each element's von Mises stress against its own yield strength after every solve, the
+  J2 criterion itself, and the finding says what an element carries. Checked against a bar on
+  rollers at both ends, cooled 200 K, uniaxial: `E·α·ΔT/σy` = `5.515714286`, measured the same to
+  every printed figure; and the same bar heated 113.238 K by an insulated uniform source, which
+  reads nothing at the build and `3.122935837` at the end, so the measurement is taken after every
+  solve. Scene 25's worst element is a free-edge singularity (6.823 at twice the resolution), so
+  its test asserts what does not move with the mesh — every one of its 64 solder elements is past
+  yield at the start, the least at 4.15× — and that the run's worst is the build's worst element
+  over every material. Seven sabotages, each caught.
+
 - **A subcycling bar took a whole window's heat on its faces on its first substep, and the library
   called what that did the coupling window's own error** (`pantometry-core`, `pantometry-thermal`).
   The bus shared a plain channel over a subcycling domain's substeps, by `take_share`, and had no
