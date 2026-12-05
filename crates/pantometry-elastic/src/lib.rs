@@ -54,7 +54,10 @@
 //! # What is deliberately not here
 //!
 //! Small strain and linear material, which is the regime the closed forms above live in. No
-//! plasticity, no large rotation, no contact, no fracture.
+//! plasticity, no large rotation, no contact, no fracture. [`Block::stress_at`] and
+//! [`Block::peak_von_mises`] say where a solve has asked an element for more than a yield strength
+//! allows — the von Mises stress is what a ductile metal's yield is compared with — but saying so
+//! changes nothing about the answer.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)
@@ -68,9 +71,11 @@ use pantometry_units::{Density, Pressure, Velocity};
 
 mod block;
 mod element;
+mod stress;
 mod waves;
 
 pub use block::{Block, Face};
+pub use stress::Stress;
 pub use waves::{Axis, Waves};
 
 /// A linear elastic material.

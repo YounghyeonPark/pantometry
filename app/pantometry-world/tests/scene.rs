@@ -4127,6 +4127,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "peak [C]",
             "peak [Pa]",
             "peak speed [m/s]",
+            "peak von Mises [Pa]",
             "plasma [mg/L]",
             "plasma to tissue [mg/h]",
             "reserve [J]",

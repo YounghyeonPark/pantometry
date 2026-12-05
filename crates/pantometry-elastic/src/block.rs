@@ -6,7 +6,7 @@ use pantometry_core::{Domain, Exchange, Kind, Ledger, Reading, ScalarField, Viol
 use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Time};
 
 use crate::element::{lame, stiffness, CORNERS, DOF};
-use crate::Elastic;
+use crate::{Elastic, Stress};
 
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
 const ITERATION_BUDGET: usize = 3;
@@ -577,6 +577,84 @@ impl Block {
         (0..3).map(|a| self.mean_strain(a)).sum()
     }
 
+    /// The stress one **element** carries, as its volume mean. `None` for an index the block does not
+    /// have.
+    ///
+    /// `D(ε̄ − ε₀)`, where `ε̄` is the element's mean strain and `ε₀` its stress-free strain. The
+    /// mean strain needs no quadrature: `∫∇N dV` is exact for a trilinear shape function — it is
+    /// the same vector the eigenstrain load is built from — so `ε̄` is the element's nodal
+    /// displacements through `∇N` averaged over its volume, and because `D` is linear this is the
+    /// volume mean of the stress at every point of the element, not a sample of it.
+    ///
+    /// # A mean, so it is not a peak
+    ///
+    /// Inside one element the strain of a trilinear field varies, and in bending it varies across
+    /// the element linearly: the mean is the stress at the element's centre and the surface sees
+    /// more. Where a stress gradient matters, it takes elements through the gradient — the same
+    /// statement [`Block`]'s docs make about bending stiffness, and for the same reason.
+    pub fn stress_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Stress> {
+        let (ex, ey, ez) = self.counts;
+        if e_x >= ex || e_y >= ey || e_z >= ez {
+            return None;
+        }
+        let e = e_x + ex * (e_y + ey * e_z);
+        // `∫∂N/∂x dV / V` is `±1/(4h)` on each axis, the sign by which side of the element the node
+        // is on — `element::eigen_load` divided by the volume, written out here so the division is
+        // one number and not three.
+        let g = 0.25 / self.dx;
+        let mut grad = [[0.0f64; 3]; 3];
+        for c in CORNERS.iter() {
+            let n = 3 * self.node(e_x + c[0], e_y + c[1], e_z + c[2]);
+            for (d, side) in c.iter().enumerate() {
+                let s = if *side == 0 { -g } else { g };
+                for (a, row) in grad.iter_mut().enumerate() {
+                    // `grad[a][d]` is `∂u_a/∂x_d`.
+                    row[d] += s * self.u[n + a];
+                }
+            }
+        }
+        let free = self.eigen[e];
+        let (exx, eyy, ezz) = (grad[0][0] - free, grad[1][1] - free, grad[2][2] - free);
+        let (lambda, mu) = self.materials[self.which[e] as usize].lame();
+        let tr = exx + eyy + ezz;
+        let p = Pressure::from_si;
+        Some(Stress {
+            xx: p(lambda * tr + 2.0 * mu * exx),
+            yy: p(lambda * tr + 2.0 * mu * eyy),
+            zz: p(lambda * tr + 2.0 * mu * ezz),
+            // `τ = μγ` with `γ` the engineering shear strain, the sum of the two gradients.
+            yz: p(mu * (grad[1][2] + grad[2][1])),
+            zx: p(mu * (grad[2][0] + grad[0][2])),
+            xy: p(mu * (grad[0][1] + grad[1][0])),
+        })
+    }
+
+    /// The largest [von Mises stress](Stress::von_mises) any element carries, and which element.
+    ///
+    /// **A NaN anywhere is the answer**, at the first element that has one: a comparison skips a NaN,
+    /// and a body whose solve went wrong in one element would otherwise report the largest of the
+    /// elements that did not. `(0, [0, 0, 0])` for a body with nothing in it.
+    pub fn peak_von_mises(&self) -> (Pressure, [usize; 3]) {
+        let (ex, ey, ez) = self.counts;
+        let mut best = (0.0f64, [0usize; 3]);
+        for k in 0..ez {
+            for j in 0..ey {
+                for i in 0..ex {
+                    let v = self
+                        .stress_at(i, j, k)
+                        .map_or(f64::NAN, |s| s.von_mises().to_si());
+                    if v.is_nan() {
+                        return (Pressure::from_si(v), [i, j, k]);
+                    }
+                    if v > best.0 {
+                        best = (v, [i, j, k]);
+                    }
+                }
+            }
+        }
+        (Pressure::from_si(best.0), best.1)
+    }
+
     /// The net force the holds are carrying on one face, as a vector.
     ///
     /// `K·u − f` summed over the held degrees of freedom of that face's nodes. It is what a load
@@ -877,6 +955,12 @@ impl Domain for Block {
             Reading::new(&self.name, "strain y", self.mean_strain(1), ""),
             Reading::new(&self.name, "strain z", self.mean_strain(2), ""),
             Reading::new(&self.name, "volume change", self.volumetric_strain(), ""),
+            Reading::new(
+                &self.name,
+                "peak von Mises",
+                self.peak_von_mises().0.to_si(),
+                "Pa",
+            ),
             Reading::new(&self.name, "residual", self.residual, ""),
         ];
         // **Only for a body that carries one**, the way a block reports `melted` only if it can

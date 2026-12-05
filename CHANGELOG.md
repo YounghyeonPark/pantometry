@@ -23,6 +23,18 @@ protects nothing.
 
 ### Added
 
+- **An elastic block says what stress its elements carry.** `Block::stress_at` is an element's
+  volume-mean stress, `D(ε̄ − ε₀)` from the exact `∫∇N dV`, as a `Stress` with `mean()` and
+  `von_mises()`; `Block::peak_von_mises` finds the largest and where, and a block reports it as
+  `peak von Mises`. A block solved for its displacement could say how far it moved and not how
+  hard it was working, which is the number a yield strength is compared with. Checked with the
+  solver taken out — a trilinear field prescribed on a block one element thick, two materials
+  and a stress-free strain per element, the gradient at each centre to `7.5e-16` — and with the
+  kinematics taken out: a pull, a confined column, hydrostatic pressure (von Mises `9.3e-13` of
+  the pressure), simple shear at `√3·Gγ`, a free and a fully held expansion, and a laminate whose
+  axial stress is one and whose lateral stresses are two. A NaN in one element is the peak, at
+  that element. Fourteen sabotages, each caught.
+
 - **`CutCells`: a closed mesh cut by the grid, cell by cell and face by face.** A cell was in or
   out, and a staircase's surface does not converge: a round bar's is `4/π` of the bar's at every
   cell size, a ball's `3/2` — measured 1.35 or more here on a ball of radius 6.3 cells, where the
