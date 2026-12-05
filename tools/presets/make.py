@@ -38,7 +38,7 @@ AREA = {
     "11": "motors", "12": "motors", "13": "motors",
     "17": "power", "24": "power", "25": "power", "30": "power",
     "04": "heat", "15": "heat", "20": "heat", "21": "heat", "22": "heat", "23": "heat", "29": "heat",
-    "35": "heat",
+    "35": "heat", "36": "heat",
     "18": "flow", "26": "flow",
     "08": "matter", "09": "matter", "28": "matter",
     "31": "proteins",
@@ -67,7 +67,7 @@ AREAS = [
     ("everything", "All of it at once", "five domains, four crates, one clock and one audit"),
 ]
 
-HEADER = r"""//! The thirty-five shipped scenes, offered as starting points.
+HEADER = r"""//! The thirty-six shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -89,8 +89,9 @@ HEADER = r"""//! The thirty-five shipped scenes, offered as starting points.
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 29 462 bytes for all thirty-five, measured 2026-12-02;
-//! it said 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was 27 318.
+//! there is no disk to read a scene off. 30 318 bytes for all thirty-six, measured 2026-12-05;
+//! it said 29 462 for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for
+//! thirty-three, which was 27 318.
 
 /// One scene, offered as a starting point.
 pub struct Preset {
@@ -261,8 +262,8 @@ def strings(value):
 
 def main():
     # `--rust-only` writes `presets.rs` from the tiles already committed, for a change to the
-    # table that is not a change to any picture. Rendering all thirty again for it would
-    # put thirty PNGs in a diff about something else.
+    # table that is not a change to any picture. Rendering all thirty-one again for it would
+    # put thirty-one PNGs in a diff about something else.
     if "--rust-only" in sys.argv[1:]:
         rows = rust(set(p.stem for p in THUMBS.glob("*.png")))
         print("%d presets written from the committed tiles" % len(rows))

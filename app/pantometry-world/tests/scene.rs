@@ -3597,6 +3597,99 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: {spread:.4} K of a {rise:.4} K rise is a lump, not a path"
                 );
             }
+            // **Scene 29's bracket, cut**: the same STL, source and films, its parts cut by the
+            // grid and its films on the part's own surface. The two stated areas are closed
+            // forms — the pad 12 × 8 mm, the top the outline's 1650 mm² — and the build refuses a
+            // cut block whose surface measures a stated area more than a billionth off, so that
+            // it built at all is that check.
+            //
+            // # Where it is going, two ways
+            //
+            // From 43.7 °C, scene 29's start, the cut bracket's peak rises for two frames and
+            // then falls towards a steady state, so the last frames are one mode decaying, by
+            // 0.83 a frame. Aitken's Δ² over the last three peaks says where it ends up; the
+            // steady solve, a different method on the same equations, says it directly — an
+            // explicit step's fixed point is the steady state of the operator it steps. They
+            // agree to **5e-9 K**, measured, with 0.031 K of the approach still to go. The bound
+            // is the two errors they carry: the extrapolation's, read off as the difference
+            // from the same over the three frames before (3e-9, measured), and the steady
+            // solve's stop, `1e-11` of the peak (3.2e-9).
+            "36-the-same-bracket-cut-along-its-surface.json" => {
+                const AMBIENT_K: f64 = 293.15;
+                let peak_at = |f: &pantometry_world::Frame| {
+                    f.panels.first().map_or(f64::NAN, |p| {
+                        p.values()
+                            .iter()
+                            .copied()
+                            .filter(|v| v.is_finite())
+                            .fold(f64::MIN, f64::max)
+                    })
+                };
+                let peaks: Vec<f64> = frames.iter().map(peak_at).collect();
+                let aitken = |p: &[f64]| {
+                    let (a, b) = (p[1] - p[0], p[2] - p[1]);
+                    p[2] - b * b / (b - a)
+                };
+                let n = peaks.len();
+                let (late, earlier) = (aitken(&peaks[n - 3..]), aitken(&peaks[n - 4..n - 1]));
+                let solid = world
+                    .simulation_mut()
+                    .domain_as_mut::<pantometry::thermal::CutSolid>("bracket")
+                    .unwrap_or_else(|| panic!("{name}: the bracket is not a cut solid"));
+                let generated = solid.generated_energy().to_si();
+                let (mut hot, mut cold, mut hot_at) = (f64::MIN, f64::MAX, (0, 0, 0));
+                for k in 0..10 {
+                    for j in 0..26 {
+                        for i in 0..26 {
+                            if let Some(t) = solid.temperature_at(i, j, k) {
+                                let t = t.to_si();
+                                if t > hot {
+                                    (hot, hot_at) = (t, (i, j, k));
+                                }
+                                cold = cold.min(t);
+                            }
+                        }
+                    }
+                }
+                // The cells' own peak is the field's: the panel draws what the nodes hold.
+                assert_eq!(
+                    hot,
+                    peaks[n - 1],
+                    "{name}: the drawn peak is not the solid's"
+                );
+                // 20 W for 200 s, summed over 20 709 steps, each rounding by half an ulp at most.
+                assert!(
+                    (generated / 4000.0 - 1.0).abs() < 20_709.0 * f64::EPSILON,
+                    "{name}: {generated} J generated, for 4000"
+                );
+                // The heat goes in at the module's end of the arm, and that is where it is hottest.
+                let (i, j, _) = hot_at;
+                assert!(
+                    (20..26).contains(&i) && (2..8).contains(&j),
+                    "{name}: hottest at {hot_at:?}, outside the source's box"
+                );
+                assert!(
+                    cold > AMBIENT_K,
+                    "{name}: a cell at {cold} K, at or below the {AMBIENT_K} K air"
+                );
+                let moved = solid.settle().expect("a balance");
+                let settled = solid.peak_temperature().to_si();
+                let bound = (late - earlier).abs() + 1e-11 * settled;
+                println!(
+                    "  {name}: settles at {settled:.9} K, extrapolated {late:.9}, {moved:.4} K to go"
+                );
+                assert!(
+                    (settled - late).abs() <= bound,
+                    "{name}: the run heads for {late:.9} K and the steady state is {settled:.9}, \
+                     {:.2e} apart where {bound:.2e} is allowed",
+                    (settled - late).abs()
+                );
+                // And it had not arrived, or the extrapolation agreed with nothing.
+                assert!(
+                    moved > 100.0 * bound,
+                    "{name}: only {moved:.2e} K from settled, too near for the decay to be read"
+                );
+            }
             "30-two-phases-crossing-at-a-clearance.json" => {
                 // **Two busbars crossing at a clearance, in one block.**
                 //
@@ -3900,7 +3993,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **85** labels the thirty-five scenes emit, so a new one fails here and has to be decided
+    // **85** labels the thirty-six scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:

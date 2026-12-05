@@ -183,7 +183,10 @@ fn every_preset_builds_from_the_files_it_carries() {
             // A dictionary entry, which is the third kind of file a scene names: `stl`, `pdb`
             // and now `ccd`. The generator found it by looking for any string that is a file
             // beside the scenes, which is why it needed no change to see it.
-            "33-aspirin-relaxing-out-of-a-clash.json"
+            "33-aspirin-relaxing-out-of-a-clash.json",
+            // Scene 29's bracket again, cut: the same STL, which a cut block reads to cut rather
+            // than to fill cells.
+            "36-the-same-bracket-cut-along-its-surface.json"
         ],
         "the set of presets that carry a file has changed"
     );
@@ -321,8 +324,8 @@ fn every_tile_decodes_to_something() {
     // A run in which every preset had `thumb: None` would light nothing and pass the loop above.
     assert_eq!(
         lit_by.len(),
-        30,
-        "30 presets carry a tile, and this run found {}",
+        31,
+        "31 presets carry a tile, and this run found {}",
         lit_by.len()
     );
     lit_by.sort_unstable();
@@ -347,7 +350,7 @@ fn every_tile_decodes_to_something() {
 ///
 /// A chooser whose pictures do not tell two scenes apart is a chooser with no pictures, and the
 /// per-tile checks above cannot see it: each of these decodes, is the right size, and is far from
-/// blank. Measured over the 30 committed tiles: **28 distinct images**. This said 27 and 25 while
+/// blank. Measured over the 31 committed tiles: **29 distinct images**. This said 27 and 25 while
 /// the assertion below held 28 and 26, which is the drift a number in a comment has.
 ///
 /// # One of the collisions was a real defect and this is how it was found
@@ -394,8 +397,8 @@ fn the_tiles_tell_the_scenes_apart_or_say_which_they_do_not() {
     );
     assert_eq!(
         by_bytes.len(),
-        28,
-        "30 tiles, and {} of them are distinct pictures",
+        29,
+        "31 tiles, and {} of them are distinct pictures",
         by_bytes.len()
     );
 }

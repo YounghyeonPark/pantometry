@@ -1,0 +1,30 @@
+{
+  "title": "the same designed bracket, cut along its own surface rather than filled cell by cell",
+  "schedule": "multirate",
+  "duration_s": 200.0,
+  "frames": 13,
+  "conservation_tolerance": 1e-8,
+  "domains": [
+    {
+      "kind": "block",
+      "name": "bracket",
+      "surface": "cut",
+      "cells": [26, 26, 10],
+      "cell_mm": 2.0,
+      "initial_c": 43.7,
+      "parts": [
+        { "stl": "parts/l-bracket.stl", "material": "aluminium" }
+      ],
+      "dissipation": [
+        { "watts": 20.0, "from": [20, 2, 0], "to": [25, 8, 10] }
+      ],
+      "cooling": [
+        { "face": "z-min", "ambient_c": 20.0,
+          "convection_w_per_m2_k": 20000.0, "area_cm2": 0.96,
+          "from": [2, 21], "to": [8, 25] },
+        { "face": "z-max", "ambient_c": 20.0,
+          "convection_w_per_m2_k": 12.0, "area_cm2": 16.5 }
+      ]
+    }
+  ]
+}

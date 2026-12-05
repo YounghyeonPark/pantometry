@@ -2,7 +2,7 @@
 //!
 //! [`templates::ENTRIES`] is the starting point for one entry of each list a domain can hold, and
 //! like [`templates::TEMPLATES`] it is a table kept by hand. So it is held against two things that
-//! are not: the lists the thirty-five shipped scenes use, and the format's own build.
+//! are not: the lists the thirty-six shipped scenes use, and the format's own build.
 //!
 //! # Not under `wasm32`
 //!
@@ -255,12 +255,33 @@ fn solid_faces(scene: &serde_json::Value, name: &str) -> [usize; 6] {
     let text = serde_json::to_string(scene).expect("serialises");
     let parsed: Scene = serde_json::from_str(&text).expect("parses");
     let world = World::build_with(parsed, &Beside(scenes())).expect("the shipped scene builds");
-    let block = world
-        .simulation()
-        .domain_as::<pantometry::thermal::Solid3D>(name)
-        .expect("a block");
-    let (nx, ny, nz) = block.counts();
-    let n = [nx, ny, nz];
+    // A block is a `Solid3D`, or a `CutSolid` where it states `"surface": "cut"` — scene 36 — and
+    // a cut cell holds something where it has a temperature. This read only the first, and the
+    // thirty-sixth scene panicked here naming neither.
+    let simulation = world.simulation();
+    type Holds<'a> = Box<dyn Fn(usize, usize, usize) -> bool + 'a>;
+    let (n, holds): ([usize; 3], Holds) =
+        if let Some(block) = simulation.domain_as::<pantometry::thermal::Solid3D>(name) {
+            let (nx, ny, nz) = block.counts();
+            (
+                [nx, ny, nz],
+                Box::new(move |i, j, k| !block.is_void(i, j, k)),
+            )
+        } else {
+            let cut = simulation
+                .domain_as::<pantometry::thermal::CutSolid>(name)
+                .unwrap_or_else(|| panic!("{name}: neither a block nor a cut block"));
+            // A cut solid does not say its grid, so it is the scene's.
+            let d = scene["domains"]
+                .as_array()
+                .and_then(|ds| ds.iter().find(|d| d["name"] == name))
+                .unwrap_or_else(|| panic!("{name}: not in the scene"));
+            let (n, _) = grid_of(d).unwrap_or_else(|| panic!("{name}: no grid"));
+            (
+                n,
+                Box::new(move |i, j, k| cut.temperature_at(i, j, k).is_some()),
+            )
+        };
     pantometry_world::FaceSpec::ALL.map(|face| {
         let (axis, high) = face.normal();
         let [a, b] = face.axes();
@@ -271,7 +292,7 @@ fn solid_faces(scene: &serde_json::Value, name: &str) -> [usize; 6] {
                 c[axis] = if high { n[axis] - 1 } else { 0 };
                 c[a] = u;
                 c[b] = v;
-                if !block.is_void(c[0], c[1], c[2]) {
+                if holds(c[0], c[1], c[2]) {
                     count += 1;
                 }
             }
