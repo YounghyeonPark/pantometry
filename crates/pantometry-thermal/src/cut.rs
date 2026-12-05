@@ -1071,9 +1071,13 @@ impl CutSolid {
     /// is `G (T_w − T_e)` with `T_e = T_p − kA c / G`: conduction from a node at `T_e`, with nothing
     /// else. That is what `Solid3D`'s radiating film solves, the surface found between `T_e` and
     /// the room, and for a linear film it is the series form [`CutSolid::wall`] gives.
-    fn effective(&self, w: &WallLink, kelvin: &[f64], gradient: &[Local]) -> (f64, f64) {
+    ///
+    /// It takes the one node's fit and not every node's: [`CutSolid::stable_step`] needs it only
+    /// where a wall radiates, and it fitted all 4108 nodes of scene 29's bracket, cut, to read
+    /// those — 192 µs of a substep's 800, measured, asked three times a substep.
+    fn effective(&self, w: &WallLink, kelvin: &[f64], local: &Local) -> (f64, f64) {
         let conduction = self.order * w.ka / w.d;
-        let c = w.ka * wall_correction(self.order, w, &gradient[w.node]);
+        let c = w.ka * wall_correction(self.order, w, local);
         (kelvin[w.node] - c / conduction, conduction)
     }
 
@@ -1086,19 +1090,36 @@ impl CutSolid {
         gradient: &[Local],
     ) -> Option<(f64, f64)> {
         let (h, er, ambient) = self.radiating(w)?;
-        let (at, conduction) = self.effective(w, kelvin, gradient);
+        let (at, conduction) = self.effective(w, kelvin, &gradient[w.node]);
         let g = radiating_film(conduction, w.area, h, er, at, ambient);
         let slope = radiating_film_slope(conduction, w.area, h, er, at, ambient);
         Some((g * (ambient - at), slope))
     }
 
-    /// Each node's gradient and second derivatives, fitted to `kelvin`; zero where none can be.
+    /// Each node's gradient, fitted to `kelvin`, and its second derivatives **where it holds a
+    /// wall**; zero where none can be, and the second derivatives zero at every other node.
+    ///
+    /// Only a wall reads them, through `wall_correction`; a face between two nodes reads the
+    /// gradients alone. Fitting all nine terms everywhere was two thirds of the fit spent on numbers
+    /// no one read, in `flows`, once a step. The three kept are summed as they were, so they are
+    /// the same bits.
     fn gradients(&self, kelvin: &[f64]) -> Vec<Local> {
-        (0..self.nodes()).map(|p| self.local(p, kelvin)).collect()
+        let mut walled = vec![false; self.nodes()];
+        for w in &self.walls {
+            walled[w.node] = true;
+        }
+        (0..self.nodes())
+            .map(|p| self.fit(p, kelvin, if walled[p] { 9 } else { 3 }))
+            .collect()
     }
 
-    /// One node's, of [`CutSolid::gradients`].
+    /// One node's, of [`CutSolid::gradients`], all nine terms.
     fn local(&self, p: usize, kelvin: &[f64]) -> Local {
+        self.fit(p, kelvin, 9)
+    }
+
+    /// One node's first `terms` of nine: 3 is the gradient, 9 adds the second derivatives.
+    fn fit(&self, p: usize, kelvin: &[f64], terms: usize) -> Local {
         let mut g = [0.0; 9];
         for &(point, c) in &self.around[p] {
             let t = match point {
@@ -1108,7 +1129,7 @@ impl CutSolid {
                     _ => unreachable!("only a held wall is fitted to"),
                 },
             };
-            for (a, x) in g.iter_mut().enumerate() {
+            for (a, x) in g.iter_mut().enumerate().take(terms) {
                 *x += c[a] * (t - kelvin[p]);
             }
         }
@@ -1200,17 +1221,11 @@ impl CutSolid {
             sum[l.p] += l.g;
             sum[l.q] += l.g;
         }
-        let radiates = self.walls.iter().any(|w| self.radiating(w).is_some());
-        let gradient = if radiates {
-            self.gradients(&self.kelvin)
-        } else {
-            Vec::new()
-        };
         for w in &self.walls {
             if let Some((g, _, _)) = self.wall(w) {
                 sum[w.node] += g;
             } else if let Some((h, er, ambient)) = self.radiating(w) {
-                let (at, _) = self.effective(w, &self.kelvin, &gradient);
+                let (at, _) = self.effective(w, &self.kelvin, &self.local(w.node, &self.kelvin));
                 // Not `f64::max`, which would drop a `NaN` and give a limit for a field that has
                 // none.
                 let hottest = |a: f64, b: f64| if a.is_nan() || a > b { a } else { b };
@@ -1242,6 +1257,13 @@ impl CutSolid {
         if !(dt > 0.0 && dt.is_finite() && dt <= limit) {
             return Err(format!("a step of {dt} s, where {limit} s is stable"));
         }
+        self.advance(dt);
+        Ok(())
+    }
+
+    /// [`CutSolid::step`] once its step is known to be stable, which `Domain::step` has checked
+    /// by then: checking again cost a third `stable_step` a substep.
+    fn advance(&mut self, dt: f64) {
         let (flow, out) = self.flows(&self.kelvin);
         for (t, ((f, p), c)) in self
             .kelvin
@@ -1252,7 +1274,6 @@ impl CutSolid {
         }
         self.lost += dt * out;
         self.supplied += dt * self.power.iter().sum::<f64>();
-        Ok(())
     }
 
     /// Solve for the steady state, its sources included.
@@ -1548,7 +1569,9 @@ impl Domain for CutSolid {
             return Ok(());
         }
         let limit = self.stable_step().to_si();
-        if dt.to_si() > limit {
+        // `dt > limit` alone a `NaN` limit passes: this is the only check before the step now,
+        // where `CutSolid::step`'s own used to catch that.
+        if limit.is_nan() || dt.to_si() > limit {
             return Err(Violation {
                 quantity: "explicit step, in seconds".to_string(),
                 site: format!("{} (cut-cell conduction)", self.name),
@@ -1558,8 +1581,8 @@ impl Domain for CutSolid {
                 tolerance: 0.0,
             });
         }
-        self.step(dt)
-            .map_err(|why| Violation::at(&self.name, why, dt.to_si()))
+        self.advance(dt.to_si());
+        Ok(())
     }
 
     fn books_balance(&self) -> bool {
@@ -2524,7 +2547,7 @@ mod tests {
             let Some((_, slope)) = s.radiated_into(w, &s.kelvin, &gradient) else {
                 continue;
             };
-            let (at, _) = s.effective(w, &s.kelvin, &gradient);
+            let (at, _) = s.effective(w, &s.kelvin, &gradient[w.node]);
             moved = moved.max((at - s.kelvin[w.node]).abs());
             let delta = 1e-3;
             let into = |by: f64| {

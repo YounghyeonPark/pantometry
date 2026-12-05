@@ -584,6 +584,16 @@ protects nothing.
 
 ### Changed
 
+- **A cut solid steps 2.5 times faster, and every bit is as it was** (`pantometry-thermal`). Scene
+  29's bracket, cut, ran its 200 s in 15.63 s where its staircase takes 2.28, both pinned to one
+  P-core, and in a debug build in 8 min 22 s. Not the step: both take 9.657485e-3 s. A substep
+  fitted all nine terms at all 4108 nodes four times — three `stable_step`s, the scheduler's, the
+  domain's check and the step's own, to read the few nodes under a radiating wall, then `flows` —
+  where a face between nodes reads only the gradient and only a wall the second derivatives. Now
+  the limit fits the node under each radiating wall, the domain checks once, and a step fits nine
+  terms where a node holds a wall and three elsewhere: 6.18 s, and 1 min 51 s in debug. The 200 s
+  run's every field compares byte for byte with the build before.
+
 - **A block with a film steps 32% to 58% faster, and every bit is as it was**
   (`pantometry-thermal`). Every cell of a block with a film on any face asked the film what it
   shed, which walks the map of exposed faces to find that an interior cell is on none of them, and
