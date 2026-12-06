@@ -57,15 +57,17 @@
 //! # What is deliberately not here
 //!
 //! Small strain, which is the regime the closed forms above live in. No large rotation, no
-//! contact, no fracture. A [`Block`] is linear: [`Block::stress_at`] and
-//! [`Block::peak_von_mises`] say where a solve has asked an element for more than a yield strength
-//! allows — the von Mises stress is what a ductile metal's yield is compared with — but saying so
-//! changes nothing about the answer.
+//! contact, no fracture. A [`Block`] is linear unless one of its materials is given a yield
+//! strength: [`Block::stress_at`] and [`Block::peak_von_mises`] say where a linear solve has asked
+//! an element for more than a yield strength allows — the von Mises stress is what a ductile
+//! metal's yield is compared with — but saying so changes nothing about the answer.
 //!
-//! **J2 plasticity exists at one material point**, as [`Yield::respond`]: the radial return for a
-//! metal with linear isotropic hardening, exact on a proportional path and checked against a
-//! tensile bar, a confined column, pure shear and unloading. No `Block` flows yet; that is the
-//! element's half, and it is the next thing this crate is for.
+//! **J2 plasticity** is [`Yield::respond`] at one material point — the radial return for a metal
+//! with linear isotropic hardening, exact on a proportional path — and [`Block::set_yield`] for a
+//! body: every Gauss point of that material returns, and the solve iterates elastic solves until
+//! the body is in balance with what it flowed. Both are checked against a tensile bar, a confined
+//! column and unloading; the block also against its grip's load cell and the energy it keeps.
+//! Linear hardening, no kinematic hardening, no creep, no rate.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)
@@ -150,8 +152,9 @@ impl Elastic {
     ///
     /// # It drops the yield strength, and that is the one thing to know
     ///
-    /// `Substance` says where a material **stops coming back**; this type has no yield and no
-    /// plasticity, so it cannot represent that and does not pretend to. A solve past yield returns a
+    /// `Substance` says where a material **stops coming back**; this type has no yield strength,
+    /// so it cannot represent that and does not pretend to. A [`Block`] of it is linear until
+    /// [`Block::set_yield`] gives it one, and a linear solve past yield returns a
     /// displacement that is arithmetically correct and physically meaningless, and nothing in the
     /// answer says which.
     ///

@@ -103,6 +103,49 @@ pub enum Formulation {
 /// material, so assembling it per element would be the same arithmetic `n³` times.
 pub(crate) fn stiffness(h: f64, lambda: f64, mu: f64, formulation: Formulation) -> Vec<f64> {
     let mut k = vec![0.0; DOF * DOF];
+    let det_j = point_weight(h);
+    for b in strain_rows(h, formulation).iter() {
+        // D·B, then Bᵀ(D·B). `D` is block diagonal: a 3×3 of `λ` with `2μ` on its diagonal, and
+        // `μ` on each shear row. Written out rather than as a matrix, because the shear rows carry
+        // `μ` and not `2μ` and that factor is the classic place to lose a two.
+        let mut db = [[0.0f64; DOF]; 6];
+        for j in 0..DOF {
+            let tr = b[0][j] + b[1][j] + b[2][j];
+            db[0][j] = lambda * tr + 2.0 * mu * b[0][j];
+            db[1][j] = lambda * tr + 2.0 * mu * b[1][j];
+            db[2][j] = lambda * tr + 2.0 * mu * b[2][j];
+            db[3][j] = mu * b[3][j];
+            db[4][j] = mu * b[4][j];
+            db[5][j] = mu * b[5][j];
+        }
+        for i in 0..DOF {
+            for j in 0..DOF {
+                let mut acc = 0.0;
+                for r in 0..6 {
+                    acc += b[r][i] * db[r][j];
+                }
+                k[i * DOF + j] += acc * det_j;
+            }
+        }
+    }
+    k
+}
+
+/// The volume each of an element's eight Gauss points stands for: an eighth of the cube.
+pub(crate) fn point_weight(h: f64) -> f64 {
+    (h / 2.0).powi(3)
+}
+
+/// The strain rows at each of an element's eight Gauss points: six rows by 24 columns, Voigt order
+/// `[εxx, εyy, εzz, γyz, γzx, γxy]`, so a point's strain is its rows times the element's 24
+/// displacements.
+///
+/// The points in the order `x` fastest, then `y`, then `z` — `ix + 2·iy + 4·iz`, with index 0 at
+/// the low side of each axis, the order [`CORNERS`] uses. The stiffness is built from these and a
+/// plastic element reads its strains from them, so the two can never disagree about where a point
+/// is or what its rows are.
+pub(crate) fn strain_rows(h: f64, formulation: Formulation) -> Box<[[[f64; DOF]; 6]; 8]> {
+    let mut out = Box::new([[[0.0f64; DOF]; 6]; 8]);
     // The element's mean volume change, as a row over the 24 degrees of freedom: `∫∂N/∂x dV / V`,
     // which is `±1/(4h)` by which side the node is on — `eigen_load` divided by the volume.
     let mut mean_div = [0.0f64; DOF];
@@ -113,10 +156,10 @@ pub(crate) fn stiffness(h: f64, lambda: f64, mu: f64, formulation: Formulation) 
     }
     // 2×2×2 Gauss. The points are at ±1/√3 in the reference cube and each carries unit weight.
     let g = 1.0 / 3.0f64.sqrt();
-    let det_j = (h / 2.0).powi(3);
     // The reference cube spans ±1, so a derivative in it is `2/h` of one in space.
     let scale = 2.0 / h;
 
+    let mut point = 0;
     for gz in [-g, g] {
         for gy in [-g, g] {
             for gx in [-g, g] {
@@ -140,9 +183,7 @@ pub(crate) fn stiffness(h: f64, lambda: f64, mu: f64, formulation: Formulation) 
                     ];
                 }
 
-                // B, six strain rows by 24 columns, in Voigt order
-                // `[εxx, εyy, εzz, γyz, γzx, γxy]`.
-                let mut b = [[0.0f64; DOF]; 6];
+                let b = &mut out[point];
                 for (n, g) in grad.iter().enumerate() {
                     let (dx, dy, dz) = (g[0], g[1], g[2]);
                     let (cx, cy, cz) = (3 * n, 3 * n + 1, 3 * n + 2);
@@ -167,34 +208,26 @@ pub(crate) fn stiffness(h: f64, lambda: f64, mu: f64, formulation: Formulation) 
                         b[2][j] += shift;
                     }
                 }
-
-                // D·B, then Bᵀ(D·B). `D` is block diagonal: a 3×3 of `λ` with `2μ` on its
-                // diagonal, and `μ` on each shear row. Written out rather than as a matrix,
-                // because the shear rows carry `μ` and not `2μ` and that factor is the classic
-                // place to lose a two.
-                let mut db = [[0.0f64; DOF]; 6];
-                for j in 0..DOF {
-                    let tr = b[0][j] + b[1][j] + b[2][j];
-                    db[0][j] = lambda * tr + 2.0 * mu * b[0][j];
-                    db[1][j] = lambda * tr + 2.0 * mu * b[1][j];
-                    db[2][j] = lambda * tr + 2.0 * mu * b[2][j];
-                    db[3][j] = mu * b[3][j];
-                    db[4][j] = mu * b[4][j];
-                    db[5][j] = mu * b[5][j];
-                }
-                for i in 0..DOF {
-                    for j in 0..DOF {
-                        let mut acc = 0.0;
-                        for r in 0..6 {
-                            acc += b[r][i] * db[r][j];
-                        }
-                        k[i * DOF + j] += acc * det_j;
-                    }
-                }
+                point += 1;
             }
         }
     }
-    k
+    out
+}
+
+/// `D·ε` for an isotropic material: a strain in Voigt order with engineering shear, to the stress
+/// in the same order with tensor shear. `μ` on the shear rows, not `2μ` — the factor the
+/// engineering shear already carries.
+pub(crate) fn hooke(lambda: f64, mu: f64, e: &[f64; 6]) -> [f64; 6] {
+    let tr = e[0] + e[1] + e[2];
+    [
+        lambda * tr + 2.0 * mu * e[0],
+        lambda * tr + 2.0 * mu * e[1],
+        lambda * tr + 2.0 * mu * e[2],
+        mu * e[3],
+        mu * e[4],
+        mu * e[5],
+    ]
 }
 
 /// `∫ ∇N dV` over one element, twenty-four numbers in the same node-then-component order as

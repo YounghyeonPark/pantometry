@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **`Block::set_yield`: a block that flows past yield.** Every Gauss point of that material
+  returns with `Yield::respond` and keeps its plastic strain; each solve is an increment from the
+  last accepted state, by the initial-stress method — elastic solves with the plastic strains as
+  a load until the out-of-balance force is gone. A yielding material takes the mean dilatation
+  whatever the block's formulation. Converged means the error *estimated from the rate*: a dead
+  load on a bar hardening at `E/100` contracts at `0.990` a pass, and stopping on the last
+  correction left it `8.3e-10` out where `1e-10` was asked; it takes 2627 passes, a grip 12. A
+  load with no equilibrium runs out of passes and is refused, the history kept. `stress_at`,
+  `reaction`, `strain_energy` and checkpoint/restore read the plastic state; `displace`,
+  `plastic_at`, `peak_plastic_strain`, `plastic_work`, `iterations` and `yield_of` are new, and
+  the pass count is a reading and a diagnostic. Checked against uniform states' closed forms —
+  a bar by its grip and by a dead load and released, a confined column, a bar heated between
+  rollers, shear prescribed and shear by tractions, steel in series with aluminium that cannot
+  flow — and a yield never reached is the mean-dilatation body bit for bit. Twenty-seven
+  sabotages, twenty-six caught and one equivalent.
+
 - **`Yield`: J2 plasticity at one material point.** `Yield::new(strength, hardening)` refuses a
   strength that is not positive and finite and a negative (softening) or non-finite hardening;
   `Yield::respond(material, strain, before)` is the radial return for linear isotropic hardening,

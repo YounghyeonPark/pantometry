@@ -5,11 +5,20 @@ use pantometry_core::conserved::quantity;
 use pantometry_core::{Domain, Exchange, Kind, Ledger, Reading, ScalarField, Violation};
 use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Time};
 
-use crate::element::{lame, stiffness, Formulation, CORNERS, DOF};
-use crate::{Elastic, Stress};
+use crate::element::{
+    hooke, lame, point_weight, stiffness, strain_rows, Formulation, CORNERS, DOF,
+};
+use crate::{Elastic, PlasticStrain, Stress, Yield};
 
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
 const ITERATION_BUDGET: usize = 3;
+
+/// How many elastic solves a plastic one may take before it is refused. See
+/// [`Block::set_yield`] for what sets the count and why it can be large.
+const PLASTIC_BUDGET: usize = 4096;
+
+/// Eight Gauss points' strain rows, six by twenty-four each. See `element::strain_rows`.
+type Rows = [[[f64; DOF]; 6]; 8];
 
 /// One of the six faces of the block.
 ///
@@ -128,6 +137,19 @@ pub struct Block {
     /// swelling, moisture, curing shrinkage and a phase change are the same statement, and a
     /// domain that named one of them would have to depend on whatever computes it.
     eigen: Vec<f64>,
+    /// Which palette entries flow past a yield strength, and how. One per entry of `materials`.
+    yields: Vec<Option<Yield>>,
+    /// The mean-dilatation strain rows at each Gauss point, built when the first entry is given a
+    /// yield strength. Every plastic element is the same cube, so one set serves them all.
+    rows: Option<Box<Rows>>,
+    /// The accepted plastic state of every element, eight Gauss points each, in the order
+    /// `element::strain_rows` gives them. Empty until an entry is given a yield strength, and
+    /// zero for an element of an entry that has none.
+    plastic: Vec<[PlasticStrain; 8]>,
+    /// Plastic work done on the body by the accepted solves, `∫∫σ:dεp dV`, in joules.
+    dissipated: f64,
+    /// How many elastic solves the last solve took. One for a body that did not flow.
+    iterations: usize,
     residual: f64,
     converged: bool,
     saved: Option<Box<Saved>>,
@@ -144,6 +166,10 @@ struct Saved {
     /// Saved for the reason `Solid3D::lost` is: an iterative sweep that rewinds the displacement
     /// and not the counter credits itself a solve's worth of work per retry.
     received: f64,
+    /// A plastic body's history *is* its state: a retried step that kept the flow of the step it
+    /// rewound would start from a strain the body never reached.
+    plastic: Vec<[PlasticStrain; 8]>,
+    dissipated: f64,
 }
 
 impl Block {
@@ -177,6 +203,11 @@ impl Block {
             load: vec![0.0; n],
             received: 0.0,
             eigen: vec![0.0; counts.0 * counts.1 * counts.2],
+            yields: vec![None],
+            rows: None,
+            plastic: Vec::new(),
+            dissipated: 0.0,
+            iterations: 0,
             residual: f64::INFINITY,
             converged: false,
             saved: None,
@@ -245,15 +276,130 @@ impl Block {
             return;
         }
         self.formulation = formulation;
-        self.kes = self
-            .materials
-            .iter()
-            .map(|m| {
-                let (lambda, mu) = m.lame();
-                stiffness(self.dx, lambda, mu, formulation)
+        self.kes = (0..self.materials.len())
+            .map(|i| {
+                let (lambda, mu) = self.materials[i].lame();
+                stiffness(self.dx, lambda, mu, self.formulation_of(i))
             })
             .collect();
         self.invalidate();
+    }
+
+    /// How palette entry `i` integrates its volume change: the block's formulation, or the mean
+    /// dilatation for an entry that can flow — see [`set_yield`](Block::set_yield).
+    fn formulation_of(&self, i: usize) -> Formulation {
+        if self.yields[i].is_some() {
+            Formulation::MeanDilatation
+        } else {
+            self.formulation
+        }
+    }
+
+    /// Let every element of `material` flow plastically past `yielding`'s strength. `false`, and
+    /// nothing changed, for a material the block is not made of — see
+    /// [`materials`](Block::materials).
+    ///
+    /// After this, [`solve`](Block::solve) is nonlinear: a load past yield answers with a plastic
+    /// strain at each of the element's eight Gauss points, the return of [`Yield::respond`]
+    /// taken there, and the body keeps it. Each solve is an **increment** from the state the last
+    /// accepted solve left, so a load applied in steps and the same load applied at once differ
+    /// exactly where plasticity says they should — along a path whose direction turns — and
+    /// unloading is elastic.
+    ///
+    /// # The elements of that material use the mean dilatation
+    ///
+    /// Plastic flow keeps volume, and a fully integrated element locks on that constraint: it is
+    /// [`Formulation`]'s whole subject. So an entry that can flow takes
+    /// [`Formulation::MeanDilatation`] whatever the block's own formulation is, and a body that
+    /// never reaches yield is, bit for bit, the same body built with that formulation and no yield.
+    ///
+    /// # How it is solved: the initial-stress method
+    ///
+    /// The elastic stiffness never changes. A solve with the plastic strains held fixed is the
+    /// linear solve this type always did, with each point's plastic strain as one more stress-free
+    /// strain; the return at the new displacement gives new plastic strains; repeat until the
+    /// out-of-balance force `f − ∫B̄ᵀσ dV` is gone. Every step of it is a solve this crate
+    /// already checks, which is why it is the method here — and it is **slow** exactly where a
+    /// tangent method would be fast. Each pass removes a fraction of the error that depends on how
+    /// much of the body is flowing and how the loads hold it. Measured on a steel bar
+    /// (`tests/a_block_that_yields.rs`): pulled by its grip, 12 passes to `1e-10`; hanging from a
+    /// dead load past yield with `H = E/100`, 2627 — the error falling by `E/(E + H) = 0.990` a
+    /// pass. With no hardening a load past the limit has no answer, and the solve runs out of
+    /// passes and says so.
+    ///
+    /// The count is [`iterations`](Block::iterations) and a reading. Converged means the error
+    /// *estimated* from the rate of contraction is within the tolerance, not that the last
+    /// correction was: a fixed point approached at a rate `ρ` is `1/(1 − ρ)` of its last
+    /// correction away, and at `ρ = 0.99` the difference is a hundredfold.
+    pub fn set_yield(&mut self, material: Elastic, yielding: Yield) -> bool {
+        let Some(index) = self.materials.iter().position(|m| *m == material) else {
+            return false;
+        };
+        self.yields[index] = Some(yielding);
+        if self.rows.is_none() {
+            self.rows = Some(strain_rows(self.dx, Formulation::MeanDilatation));
+        }
+        if self.plastic.is_empty() {
+            self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
+        }
+        let (lambda, mu) = material.lame();
+        self.kes[index] = stiffness(self.dx, lambda, mu, Formulation::MeanDilatation);
+        self.invalidate();
+        true
+    }
+
+    /// When `material` yields in this block, if it does.
+    pub fn yield_of(&self, material: Elastic) -> Option<Yield> {
+        let index = self.materials.iter().position(|m| *m == material)?;
+        self.yields[index]
+    }
+
+    /// How many elastic solves the last [`solve`](Block::solve) took: one for a body that did not
+    /// flow, more for one that did. See [`set_yield`](Block::set_yield).
+    pub fn iterations(&self) -> usize {
+        self.iterations
+    }
+
+    /// The accepted plastic state of one element's eight Gauss points, `x` fastest, then `y`,
+    /// then `z`, the low side of each first. All zero for an element that cannot flow or has not;
+    /// `None` for an index the block does not have.
+    pub fn plastic_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<[PlasticStrain; 8]> {
+        let (ex, ey, ez) = self.counts;
+        if e_x >= ex || e_y >= ey || e_z >= ez {
+            return None;
+        }
+        Some(
+            self.plastic
+                .get(e_x + ex * (e_y + ey * e_z))
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The largest equivalent plastic strain any Gauss point has accepted, and its element. A NaN
+    /// is the answer at the first element that has one, as in
+    /// [`peak_von_mises`](Block::peak_von_mises). `(0, [0, 0, 0])` for a body that has not flowed.
+    pub fn peak_plastic_strain(&self) -> (f64, [usize; 3]) {
+        let (ex, ey, _) = self.counts;
+        let mut best = (0.0f64, [0usize; 3]);
+        for (e, points) in self.plastic.iter().enumerate() {
+            let at = [e % ex, (e / ex) % ey, e / (ex * ey)];
+            for p in points {
+                if p.equivalent.is_nan() {
+                    return (f64::NAN, at);
+                }
+                if p.equivalent > best.0 {
+                    best = (p.equivalent, at);
+                }
+            }
+        }
+        best
+    }
+
+    /// The plastic work the accepted solves have done on the body, `∫∫σ:dεp dV`: energy the
+    /// loads put in that the body does not hold, because flow turned it into heat.
+    pub fn plastic_work(&self) -> Energy {
+        Energy::from_si(self.dissipated)
     }
 
     /// Make every element the predicate accepts out of `material`, and report how many changed.
@@ -296,6 +442,7 @@ impl Block {
             None => {
                 let (lambda, mu) = lame(material.youngs_modulus.to_si(), material.poisson_ratio);
                 self.materials.push(material);
+                self.yields.push(None);
                 self.kes
                     .push(stiffness(self.dx, lambda, mu, self.formulation));
                 (self.materials.len() - 1) as u16
@@ -312,6 +459,10 @@ impl Block {
                     let e = e_x + ex * (e_y + ey * e_z);
                     if self.which[e] != index {
                         self.which[e] = index;
+                        // What the old material had flowed is not the new one's history.
+                        if let Some(points) = self.plastic.get_mut(e) {
+                            *points = Default::default();
+                        }
                         changed += 1;
                     }
                 }
@@ -376,6 +527,28 @@ impl Block {
             let n = self.node(i, j, k);
             self.held[3 * n + axis] = true;
             self.value[3 * n + axis] = 0.0;
+        }
+        self.invalidate();
+    }
+
+    /// Move a face along its own normal by `by` and hold it there, free to slide in the other two
+    /// directions: a [`roller`](Block::roller) that has been pushed. Positive is outward.
+    ///
+    /// The grip of a displacement-controlled test machine. It is the load a body past its limit
+    /// can still answer — a force past the limit of a perfectly plastic bar has no equilibrium at
+    /// all, while a stretch past it has one — and it is the one the plastic solve converges fastest
+    /// under, because the held face cannot run away with the error.
+    pub fn displace(&mut self, face: Face, by: Length) {
+        let axis = face.axis();
+        let by = if face.is_high() {
+            by.to_si()
+        } else {
+            -by.to_si()
+        };
+        for (i, j, k) in self.face_nodes(face) {
+            let n = self.node(i, j, k);
+            self.held[3 * n + axis] = true;
+            self.value[3 * n + axis] = by;
         }
         self.invalidate();
     }
@@ -647,7 +820,25 @@ impl Block {
             }
         }
         let free = self.eigen[e];
-        let (exx, eyy, ezz) = (grad[0][0] - free, grad[1][1] - free, grad[2][2] - free);
+        let (mut exx, mut eyy, mut ezz) = (grad[0][0] - free, grad[1][1] - free, grad[2][2] - free);
+        // `τ = μγ` with `γ` the engineering shear strain, the sum of the two gradients.
+        let (mut gyz, mut gzx, mut gxy) = (
+            grad[1][2] + grad[2][1],
+            grad[2][0] + grad[0][2],
+            grad[0][1] + grad[1][0],
+        );
+        // A plastic element's stress is `D(ε − ε₀ − εp)` at each Gauss point, and the mean of a
+        // linear function of the points is that function of their means: the element's mean strain
+        // less the mean of its eight plastic strains. Skipped, not subtracted as zero, for an
+        // element that cannot flow, so a body with no yield strength keeps the bits it had.
+        if let Some(mean) = self.mean_plastic(e) {
+            exx -= mean[0];
+            eyy -= mean[1];
+            ezz -= mean[2];
+            gyz -= mean[3];
+            gzx -= mean[4];
+            gxy -= mean[5];
+        }
         let (lambda, mu) = self.materials[self.which[e] as usize].lame();
         let tr = exx + eyy + ezz;
         let p = Pressure::from_si;
@@ -655,11 +846,113 @@ impl Block {
             xx: p(lambda * tr + 2.0 * mu * exx),
             yy: p(lambda * tr + 2.0 * mu * eyy),
             zz: p(lambda * tr + 2.0 * mu * ezz),
-            // `τ = μγ` with `γ` the engineering shear strain, the sum of the two gradients.
-            yz: p(mu * (grad[1][2] + grad[2][1])),
-            zx: p(mu * (grad[2][0] + grad[0][2])),
-            xy: p(mu * (grad[0][1] + grad[1][0])),
+            yz: p(mu * gyz),
+            zx: p(mu * gzx),
+            xy: p(mu * gxy),
         })
+    }
+
+    /// The mean of one plastic element's eight accepted plastic strains, or `None` for an element
+    /// whose material cannot flow.
+    fn mean_plastic(&self, e: usize) -> Option<[f64; 6]> {
+        self.yields[self.which[e] as usize]?;
+        let points = self.plastic.get(e)?;
+        let mut mean = [0.0f64; 6];
+        for p in points {
+            for (m, s) in mean.iter_mut().zip(&p.strain) {
+                *m += s;
+            }
+        }
+        Some(mean.map(|m| m / 8.0))
+    }
+
+    /// Whether any element is of a material that can flow.
+    fn can_flow(&self) -> bool {
+        self.yields.iter().any(Option::is_some)
+    }
+
+    /// One element's twenty-four nodal displacements, in [`CORNERS`] order.
+    fn gather(&self, x: &[f64], e: usize) -> [f64; DOF] {
+        let (ex, ey, _) = self.counts;
+        let (i, j, k) = (e % ex, (e / ex) % ey, e / (ex * ey));
+        let mut out = [0.0; DOF];
+        for (c, corner) in CORNERS.iter().enumerate() {
+            let n = self.node(i + corner[0], j + corner[1], k + corner[2]);
+            out[3 * c..3 * c + 3].copy_from_slice(&x[3 * n..3 * n + 3]);
+        }
+        out
+    }
+
+    /// The nodal load that `state`'s plastic strains apply, `∫B̄ᵀDεp dV` at the Gauss points —
+    /// the eigenstrain load of a strain that is not isotropic. `None` when no point has any, so a
+    /// body that has not flowed solves exactly the system it always did.
+    fn plastic_load(&self, state: &[[PlasticStrain; 8]]) -> Option<Vec<f64>> {
+        let rows = self.rows.as_deref()?;
+        let w = point_weight(self.dx);
+        let mut out: Option<Vec<f64>> = None;
+        for (e, points) in state.iter().enumerate() {
+            let entry = self.which[e] as usize;
+            if self.yields[entry].is_none() || points.iter().all(|p| p.strain == [0.0; 6]) {
+                continue;
+            }
+            let (lambda, mu) = self.materials[entry].lame();
+            let mut fe = [0.0f64; DOF];
+            for (b, p) in rows.iter().zip(points) {
+                let s = hooke(lambda, mu, &p.strain);
+                for (j, f) in fe.iter_mut().enumerate() {
+                    let mut acc = 0.0;
+                    for r in 0..6 {
+                        acc += b[r][j] * s[r];
+                    }
+                    *f += acc * w;
+                }
+            }
+            let out = out.get_or_insert_with(|| vec![0.0; self.load.len()]);
+            let (ex, ey, _) = self.counts;
+            let (i, j, k) = (e % ex, (e / ex) % ey, e / (ex * ey));
+            for (c, corner) in CORNERS.iter().enumerate() {
+                let n = self.node(i + corner[0], j + corner[1], k + corner[2]);
+                for a in 0..3 {
+                    out[3 * n + a] += fe[3 * c + a];
+                }
+            }
+        }
+        out
+    }
+
+    /// The return at every Gauss point of every element that can flow, for the displacement `u`,
+    /// from the accepted state. The state it lands on, the plastic work that took, and whether any
+    /// point flowed.
+    fn return_all(&self, u: &[f64]) -> (Vec<[PlasticStrain; 8]>, f64, bool) {
+        let mut state = self.plastic.clone();
+        let Some(rows) = self.rows.as_deref() else {
+            return (state, 0.0, false);
+        };
+        let w = point_weight(self.dx);
+        let (mut work, mut flowed) = (0.0, false);
+        for (e, points) in state.iter_mut().enumerate() {
+            let entry = self.which[e] as usize;
+            let Some(yielding) = self.yields[entry] else {
+                continue;
+            };
+            let material = self.materials[entry];
+            let ue = self.gather(u, e);
+            let free = self.eigen[e];
+            for (b, point) in rows.iter().zip(points.iter_mut()) {
+                let mut strain = [0.0f64; 6];
+                for (r, s) in strain.iter_mut().enumerate() {
+                    *s = b[r].iter().zip(&ue).map(|(bj, uj)| bj * uj).sum();
+                }
+                for s in &mut strain[..3] {
+                    *s -= free;
+                }
+                let answer = yielding.respond(material, strain, *point);
+                *point = answer.plastic;
+                work += answer.plastic_work.to_si() * w;
+                flowed |= answer.yielded;
+            }
+        }
+        (state, work, flowed)
     }
 
     /// The largest [von Mises stress](Stress::von_mises) any element carries, and which element.
@@ -712,12 +1005,19 @@ impl Block {
         // with the wrong sign.
         let ku = self.apply(&self.u);
         let eigen = self.eigen_load();
+        // And a plastic strain is a stress-free strain like any other: the internal force is
+        // `Ku` less both loads. Only for a body that has flowed, so one that has not keeps its bits.
+        let plastic = self.plastic_load(&self.plastic);
         let mut out = DVec3::ZERO;
         for (i, j, k) in self.face_nodes(face) {
             let n = self.node(i, j, k);
             for a in 0..3 {
                 if self.held[3 * n + a] {
-                    out[a] += ku[3 * n + a] - self.load[3 * n + a] - eigen[3 * n + a];
+                    let mut r = ku[3 * n + a] - self.load[3 * n + a] - eigen[3 * n + a];
+                    if let Some(fp) = &plastic {
+                        r -= fp[3 * n + a];
+                    }
+                    out[a] += r;
                 }
             }
         }
@@ -729,8 +1029,40 @@ impl Block {
         Force::from_si(self.reaction(face)[face.axis()])
     }
 
-    /// Strain energy, `½ uᵀKu`.
+    /// Strain energy, `½ uᵀKu`, less what the stress-free and plastic strains leave unresisted.
+    ///
+    /// The **elastic** energy: what the body would give back if every load came off. Plastic
+    /// work is not in it — that went to heat, and [`plastic_work`](Block::plastic_work) has it.
     pub fn strain_energy(&self) -> Energy {
+        let without_flow = self.energy_without_flow();
+        let Some(fp) = self.plastic_load(&self.plastic) else {
+            return Energy::from_si(without_flow);
+        };
+        // With a plastic strain `εp` as well, `½(ε−ε₀−εp)ᵀD(ε−ε₀−εp)` gains `−uᵀfp` and the
+        // constant `½εpᵀDεp + ε₀ᵀDεp`, per Gauss point. The second constant is `(3λ+2μ)ε₀·tr εp`
+        // and the flow keeps `tr εp` at rounding, but it is summed rather than assumed.
+        let cross: f64 = self.u.iter().zip(&fp).map(|(u, f)| u * f).sum();
+        let w = point_weight(self.dx);
+        let mut constant = 0.0;
+        for (e, points) in self.plastic.iter().enumerate() {
+            let entry = self.which[e] as usize;
+            if self.yields[entry].is_none() {
+                continue;
+            }
+            let (lambda, mu) = self.materials[entry].lame();
+            let free = self.eigen[e];
+            for p in points {
+                let s = hooke(lambda, mu, &p.strain);
+                let own: f64 = s.iter().zip(&p.strain).map(|(a, b)| a * b).sum();
+                let tr = p.strain[0] + p.strain[1] + p.strain[2];
+                constant += (0.5 * own + (3.0 * lambda + 2.0 * mu) * free * tr) * w;
+            }
+        }
+        Energy::from_si(without_flow - cross + constant)
+    }
+
+    /// [`strain_energy`](Block::strain_energy) with every plastic strain taken as zero.
+    fn energy_without_flow(&self) -> f64 {
         // `½uᵀKu` is the energy of the *total* strain, and what a body stores is the energy of the
         // part of it that is resisted. With a stress-free strain `ε₀` the stress is `D(ε − ε₀)`,
         // and the stored energy is
@@ -746,7 +1078,7 @@ impl Block {
         let ku = self.apply(&self.u);
         let mechanical = 0.5 * self.u.iter().zip(&ku).map(|(a, b)| a * b).sum::<f64>();
         if !self.eigen.iter().any(|e| *e != 0.0) {
-            return Energy::from_si(mechanical);
+            return mechanical;
         }
         let f0 = self.eigen_load();
         let cross: f64 = self.u.iter().zip(&f0).map(|(u, f)| u * f).sum();
@@ -768,7 +1100,7 @@ impl Block {
                 }
             }
         }
-        Energy::from_si(mechanical - cross + constant)
+        mechanical - cross + constant
     }
 
     /// Work done by the applied loads, `Σ f·u`.
@@ -841,23 +1173,119 @@ impl Block {
         // temperature field does — would otherwise move the energy without the books moving with
         // it, and the audit would stop a run that was right.
         let before = self.strain_energy().to_si();
-        let outcome = self.solve_inner(tolerance, max_iterations);
+        let outcome = if self.can_flow() {
+            self.solve_plastic(tolerance, max_iterations)
+        } else {
+            self.iterations = 1;
+            self.solve_inner(tolerance, max_iterations, self.value.clone(), None)
+        };
         self.received += self.strain_energy().to_si() - before;
         outcome
     }
 
-    fn solve_inner(&mut self, tolerance: f64, max_iterations: usize) -> bool {
-        // **The iterate starts at the prescribed values, not at zero.** Everything below keeps
-        // the search direction zero on a held degree of freedom, so whatever `x` holds there at
-        // the start it holds at the end — which is how a prescribed motion enters the system
-        // without a penalty stiffness or a row elimination.
-        let mut x = self.value.clone();
+    /// The initial-stress iteration [`set_yield`](Block::set_yield) describes: elastic solves with
+    /// the plastic strains as a load, until the out-of-balance force is gone.
+    ///
+    /// The accepted state changes only when it converges. A solve that runs out of passes leaves
+    /// the body's history where the last accepted solve put it, with the last iterate as its
+    /// displacement and `converged` false — the same contract as a linear solve that runs out.
+    fn solve_plastic(&mut self, tolerance: f64, max_iterations: usize) -> bool {
+        let mut extra = self.plastic_load(&self.plastic);
+        let mut start = self.value.clone();
+        let mut inner = tolerance;
+        let mut previous = f64::NAN;
+        for pass in 1..=PLASTIC_BUDGET {
+            self.iterations = pass;
+            if !self.solve_inner(inner, max_iterations, start, extra.as_deref()) {
+                return false;
+            }
+            let (state, work, flowed) = self.return_all(&self.u);
+            if pass == 1 && !flowed {
+                // Nothing flowed from the accepted state, so the plastic load just solved with is
+                // this displacement's own and the linear solve is the answer, bits and residual.
+                return true;
+            }
+            let next = self.plastic_load(&state);
+            // The out-of-balance force on the free degrees of freedom, `f − ∫B̄ᵀσ dV`, against
+            // the larger of the loads and the internal force — the second because a body held at a
+            // prescribed displacement has no loads at all.
+            let ku = self.apply(&self.u);
+            let eigen = self.eigen_load();
+            let (mut out, mut loads, mut inside) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..ku.len() {
+                let mut b = self.load[i] + eigen[i];
+                if let Some(fp) = &next {
+                    b += fp[i];
+                }
+                let internal = ku[i] - (b - self.load[i]);
+                loads += b * b;
+                inside += internal * internal;
+                if !self.held[i] {
+                    out += (b - ku[i]) * (b - ku[i]);
+                }
+            }
+            let scale = loads.sqrt().max(inside.sqrt()).max(f64::MIN_POSITIVE);
+            let relative = out.sqrt() / scale;
+            self.residual = relative;
+            if relative.is_nan() {
+                self.converged = false;
+                return false;
+            }
+            // A fixed point approached at rate `ρ` is `1/(1 − ρ)` of the last correction away, so
+            // the error is estimated from the rate and not read off the correction. The rate needs
+            // two passes; a NaN rate fails the comparison, so the first never stops here.
+            //
+            // **Except at the floor.** Below the tolerance each elastic solve is taken to, a
+            // correction is that solve's own rounding, and the rate between two of them is noise:
+            // measured, a confined column reached `2.7e-16`, read a rate above one and ran out of
+            // passes at an answer it had found. What the floor concedes is `1/(1 − ρ)` of it, a
+            // tenth of the tolerance until `ρ` passes `0.99`.
+            let rate = relative / previous;
+            let floor = 1e-3 * tolerance;
+            if pass > 1
+                && (relative <= floor || (rate < 1.0 && relative <= (1.0 - rate) * tolerance))
+            {
+                self.plastic = state;
+                self.dissipated += work;
+                self.converged = true;
+                return true;
+            }
+            previous = relative;
+            extra = next;
+            start = self.u.clone();
+            // The elastic solve's own residual is a floor under the out-of-balance force, so each
+            // later one is taken a thousand times tighter than the answer is asked for.
+            inner = 1e-3 * tolerance;
+        }
+        self.converged = false;
+        false
+    }
+
+    /// Conjugate gradients from `start`, for the applied loads, the stress-free strain's load and
+    /// `extra`.
+    fn solve_inner(
+        &mut self,
+        tolerance: f64,
+        max_iterations: usize,
+        start: Vec<f64>,
+        extra: Option<&[f64]>,
+    ) -> bool {
+        // **The iterate starts at the prescribed values, not at zero** — or at the last iterate,
+        // which holds them too. Everything below keeps the search direction zero on a held degree
+        // of freedom, so whatever `x` holds there at the start it holds at the end — which is how a
+        // prescribed motion enters the system without a penalty stiffness or a row elimination.
+        let mut x = start;
         // The applied loads plus whatever a stress-free strain contributes. Summed here rather
         // than accumulated into `load`, so `unload` still means *no applied load* and setting a
         // traction twice does not leave a thermal load behind it.
         let mut b = self.load.clone();
         for (i, e) in self.eigen_load().into_iter().enumerate() {
             b[i] += e;
+        }
+        if let Some(extra) = extra {
+            for (bi, e) in b.iter_mut().zip(extra) {
+                *bi += e;
+            }
         }
 
         let ax = self.apply(&x);
@@ -1008,13 +1436,39 @@ impl Domain for Block {
             out.push(Reading::new(&self.name, "free strain", peak, ""));
             out.push(Reading::new(&self.name, "work in", self.received, "J"));
         }
+        // And only for a body that can flow: a peak of zero there says *did not yield*, which a
+        // body with no yield strength has no business saying.
+        if self.can_flow() {
+            out.push(Reading::new(
+                &self.name,
+                "peak plastic strain",
+                self.peak_plastic_strain().0,
+                "",
+            ));
+            out.push(Reading::new(
+                &self.name,
+                "plastic work",
+                self.dissipated,
+                "J",
+            ));
+            out.push(Reading::new(
+                &self.name,
+                "plastic iterations",
+                self.iterations as f64,
+                "",
+            ));
+        }
         out
     }
 
-    /// The residual says how well the solve converged, not what the body did. See
-    /// [`Domain::diagnostics`].
+    /// The residual says how well the solve converged, not what the body did, and so does how
+    /// many passes the plastic solve took. See [`Domain::diagnostics`].
     fn diagnostics(&self) -> &'static [&'static str] {
-        &["residual"]
+        if self.can_flow() {
+            &["residual", "plastic iterations"]
+        } else {
+            &["residual"]
+        }
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -1051,6 +1505,8 @@ impl Domain for Block {
             value: self.value.clone(),
             load: self.load.clone(),
             received: self.received,
+            plastic: self.plastic.clone(),
+            dissipated: self.dissipated,
         }));
     }
 
@@ -1061,6 +1517,13 @@ impl Domain for Block {
             self.value = s.value;
             self.load = s.load;
             self.received = s.received;
+            self.plastic = s.plastic;
+            self.dissipated = s.dissipated;
+            // A yield strength given after the checkpoint is a property of the body, not of its
+            // state, and is kept; the history it needs starts at nothing.
+            if self.can_flow() && self.plastic.is_empty() {
+                self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
+            }
         }
     }
 }
