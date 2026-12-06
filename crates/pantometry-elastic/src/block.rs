@@ -1128,6 +1128,12 @@ impl Block {
     /// a body carrying a stress-free strain: an unresisted expansion stores nothing and no load did
     /// any work, and the identity is `0 = 0` rather than a check. Zero is returned there for the
     /// same reason it is returned for an unloaded body — there is nothing to be relative to.
+    ///
+    /// Nor about a body that has **flowed**. The theorem is that a linear body's loads do twice the
+    /// work its energy stores, because the load rose with the displacement from nothing; past yield
+    /// the load did not, and part of the work is not stored at all. What holds instead is
+    /// [`work_in`](Block::work_in) `=` [`strain_energy`](Block::strain_energy) `+`
+    /// [`plastic_work`](Block::plastic_work), which this does not read.
     pub fn energy_balance(&self) -> f64 {
         let (u, w) = (self.strain_energy().to_si(), self.work_done().to_si());
         if w.abs() <= 0.0 {
@@ -1172,15 +1178,32 @@ impl Block {
         // because an application that re-solves between steps — which is what a coupling to a
         // temperature field does — would otherwise move the energy without the books moving with
         // it, and the audit would stop a run that was right.
-        let before = self.strain_energy().to_si();
+        //
+        // **And what flow turned into heat came from outside too.** The work a solve took in is
+        // what the body keeps plus what its plastic flow dissipated; counting only the first made
+        // a bar stretched past yield and released report no work taken in at all, where its grip
+        // had done `σy·εp + H·εp²/2` per unit volume.
+        let before = self.strain_energy().to_si() + self.dissipated;
         let outcome = if self.can_flow() {
             self.solve_plastic(tolerance, max_iterations)
         } else {
             self.iterations = 1;
             self.solve_inner(tolerance, max_iterations, self.value.clone(), None)
         };
-        self.received += self.strain_energy().to_si() - before;
+        self.received += self.strain_energy().to_si() + self.dissipated - before;
         outcome
+    }
+
+    /// The work put into the body from outside by every solve so far: what it holds as
+    /// [`strain_energy`](Block::strain_energy) plus what its flow dissipated as
+    /// [`plastic_work`](Block::plastic_work), counted as each solve changed them.
+    ///
+    /// A path's work, not a state's: the loads and the stress-free strain are stated by the caller
+    /// and none of them crossed a bus, so this is the books' only record of them. For a body loaded
+    /// slowly enough to be in equilibrium all the way — what a static solve assumes — it is the
+    /// integral of the load against the displacement it moved through.
+    pub fn work_in(&self) -> Energy {
+        Energy::from_si(self.received)
     }
 
     /// The initial-stress iteration [`set_yield`](Block::set_yield) describes: elastic solves with
@@ -1398,10 +1421,18 @@ impl Domain for Block {
     /// *scale* to the largest thing added to it and the audit judges a change against that. A body
     /// at equilibrium has the two in balance and their sum near zero, so pre-summing would leave a
     /// scale of nothing and make the first joule of rounding a hundred-percent error.
+    ///
+    /// Three for a body that can flow: the plastic work is energy the loads put in that the body
+    /// does not hold, and until something takes it as heat it is booked here, where it was made.
     fn ledger(&self) -> Ledger {
-        Ledger::new()
+        let ledger = Ledger::new()
             .with(quantity::ENERGY, self.strain_energy().to_si())
-            .with(quantity::ENERGY, -self.received)
+            .with(quantity::ENERGY, -self.received);
+        if self.can_flow() {
+            ledger.with(quantity::ENERGY, self.dissipated)
+        } else {
+            ledger
+        }
     }
 
     fn readings(&self) -> Vec<Reading> {
@@ -1434,6 +1465,8 @@ impl Domain for Block {
             .fold(0.0f64, |m, e| if e.abs() > m.abs() { *e } else { m });
         if peak != 0.0 {
             out.push(Reading::new(&self.name, "free strain", peak, ""));
+        }
+        if peak != 0.0 || self.can_flow() {
             out.push(Reading::new(&self.name, "work in", self.received, "J"));
         }
         // And only for a body that can flow: a peak of zero there says *did not yield*, which a

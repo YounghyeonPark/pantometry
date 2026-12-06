@@ -37,7 +37,10 @@ protects nothing.
   a bar by its grip and by a dead load and released, a confined column, a bar heated between
   rollers, shear prescribed and shear by tractions, steel in series with aluminium that cannot
   flow — and a yield never reached is the mean-dilatation body bit for bit. Twenty-seven
-  sabotages, twenty-six caught and one equivalent.
+  sabotages, twenty-six caught and one equivalent. **The books:** `work_in` is what the body keeps
+  plus what its flow dissipated — it first counted only the first, so a bar stretched past yield
+  and released read no work taken in — held against the grip's own load cell integrated over a
+  stretch and a release, and the plastic work is a ledger entry of its own.
 
 - **`Yield`: J2 plasticity at one material point.** `Yield::new(strength, hardening)` refuses a
   strength that is not positive and finite and a negative (softening) or non-finite hardening;

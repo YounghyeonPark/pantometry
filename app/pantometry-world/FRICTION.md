@@ -1213,6 +1213,12 @@ the build's solve every one of the 64 solder elements is past yield, the centre 
 now a bar on rollers at both ends, uniaxial, whose ratio is `E·α·ΔT / σy` exactly — `5.515714286`
 against the closed form's `5.515714286`.
 
+**And since `e8155b6` the crate can flow.** `Block::set_yield` gives a material a yield strength
+and a block flows past it, J2 with linear hardening, so the quotation above is from before that:
+the crate's sentence now says a block of such a material "is linear until `Block::set_yield`
+gives it one". No scene gives one yet, so this finding still stands for every structure a scene
+builds, scene 25's solder included.
+
 **And a second thing fell out of it.** `DomainSpec::refined` passed a structure through unchanged,
 with a comment saying it was "reported as unswept". It was not. A structure that `follows` a block
 moves with it, so the block doubled, the structure did not, and `World::build` refused the pair —

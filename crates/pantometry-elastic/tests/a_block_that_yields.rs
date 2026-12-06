@@ -426,6 +426,80 @@ fn a_block_sheared_by_a_load_past_yield_flows_to_the_curve() {
     );
 }
 
+/// **The work the grip did is the energy the bar keeps plus the work its flow dissipated**, the
+/// grip's work integrated from its own load cell rather than read from the books.
+///
+/// The grip moves to first yield, on in four steps to five times that, and back to where its load
+/// is zero. Along each step the load is linear in the grip's travel — `E` before yield, the tangent
+/// `EH/(E + H)` past it, `E` again unloading — so the trapezoid `Σ ½(R_k + R_{k−1})·Δd` is the
+/// exact integral, provided first yield and the turn are step ends, which they are. At the end
+/// the bar holds no stress, so it keeps no energy, and the work is all plastic:
+///
+/// ```text
+///   W = V·(σy·εp + H·εp²/2),   εp = (5·Eε_y − σy)/(E + H)
+/// ```
+///
+/// And the ledger closes: what the body holds, what it dissipated and what it was given sum to
+/// nothing at every step.
+#[test]
+fn the_grips_work_is_the_energy_kept_and_the_work_dissipated() {
+    let counts = (3, 1, 2);
+    let mut b = bar(counts, H);
+    let length = counts.0 as f64 * CELL;
+    let volume = (counts.0 * counts.1 * counts.2) as f64 * CELL.powi(3);
+    let first = SY / E;
+    let plastic = (5.0 * E * first - SY) / (E + H);
+    let top = SY + H * plastic;
+    let back = 5.0 * first - top / E;
+    let mut path: Vec<f64> = vec![1.0, 2.0, 3.0, 4.0, 5.0]
+        .into_iter()
+        .map(|k| k * first)
+        .collect();
+    path.push(0.5 * (5.0 * first + back));
+    path.push(back);
+    let (mut d0, mut r0, mut work) = (0.0, 0.0, 0.0);
+    let scale = SY * first * volume;
+    for strain in path {
+        let d = strain * length;
+        b.displace(Face::XHigh, Length::from_si(d));
+        assert!(b.solve(TOL), "at {strain:.3e}");
+        let r = b.normal_reaction(Face::XHigh).to_si();
+        work += 0.5 * (r + r0) * (d - d0);
+        (d0, r0) = (d, r);
+        let label = format!("ε = {strain:.4e}");
+        close(
+            &format!("{label}: work in against the grip's"),
+            b.work_in().to_si(),
+            work,
+            scale,
+            1e-9,
+        );
+        let ledger: f64 = b.ledger().quantities().map(|(_, v)| v).sum();
+        close(&format!("{label}: the ledger"), ledger, 0.0, scale, 1e-12);
+    }
+    println!(
+        "  work in {:.6e} J, the grip's {work:.6e} J, kept {:.3e} J",
+        b.work_in().to_si(),
+        b.strain_energy().to_si()
+    );
+    close(
+        "released: kept",
+        b.strain_energy().to_si(),
+        0.0,
+        scale,
+        1e-9,
+    );
+    let want = (SY * plastic + 0.5 * H * plastic * plastic) * volume;
+    close(
+        "released: dissipated",
+        b.plastic_work().to_si(),
+        want,
+        scale,
+        1e-9,
+    );
+    close("released: the grip's work", work, want, scale, 1e-9);
+}
+
 /// **An element made of something else forgets what it flowed.** A bar that has yielded and is
 /// then filled with a material that has no yield strength reports no plastic strain anywhere.
 #[test]
@@ -771,7 +845,12 @@ fn a_yield_is_given_to_a_material_the_block_has_or_refused() {
     assert_eq!(b.yield_of(steel()), Some(metal(H)));
     // A body that can flow says how it went, and declares the pass count a diagnostic.
     let labels: Vec<String> = b.readings().into_iter().map(|r| r.label).collect();
-    for want in ["peak plastic strain", "plastic work", "plastic iterations"] {
+    for want in [
+        "peak plastic strain",
+        "plastic work",
+        "plastic iterations",
+        "work in",
+    ] {
         assert!(labels.iter().any(|l| l == want), "{want} in {labels:?}");
     }
     assert_eq!(b.diagnostics(), &["residual", "plastic iterations"]);

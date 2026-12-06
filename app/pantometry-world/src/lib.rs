@@ -5443,9 +5443,10 @@ pub struct World {
     /// The stress at which each element of each structure **stops coming back**, per element, in
     /// pascals. Infinite for a material that does not say.
     ///
-    /// `Elastic::from_substance` drops the yield strength — an elastic type with no plasticity
-    /// cannot represent it and does not pretend to — so it lives here, beside the expansion
-    /// coefficients, for the same reason those do.
+    /// `Elastic::from_substance` drops the yield strength — an elastic type has none to keep, and
+    /// a `Block` is linear until `Block::set_yield` gives one of its materials a `Yield`, which
+    /// no scene does yet — so it lives here, beside the expansion coefficients, for the same
+    /// reason those do.
     yield_strength: BTreeMap<String, Vec<f64>>,
     /// The worst `von Mises / yield strength` any element of each structure reached over the run,
     /// and where.
@@ -6332,9 +6333,10 @@ impl World {
     /// `(name, ratio, element)`, the ratio being the worst `von Mises / yield_strength` any element
     /// reached over the whole run, read after every solve. **One or less is a body the linear
     /// model describes; more is one it does not.** `pantometry-elastic` says so in its own words:
-    /// it "has no yield and no plasticity, so it cannot represent that and does not pretend to. A
-    /// solve past yield returns a displacement that is arithmetically correct and physically
-    /// meaningless, and nothing in the answer says which."
+    /// a block of a material with no yield strength "is linear until `Block::set_yield` gives it
+    /// one, and a linear solve past yield returns a displacement that is arithmetically correct
+    /// and physically meaningless, and nothing in the answer says which." No scene gives a
+    /// structure one yet, so every structure measured here is that linear block.
     ///
     /// # It was the free strain, and that was a bound
     ///

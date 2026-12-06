@@ -1257,8 +1257,8 @@ fn a_block_fed_over_the_bus_is_not_measured_without_its_feed() {
 /// **A body asked past the strain its material comes back from is a finding.**
 ///
 /// One is a **physical boundary and not a chosen threshold**, which is what makes this different
-/// from every other number in this battery. `pantometry-elastic` is linear and has no plasticity,
-/// and it documents its own limit in as many words: past yield it "returns a displacement that is
+/// from every other number in this battery. A structure given no yield strength is linear, and
+/// `pantometry-elastic` documents that limit in as many words: past yield it "returns a displacement that is
 /// arithmetically correct and physically meaningless, and nothing in the answer says which".
 ///
 /// The crate knew. Nothing checked a scene against it, and

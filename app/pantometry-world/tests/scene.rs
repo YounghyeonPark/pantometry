@@ -3032,7 +3032,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 //
                 // # And this scene is outside the model it is solved with
                 //
-                // `pantometry-elastic` is linear and has no plasticity. It says so, and says what
+                // The structure is given no yield strength, so it is linear. The crate says what
                 // that costs: past yield it "returns a displacement that is arithmetically correct
                 // and physically meaningless, and nothing in the answer says which".
                 //

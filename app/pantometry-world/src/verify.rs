@@ -112,10 +112,11 @@ pub struct Measured {
     pub span: BTreeMap<(String, &'static str), f64>,
     /// How far past its own yield strain each structure was driven, as `(domain, ratio, element)`.
     ///
-    /// **One is a physical boundary, not a chosen threshold.** `pantometry-elastic` has no
-    /// plasticity and says so: past yield it "returns a displacement that is arithmetically
-    /// correct and physically meaningless, and nothing in the answer says which". This is what
-    /// says which.
+    /// **One is a physical boundary, not a chosen threshold.** A structure given no yield
+    /// strength is linear — `Block::set_yield` exists and no scene calls it yet — and
+    /// `pantometry-elastic` says what that costs: past yield it "returns a displacement that is
+    /// arithmetically correct and physically meaningless, and nothing in the answer says
+    /// which". This is what says which.
     pub past_yield: Vec<(String, f64, [usize; 3])>,
     /// How far short of its own steady state each thermal block stopped, as `(domain, kelvin,
     /// the range its readings covered)`.
@@ -1172,8 +1173,9 @@ pub fn verify_with(scene: &Scene, deep: bool, files: &dyn Parts) -> Result<Batte
     findings.extend(base.anomalies.iter().cloned());
 
     // **A body asked to go where the model cannot follow.** Unlike every other threshold in this
-    // battery, one is not a number anybody chose: `pantometry-elastic` is a linear model with no
-    // plasticity, and it documents in its own words that a solve past yield "returns a
+    // battery, one is not a number anybody chose: a structure given no yield strength is a linear
+    // model, which every structure a scene builds is, and `pantometry-elastic` documents in its
+    // own words that a linear solve past yield "returns a
     // displacement that is arithmetically correct and physically meaningless, and nothing in the
     // answer says which". The crate knew its limit; nothing checked a scene against it.
     //
@@ -1186,8 +1188,8 @@ pub fn verify_with(scene: &Scene, deep: bool, files: &dyn Parts) -> Result<Batte
         if ratio.is_nan() || *ratio > 1.0 {
             findings.push(format!(
                 "{domain}: an element at {at:?} carries {ratio:.2}x the stress its own material \
-                 comes back from (von Mises against yield strength) — `pantometry-elastic` is \
-                 linear with no plasticity, so \
+                 comes back from (von Mises against yield strength) — this structure was \
+                 given no yield strength and is linear, so \
                  past yield it returns a displacement that is arithmetically correct and \
                  physically meaningless, and nothing else in this report would say which this is"
             ));
