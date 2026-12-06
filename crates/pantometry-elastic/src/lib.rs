@@ -36,6 +36,9 @@
 //! **Bending only converges**, and from the stiff side. A fully integrated trilinear element
 //! develops shear strain where it should be flexing, so a cantilever comes out too stiff and
 //! approaches `PL³/3EI` from below as the mesh refines. That is stated rather than tuned away.
+//! Near incompressibility it also locks **volumetrically**, which [`Formulation::MeanDilatation`]
+//! cures and Saint-Venant's pure bending measures: the error's constant follows `1/(1 − 2ν)` under
+//! full integration and does not move under the mean dilatation.
 //!
 //! # The energy identity, which is this domain's Tellegen
 //!
@@ -75,6 +78,7 @@ mod stress;
 mod waves;
 
 pub use block::{Block, Face};
+pub use element::Formulation;
 pub use stress::Stress;
 pub use waves::{Axis, Waves};
 
@@ -107,7 +111,8 @@ impl Elastic {
     ///
     /// The practical limit arrives before the mathematical one: at `ν = 0.49` a fully integrated
     /// trilinear element **volumetrically locks**, coming out many times too stiff, and no warning
-    /// here can tell that from a genuinely stiff answer. Rubber wants a different element.
+    /// here can tell that from a genuinely stiff answer. [`Block::set_formulation`] with
+    /// [`Formulation::MeanDilatation`] is the element that does not lock.
     pub fn new(youngs_modulus: Pressure, poisson_ratio: f64, density: Density) -> Option<Elastic> {
         if !(-0.999..0.4999).contains(&poisson_ratio) || youngs_modulus.to_si() <= 0.0 {
             return None;

@@ -74,7 +74,7 @@ use pantometry_core::{
 };
 use pantometry_units::Frequency;
 
-use crate::element::{lame, stiffness, CORNERS, DOF};
+use crate::element::{lame, stiffness, Formulation, CORNERS, DOF};
 use crate::Elastic;
 
 /// One of the three axes.
@@ -182,7 +182,7 @@ impl Waves {
             material,
             materials: vec![material],
             which: vec![0; counts.0 * counts.1 * counts.2],
-            kes: vec![stiffness(dx, lambda, mu)],
+            kes: vec![stiffness(dx, lambda, mu, Formulation::Full)],
             u: vec![0.0; 3 * n],
             prev: vec![0.0; 3 * n],
             mass: vec![0.0; n],
@@ -263,7 +263,8 @@ impl Waves {
             None => {
                 let (lambda, mu) = lame(material.youngs_modulus.to_si(), material.poisson_ratio);
                 self.materials.push(material);
-                self.kes.push(stiffness(self.dx, lambda, mu));
+                self.kes
+                    .push(stiffness(self.dx, lambda, mu, Formulation::Full));
                 (self.materials.len() - 1) as u16
             }
         };

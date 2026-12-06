@@ -23,6 +23,21 @@ protects nothing.
 
 ### Added
 
+- **`Formulation::MeanDilatation`: an elastic element that does not lock as its volume is held.**
+  `Block::set_formulation` picks it; `Full` stays the default, its arithmetic untouched. A fully
+  integrated trilinear element asks all eight Gauss points to keep their volume and a bending one
+  cannot, so near incompressibility — and plastic flow conserves volume — it refuses to bend:
+  on Saint-Venant's pure bending, the exact field prescribed on a prism's boundary, at `ν = 0.499`
+  it stored **11.5×** the exact energy two elements thick and 1.66× at eight, its error growing
+  9.29× from `ν = 0.49` where `1/(1 − 2ν)` grows tenfold. The mean dilatation (B-bar) takes each
+  point's volume change as the element's mean: 1.020× across the same step, `3.03e-3` at eight;
+  both converge at `h²` to `8e-9`. One element's eigenvalues show six zeros under either, so
+  nothing became an hourglass, and seven modes cost `λ` under full integration against one under
+  the mean dilatation. The moduli are exact at `ν = 0.499`, a stress-free strain loads it as
+  before, and one element's energy matches a hand calculation, `c²h⁵(λ/8 + 17μ/36)`, to `1e-13`.
+  Eleven sabotages: ten caught, and a reversed sign on the mean, which enters only squared,
+  survives as the equivalent it is.
+
 - **An elastic block says what stress its elements carry.** `Block::stress_at` is an element's
   volume-mean stress, `D(ε̄ − ε₀)` from the exact `∫∇N dV`, as a `Stress` with `mean()` and
   `von_mises()`; `Block::peak_von_mises` finds the largest and where, and a block reports it as

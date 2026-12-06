@@ -5,7 +5,7 @@ use pantometry_core::conserved::quantity;
 use pantometry_core::{Domain, Exchange, Kind, Ledger, Reading, ScalarField, Violation};
 use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Time};
 
-use crate::element::{lame, stiffness, CORNERS, DOF};
+use crate::element::{lame, stiffness, Formulation, CORNERS, DOF};
 use crate::{Elastic, Stress};
 
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
@@ -99,6 +99,8 @@ pub struct Block {
     which: Vec<u16>,
     /// The 24×24 element stiffness of each palette entry.
     kes: Vec<Vec<f64>>,
+    /// How each element integrates its volume change. See [`Formulation`].
+    formulation: Formulation,
     /// Displacement, three per node.
     u: Vec<f64>,
     /// Whether each degree of freedom is held.
@@ -167,7 +169,8 @@ impl Block {
             material,
             materials: vec![material],
             which: vec![0; counts.0 * counts.1 * counts.2],
-            kes: vec![stiffness(dx, lambda, mu)],
+            kes: vec![stiffness(dx, lambda, mu, Formulation::Full)],
+            formulation: Formulation::Full,
             u: vec![0.0; n],
             held: vec![false; n],
             value: vec![0.0; n],
@@ -224,6 +227,35 @@ impl Block {
         self.materials[self.which[e_x + ex * (e_y + ey * e_z)] as usize]
     }
 
+    /// How every element integrates its volume change. [`Formulation::Full`] unless
+    /// [`set_formulation`](Block::set_formulation) said otherwise.
+    pub fn formulation(&self) -> Formulation {
+        self.formulation
+    }
+
+    /// Integrate every element's volume change as `formulation` says, for every material the block
+    /// has and every one [`fill`](Block::fill) adds after.
+    ///
+    /// [`Formulation::MeanDilatation`] for a material near incompressibility, which is any material
+    /// once it flows plastically. It changes nothing a uniform strain measures — the four moduli,
+    /// the stress-free strain's load, each element's mean stress — and changes bending, which is
+    /// what it is for. The last solve is for the old stiffness, so it stops counting as converged.
+    pub fn set_formulation(&mut self, formulation: Formulation) {
+        if formulation == self.formulation {
+            return;
+        }
+        self.formulation = formulation;
+        self.kes = self
+            .materials
+            .iter()
+            .map(|m| {
+                let (lambda, mu) = m.lame();
+                stiffness(self.dx, lambda, mu, formulation)
+            })
+            .collect();
+        self.invalidate();
+    }
+
     /// Make every element the predicate accepts out of `material`, and report how many changed.
     ///
     /// The predicate takes **element** indices, and a `Block` of `(n, n, n)` has `n³` elements against
@@ -264,7 +296,8 @@ impl Block {
             None => {
                 let (lambda, mu) = lame(material.youngs_modulus.to_si(), material.poisson_ratio);
                 self.materials.push(material);
-                self.kes.push(stiffness(self.dx, lambda, mu));
+                self.kes
+                    .push(stiffness(self.dx, lambda, mu, self.formulation));
                 (self.materials.len() - 1) as u16
             }
         };
