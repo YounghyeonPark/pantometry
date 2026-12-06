@@ -23,6 +23,20 @@ protects nothing.
 
 ### Added
 
+- **`Yield`: J2 plasticity at one material point.** `Yield::new(strength, hardening)` refuses a
+  strength that is not positive and finite and a negative (softening) or non-finite hardening;
+  `Yield::respond(material, strain, before)` is the radial return for linear isotropic hardening,
+  answering a `PointResponse` — the stress, the `PlasticStrain` after, the plastic work `∫σ:dεp`
+  taken, and whether it flowed. Checked against the closed forms of the paths a test machine can
+  drive, each to `1e-12` and each in one increment and in ten: a tensile bar along
+  `σ = σy + H·εp` with nothing across it and a tangent of `EH/(E + H)`; a confined column that
+  yields at `2μ·ε = σy` and keeps its mean stress `K·ε`; pure shear stopping at `σy/√3` when
+  `H = 0`; hydrostatic strain a hundred times past yield's stress and nothing flowed; unloading
+  elastic to the plastic strain's residual stress, and yielding again in reverse on the hardened
+  surface; and a six-component strain landing on its surface with a traceless plastic strain,
+  also along a path that turns. A NaN strain is a NaN, not an elastic answer. Fifteen sabotages,
+  each caught. A `Block` does not flow yet.
+
 - **`Formulation::MeanDilatation`: an elastic element that does not lock as its volume is held.**
   `Block::set_formulation` picks it; `Full` stays the default, its arithmetic untouched. A fully
   integrated trilinear element asks all eight Gauss points to keep their volume and a bending one

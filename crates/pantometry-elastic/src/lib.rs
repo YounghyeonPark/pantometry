@@ -56,11 +56,16 @@
 //!
 //! # What is deliberately not here
 //!
-//! Small strain and linear material, which is the regime the closed forms above live in. No
-//! plasticity, no large rotation, no contact, no fracture. [`Block::stress_at`] and
+//! Small strain, which is the regime the closed forms above live in. No large rotation, no
+//! contact, no fracture. A [`Block`] is linear: [`Block::stress_at`] and
 //! [`Block::peak_von_mises`] say where a solve has asked an element for more than a yield strength
 //! allows — the von Mises stress is what a ductile metal's yield is compared with — but saying so
 //! changes nothing about the answer.
+//!
+//! **J2 plasticity exists at one material point**, as [`Yield::respond`]: the radial return for a
+//! metal with linear isotropic hardening, exact on a proportional path and checked against a
+//! tensile bar, a confined column, pure shear and unloading. No `Block` flows yet; that is the
+//! element's half, and it is the next thing this crate is for.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)
@@ -74,11 +79,13 @@ use pantometry_units::{Density, Pressure, Velocity};
 
 mod block;
 mod element;
+mod plastic;
 mod stress;
 mod waves;
 
 pub use block::{Block, Face};
 pub use element::Formulation;
+pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;
 pub use waves::{Axis, Waves};
 
