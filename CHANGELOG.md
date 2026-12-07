@@ -23,6 +23,46 @@ protects nothing.
 
 ### Added
 
+- **A structure's `plastic` key, and scene 25's solder and copper flow.** `"plastic": [{
+  "material": "sac305", "hardening_mpa": 0.0 }]` gives the named materials of a body
+  `Block::set_yield` at their own `yield_strength` and the stated hardening. Opt-in and by name,
+  because a stated yield strength is not always a plastic one — for silicon or a ceramic it is
+  where it breaks. Refused by name: a material the body is not made of, one with no yield
+  strength, a negative hardening. Scene 25 was solved linear, every solder element past yield
+  and its outer corner at **6.435×** in von Mises; read for every material, that solve also had
+  the **copper** at 1.61× its 70 MPa, hidden behind the solder's number, and flowing the solder
+  alone moved its load into the copper, 2.65×. With both flowing, every solder element and 174 of
+  the copper's 256 flow at the build, and no element carries more than its strength — `0.99995`
+  at worst. The strain energy no longer falls monotonically as the module warms: `0.0429 J` cold,
+  `0.0113 J` twenty seconds in, then rising to `0.0129 J` — flowing cold moved each flowing
+  material's stress-free temperature down from its 217 °C reflow, and not to the same place, so
+  warming relieves the module to a minimum that is not zero and past it loads the solder the
+  other way, which a linear body cannot show. No creep: SAC305 is above 0.6 of its melting point
+  in kelvin at 40 °C and above 0.9 at the scene's hot end, and this says what it would do if it
+  did not creep.
+  - `World::past_yield` reads a flowing material against the strength it has reached,
+    `σy + H·mean(εp)`, which is at most one by the convexity of von Mises; against the initial
+    `σy` a hardened bar read `1.045` for doing what hardening is. `verify` names a ratio over
+    `1 + 1e-12`: a bar flowing on its surface measured over one by `1.3e-15`, rounding, and a line
+    at exactly one would name it.
+  - Checked on a copper bar held to its length and cooled 200 K, which has a closed form whether
+    it flows or not: the stress `(σy + H|ε|)/(1 + H/E)`, the plastic strain and the plastic work
+    `σy εp + H εp²/2` per unit volume, each to `1e-9` (worst `1.8e-10`), at `H = 0` and
+    `H = E/100`; and on the same bar clamped at one end and heated through four frames, flowing
+    unevenly inside its elements with hardening carried from solve to solve, which stays inside
+    the strength it reached. Reading an element against its least point instead of its mean would
+    pass there — `0.958` — and is caught only by the uniform hardened bar, `1.7e-12` over one from
+    the solve's own unevenness between points: the mean is held by the bound convexity proves, and
+    by a test only narrowly.
+  - **A structure's solve that does not converge is refused**, by the structure's name, at the
+    build and after every window. `World` re-solved each structure at its new temperature and
+    ignored the answer, which cost nothing while every solve was linear. A flowing one can run
+    out of passes, and with no hardening a load past the limit has none: the last field stayed on
+    screen, and on the last window nothing came after it to notice. The build's refusal is tested
+    by a dead load past a body's limit; the one after a window is held by `must_use` under
+    clippy, since the block's own step refuses first at the old strain and no input was found
+    that only the new one fails.
+
 - **`Block::turn` and `Block::moment`: a bending rig, and a beam bent to its limit moment.**
   `turn(face, about, angle)` turns a face about the line through its centre and holds only its
   normal component — a plane section that stays plane, free to change shape in its own plane —

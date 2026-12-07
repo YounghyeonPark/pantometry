@@ -3030,122 +3030,92 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // every power cycle. The platform could compute the temperature to four figures
                 // and could say nothing about that until a structure could follow a block.
                 //
-                // # And this scene is outside the model it is solved with
-                //
-                // The structure is given no yield strength, so it is linear. The crate says what
-                // that costs: past yield it "returns a displacement that is arithmetically correct
-                // and physically meaningless, and nothing in the answer says which".
+                // # And its solder flows, and so does its copper
                 //
                 // SAC305 yields at 30 MPa against 41 GPa, a strain of **0.0732%**, and this scene
-                // asks for a free strain of **0.3806%**. So the strain energy below is arithmetic on
-                // a constitutive law the solder left long before, and a real joint would have
-                // yielded and crept instead. The scene is kept because the *coupling* is what it
-                // demonstrates and the coupling is right; what was missing is anything saying so.
+                // asks for a free strain of **0.3806%**. Solved linear — as it was until the
+                // structure's `plastic` key — every solder element was past yield at the build, the
+                // outer corner of the joint at 6.435x in von Mises, and the strain energy was
+                // arithmetic on a constitutive law the solder had left long before. Read for every
+                // material, that solve had **copper** at 1.61x too: 113 MPa against the catalogue's
+                // 70, hidden behind the solder's number. Flowing the solder alone moved its load
+                // into the copper, 2.65x; flowing both, nothing is past its strength.
                 //
-                // # Which number, and why not one to four figures
-                //
-                // This pinned `5.201`, the free strain over the yield strain, and called it an
-                // upper bound. It was not one: read from the stress, the solder's worst element
-                // carries **6.435x** its yield strength in von Mises, because the copper and the
-                // silicon either side strain it further than its own free strain does. That worst
-                // element is the outer corner of the joint, where a bonded layer of two materials
-                // meets a free edge — a stress singularity, so the number is the mesh's: 6.823 at
-                // twice the resolution, measured. No closed form gives it, and this does not
-                // pretend to one.
-                //
-                // What does not move with the mesh is the verdict, so that is what is asserted:
-                // at the build's solve **every** solder element is past yield — the centre of the
-                // joint, far from any edge, carries 4.15x here and 3.81 and 4.51 through the two
-                // layers of the doubled mesh — and the run's worst is in the solder.
+                // So the scene names both, with no hardening, and what is asserted is what flow
+                // guarantees rather than what a mesh happens to give:
                 {
-                    let mut probe = World::build_with(
-                        serde_json::from_str::<Scene>(&text).expect("it parses again"),
-                        &pantometry_world::Beside::of(dir.join(name)),
-                    )
-                    .expect("it builds again");
-                    let body = probe
+                    let body = world
                         .simulation()
                         .domain_as::<pantometry::elastic::Block>("stress")
                         .expect("the structure is a block");
                     let (nx, ny, nz) = body.elements();
-                    // Each material's yield strength by its modulus, all four from this scene's
-                    // file and the catalogue's copper — not from anything `World` kept.
-                    let strength = |e: f64| match e {
-                        41.0e9 => 30.0e6,
-                        130.0e9 => 7.0e9,
-                        300.0e9 => 350.0e6,
-                        _ => pantometry::core::Substance::copper()
-                            .mechanical
-                            .expect("copper is mechanical")
-                            .yield_strength
-                            .to_si(),
-                    };
-                    let mut least = (f64::INFINITY, [0usize; 3]);
-                    let mut most = (0.0f64, [0usize; 3]);
-                    let mut solder = 0;
+                    // How many elements of each material, and how many have flowed, by modulus —
+                    // the four are distinct, all from this scene's file and the catalogue's copper.
+                    let mut census: std::collections::BTreeMap<u64, (usize, usize)> =
+                        std::collections::BTreeMap::new();
                     for k in 0..nz {
                         for j in 0..ny {
                             for i in 0..nx {
-                                let e = body.material_at(i, j, k).youngs_modulus.to_si();
-                                let ratio = body
-                                    .stress_at(i, j, k)
+                                let e = body.material_at(i, j, k).youngs_modulus.to_si() as u64;
+                                let flowed = body
+                                    .plastic_at(i, j, k)
                                     .expect("in the block")
-                                    .von_mises()
-                                    .to_si()
-                                    / strength(e);
-                                if ratio.is_nan() || ratio > most.0 {
-                                    most = (ratio, [i, j, k]);
-                                }
-                                // The solder is the one material this scene gives 41 GPa.
-                                if e != 41.0e9 {
-                                    continue;
-                                }
-                                solder += 1;
-                                if ratio.is_nan() || ratio < least.0 {
-                                    least = (ratio, [i, j, k]);
-                                }
+                                    .iter()
+                                    .any(|p| p.equivalent > 0.0);
+                                let tally = census.entry(e).or_default();
+                                tally.0 += 1;
+                                tally.1 += usize::from(flowed);
                             }
                         }
                     }
-                    println!(
-                        "  {name}: at the build's solve the least-strained of {solder} solder \
-                         elements carries {:.3}x its yield strength, at {:?}",
-                        least.0, least.1
+                    println!("  {name}: (elements, flowed) by modulus {census:?}");
+                    let copper = pantometry::core::Substance::copper()
+                        .mechanical
+                        .expect("copper is mechanical")
+                        .youngs_modulus
+                        .to_si() as u64;
+                    // **Every solder element flows**: the joint's centre, far from any edge, was
+                    // 4.15x past yield linear, so a solder element that stayed elastic is one the
+                    // key did not reach.
+                    assert_eq!(
+                        census.get(&41_000_000_000),
+                        Some(&(64, 64)),
+                        "{name}: every element of the one solder layer flows"
                     );
-                    assert_eq!(solder, 64, "{name}: the solder is one layer of 8 x 8");
+                    // **Some of the copper flows and not all of it**: it is the material the
+                    // solder's number hid, and the base far from the joint carries less.
+                    let (all, flowed) = census.get(&copper).copied().unwrap_or_default();
                     assert!(
-                        least.0 > 1.0,
-                        "{name}: a solder element inside the model, {:.3}x at {:?}",
-                        least.0,
-                        least.1
+                        all == 256 && flowed > 0 && flowed < all,
+                        "{name}: the copper flows where the joint loads it, {flowed} of {all}"
                     );
-                    probe.run().expect("it runs again");
-                    let (which, ratio, at) = probe
+                    // The die and the ceramic are not named, and stay elastic.
+                    for brittle in [130_000_000_000, 300_000_000_000] {
+                        assert_eq!(
+                            census.get(&brittle).map(|t| t.1),
+                            Some(0),
+                            "{name}: a material the key does not name flowed"
+                        );
+                    }
+                    // **Nothing carries more than it can.** Each Gauss point is on or inside its
+                    // yield surface, and von Mises is convex, so an element's mean stress is
+                    // inside the surface too — every material read, the die and the ceramic
+                    // against their own strengths. Over one is a return that failed or a material
+                    // left out of the key; the line above one is rounding, a thousand times what a
+                    // bar flowing on its surface measured. Under one by `5e-5` at worst, which is
+                    // the stress varying inside an element — so `0.999` below is a guard against a
+                    // strength read grossly too high, not a precision claim.
+                    let (which, ratio, at) = world
                         .past_yield()
                         .into_iter()
                         .next()
                         .unwrap_or_else(|| panic!("{name}: nothing measured its yield"));
                     println!(
-                        "  {name}: {which} carries {ratio:.3}x its yield strength at worst, at {at:?}"
+                        "  {name}: {which} carries {ratio:.6}x its strength at worst, at {at:?}"
                     );
                     assert!(
-                        ratio >= least.0,
-                        "{name}: the worst over the run, {ratio:.3}x, is under the least at its \
-                         start, {:.3}x",
-                        least.0
-                    );
-                    // **And it is the build's worst element, read the same way.** The joint relaxes
-                    // as it heats back towards where it was assembled — the strain energy falls
-                    // monotonically below — so the run's worst is its first solve, and this is
-                    // that solve's maximum over every element and every material, found here.
-                    assert_eq!(
-                        (ratio, at),
-                        most,
-                        "{name}: the run's worst is not the build's worst element"
-                    );
-                    assert_eq!(
-                        at[2], 5,
-                        "{name}: the worst element is the solder layer at z = 5"
+                        ratio <= 1.0 + 1e-12 && ratio > 0.999,
+                        "{name}: the worst element carries {ratio}x its strength, at {at:?}"
                     );
                 }
                 let reading = |f: &pantometry_world::Frame, label: &str| {
@@ -3219,29 +3189,57 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: hot, the worst element wants {want:e} and has {at_end:e}"
                 );
 
-                // **The module is most stressed cold and relaxes as it heats**, which is the
-                // answer a module assembled at reflow has to give: warming it back towards the
-                // temperature it was built at relieves the assembly strain. Monotone across the
-                // run, not merely lower at the end.
+                // **The module relaxes as it heats, and then loads again the other way.** Linear,
+                // it was stress-free only at 217 C, so every degree towards it relieved the
+                // assembly strain and the energy fell monotonically, 8.4x. A body that flowed cold
+                // keeps its plastic strain, which moved each flowing material's stress-free
+                // temperature down from 217 C, and not to the same place: warming relieves it to a
+                // minimum that is not zero, and past it loads the solder the other way, until it
+                // flows in reverse — the reversed flow a power cycle fatigues a joint by. So the
+                // energy falls to a minimum strictly inside the run and climbs after it, each
+                // side monotone. Measured 0.0429 J cold, 0.0113 J at frame 4, 0.0129 J at the end.
                 let energy: Vec<f64> = frames.iter().map(|f| reading(f, "strain energy")).collect();
-                for pair in energy.windows(2) {
-                    assert!(
-                        pair[1] <= pair[0] + 1e-12,
-                        "{name}: heating towards the reference must relieve, not add: {energy:?}"
-                    );
-                }
+                let lowest = (0..energy.len())
+                    .min_by(|a, b| energy[*a].total_cmp(&energy[*b]))
+                    .expect("frames");
                 println!(
-                    "  {name}: strain energy {:.4} J cold falling to {:.4} J hot, {:.1}x",
+                    "  {name}: strain energy {:.4} J cold, {:.4} J at frame {lowest}, {:.4} J hot",
                     energy[0],
-                    energy[energy.len() - 1],
-                    energy[0] / energy[energy.len() - 1]
-                );
-                assert!(
-                    energy[0] / energy[energy.len() - 1] > 5.0,
-                    "{name}: it should relax by a lot: {:?} to {:?}",
-                    energy[0],
+                    energy[lowest],
                     energy[energy.len() - 1]
                 );
+                assert!(
+                    lowest > 0 && lowest < energy.len() - 1,
+                    "{name}: the energy's least is at an end of the run: {energy:?}"
+                );
+                for pair in energy[..=lowest].windows(2) {
+                    assert!(
+                        pair[1] < pair[0],
+                        "{name}: towards its least it relieves: {energy:?}"
+                    );
+                }
+                for pair in energy[lowest..].windows(2) {
+                    assert!(
+                        pair[1] > pair[0],
+                        "{name}: past its least it loads again: {energy:?}"
+                    );
+                }
+                // **And what flowed stays flowed.** The equivalent plastic strain only
+                // accumulates, so its peak never falls; the plastic work is `∫σ:dεp`, never
+                // negative an increment. Both are kept as cheap invariants, and `path[0] > 0` is
+                // the half that says something flowed. What catches a body that forgot its plastic
+                // strain between solves is the census above, measured: solved afresh at the hot
+                // end, some of its solder elements have never flowed.
+                for label in ["plastic work", "peak plastic strain"] {
+                    let path: Vec<f64> = frames.iter().map(|f| reading(f, label)).collect();
+                    assert!(
+                        path[0] > 0.0,
+                        "{name}: nothing flowed at the build: {path:?}"
+                    );
+                    for pair in path.windows(2) {
+                        assert!(pair[1] >= pair[0], "{name}: {label} went back: {path:?}");
+                    }
+                }
 
                 // **And the thermal answer is untouched by being watched.** The coupling is
                 // one-way — nothing writes back into the block — so the junction climbs
@@ -4073,7 +4071,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **85** labels the thirty-six scenes emit, so a new one fails here and has to be decided
+    // **89** labels the thirty-six scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -4123,6 +4121,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "crambin/rigid modes",
             "particle/norm",
             "resonator/div B",
+            "stress/plastic iterations",
             "stress/residual",
         ],
         "a domain started or stopped reporting a solver diagnostic"
@@ -4148,6 +4147,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "minimiser steps []",
             "mode separation []",
             "norm []",
+            "plastic iterations []",
             "residual []",
             "rigid modes []",
             "rms force [kcal/mol/Å]",
@@ -4206,10 +4206,12 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "outlet temperature [C]",
             "peak [C]",
             "peak [Pa]",
+            "peak plastic strain []",
             "peak speed [m/s]",
             "peak von Mises [Pa]",
             "plasma [mg/L]",
             "plasma to tissue [mg/h]",
+            "plastic work [J]",
             "reserve [J]",
             "resistance [ohm]",
             "ring over core []",

@@ -194,7 +194,17 @@
         }
       ],
       "follows": "module",
-      "reference_c": 217.0
+      "reference_c": 217.0,
+      "plastic": [
+        {
+          "material": "sac305",
+          "hardening_mpa": 0.0
+        },
+        {
+          "material": "copper",
+          "hardening_mpa": 0.0
+        }
+      ]
     }
   ]
 }

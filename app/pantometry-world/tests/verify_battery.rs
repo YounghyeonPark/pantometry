@@ -1257,12 +1257,14 @@ fn a_block_fed_over_the_bus_is_not_measured_without_its_feed() {
 /// **A body asked past the strain its material comes back from is a finding.**
 ///
 /// One is a **physical boundary and not a chosen threshold**, which is what makes this different
-/// from every other number in this battery. A structure given no yield strength is linear, and
-/// `pantometry-elastic` documents that limit in as many words: past yield it "returns a displacement that is
-/// arithmetically correct and physically meaningless, and nothing in the answer says which".
+/// from every other number in this battery. A material a structure's `plastic` key does not name
+/// is linear, and `pantometry-elastic` documents that limit in as many words: past yield it
+/// "returns a displacement that is arithmetically correct and physically meaningless, and nothing
+/// in the answer says which".
 ///
 /// The crate knew. Nothing checked a scene against it, and
-/// `25-what-140-kelvin-does-to-the-solder` ships past it in every solder element.
+/// `25-what-140-kelvin-does-to-the-solder` shipped past it in every solder element until its key
+/// made the solder flow — and the copper, which the solder's number had hidden.
 ///
 /// # Against a closed form
 ///

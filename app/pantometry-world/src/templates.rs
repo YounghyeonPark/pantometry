@@ -368,9 +368,9 @@ pub struct Entry {
 
 /// The entries, sorted by kind and then key.
 ///
-/// **Every list in the format, not only the ones a scene uses.** Seventeen lists of objects across
+/// **Every list in the format, not only the ones a scene uses.** Nineteen lists of objects across
 /// four kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use fifteen of them, and `infusions` and `pressed` appear in none. A test holds the shipped
+/// use seventeen of them, and `infusions` and `pressed` appear in none. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -378,7 +378,7 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 18] = [
+pub const ENTRIES: [Entry; 19] = [
     Entry {
         kind: "block",
         key: "contact",
@@ -458,6 +458,11 @@ pub const ENTRIES: [Entry; 18] = [
         kind: "structure",
         key: "held",
         json: r#"{ "face": "z-max", "as": "clamp" }"#,
+    },
+    Entry {
+        kind: "structure",
+        key: "plastic",
+        json: r#"{ "material": "copper", "hardening_mpa": 0.0 }"#,
     },
     Entry {
         kind: "structure",
@@ -617,6 +622,14 @@ pub fn entry_for(kind: &str, key: &str, fit: &Fit) -> Option<String> {
         }
         ("structure", "pressed") => {
             return Some(format!(r#"{{ "face": "{face}", "mpa": 1.0 }}"#));
+        }
+        // The body's own material, which is what a person adding the key means: a material the
+        // body is not made of is refused, and one of its regions is a second click.
+        ("structure", "plastic") => {
+            let own = fit.material.unwrap_or("aluminium");
+            return Some(format!(
+                r#"{{ "material": "{own}", "hardening_mpa": 0.0 }}"#
+            ));
         }
         _ => {}
     }

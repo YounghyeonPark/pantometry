@@ -1610,6 +1610,15 @@ pub enum DomainSpec {
         /// because there is no sensible default for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference_c: Option<f64>,
+        /// The materials of this body that **flow** past their yield strength, and how they
+        /// harden. See [`PlasticSpec`].
+        ///
+        /// Absent, every material is linear however far past yield it is asked to go, which is
+        /// what [`World::past_yield`] then reports. Opt-in and by name, because a stated
+        /// `yield_strength` is not always a plastic one: for a brittle material it is where it
+        /// breaks, and a ceramic that flowed at it would be a different wrong answer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plastic: Vec<PlasticSpec>,
     },
     /// Incompressible flow on a staggered grid — `pantometry-fluid`'s `Channel`.
     ///
@@ -3438,6 +3447,7 @@ impl DomainSpec {
                 pressed,
                 follows,
                 reference_c,
+                plastic,
             } => {
                 if cells.contains(&0) {
                     return Err(format!("{name}: a structure needs at least one element"));
@@ -3560,6 +3570,49 @@ impl DomainSpec {
                         return Err(format!("{name}: {} is not a pressure", pr.mpa));
                     }
                     body.press(face, Pressure::from_si(pr.mpa * 1e6));
+                }
+
+                for (n, spec) in plastic.iter().enumerate() {
+                    let site = format!("{name}/plastic[{n}]");
+                    let substance = palette.get(&site, &spec.material)?;
+                    let strength = substance
+                        .mechanical
+                        .map(|m| m.yield_strength.to_si())
+                        .filter(|s| s.is_finite() && *s > 0.0)
+                        .ok_or_else(|| {
+                            format!(
+                                "{site}: {} states no yield strength, so there is nothing for it \
+                                 to flow past",
+                                substance.name
+                            )
+                        })?;
+                    // Written so a NaN fails it rather than passing.
+                    if !(spec.hardening_mpa >= 0.0 && spec.hardening_mpa.is_finite()) {
+                        return Err(format!(
+                            "{site}: hardening_mpa is {}, and a hardening is a modulus: zero for \
+                             a material that flows at its yield strength and no further, positive \
+                             for one that strengthens as it flows. A negative one softens, which \
+                             this solve cannot follow",
+                            spec.hardening_mpa
+                        ));
+                    }
+                    let yielding = pantometry::elastic::Yield::new(
+                        Pressure::from_si(strength),
+                        Pressure::from_si(spec.hardening_mpa * 1e6),
+                    )
+                    .ok_or_else(|| format!("{site}: not a yield"))?;
+                    if !body.set_yield(elastic_of(&substance, &site)?, yielding) {
+                        return Err(format!(
+                            "{site}: {:?} is not a material this body is made of, so nothing \
+                             would flow. It is made of {}",
+                            spec.material,
+                            std::iter::once(material.as_deref().unwrap_or("aluminium"))
+                                .chain(regions.iter().map(|r| r.material.as_str()))
+                                .map(|m| format!("{m:?}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
                 }
 
                 match (follows, reference_c) {
@@ -4606,6 +4659,27 @@ pub struct HeldSpec {
     /// Clamp or roller.
     #[serde(rename = "as")]
     pub how: Hold,
+}
+
+/// A material of a structure that flows past its yield strength.
+///
+/// ```json
+/// "plastic": [ { "material": "sac305", "hardening_mpa": 0.0 } ]
+/// ```
+///
+/// J2 plasticity with linear isotropic hardening, `pantometry-elastic`'s `Yield`: the material's
+/// own `yield_strength`, and `hardening_mpa` the slope of its strength against its equivalent
+/// plastic strain — zero is a material that flows at its yield strength and no further. No creep
+/// and no rate: a solder above 0.6 of its melting point in kelvin — SAC305 at room temperature —
+/// creeps, and this says what it would do if it did not.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlasticSpec {
+    /// The material, by the name the scene's `materials` or the catalogue gives it. It has to be
+    /// one this body is made of and one that states a yield strength.
+    pub material: String,
+    /// How its strength rises as it flows, in megapascals per unit equivalent plastic strain.
+    pub hardening_mpa: f64,
 }
 
 /// A face of a structure under pressure, in megapascals.
@@ -5852,7 +5926,9 @@ impl World {
         }
 
         world.close_expansion();
-        world.resolve_structures();
+        world
+            .resolve_structures()
+            .map_err(|refused| refused.to_string())?;
         world.refuse_an_impossible_schedule()?;
         Ok(world)
     }
@@ -6121,7 +6197,7 @@ impl World {
         // near a steady state and a 0.5% error on a 60 s run, which is exactly the size of lag that
         // gets read as a physics result.
         self.close_expansion();
-        self.resolve_structures();
+        self.resolve_structures()?;
         Ok(report)
     }
 
@@ -6222,7 +6298,22 @@ impl World {
         Time::from_si(self.elapsed)
     }
 
-    pub(crate) fn resolve_structures(&mut self) {
+    /// Solve every structure at the stress-free strain [`close_expansion`](World::close_expansion)
+    /// just set, and read how far past yield each element is.
+    ///
+    /// **A solve that does not converge is refused, by the structure's name.** It used to be
+    /// ignored: a linear solve converges or the build is broken, so nothing was lost. A body that
+    /// flows is different — its solve is a fixed-point iteration that can run out of passes, and
+    /// with no hardening a body asked to carry more than its limit has no answer at all. Ignored,
+    /// that left the last converged field on screen beside the new temperature, and the run's last
+    /// frame had nothing after it to notice: the block's own step refuses an unconverged solve, but
+    /// only at the *next* window.
+    ///
+    /// The build's call is tested by a dead load past a body's limit. The call after each window
+    /// is held by the lint, `Result` being `must_use`, and not by a test: the block's own step
+    /// solves first at the old strain and refuses there, so an input that only the new strain
+    /// fails to solve has not been found.
+    pub(crate) fn resolve_structures(&mut self) -> Result<(), Violation> {
         let names: Vec<String> = self
             .scene
             .domains
@@ -6236,11 +6327,27 @@ impl World {
             let Some(body) = self.sim.domain_as_mut::<pantometry::elastic::Block>(&name) else {
                 continue;
             };
-            body.solve(1e-10);
+            if !body.solve(1e-10) {
+                return Err(Violation::at(
+                    name.clone(),
+                    format!(
+                        "equilibrium not reached in {} passes, which is how a load past what \
+                         the body can carry looks; the residual it stopped at",
+                        body.iterations()
+                    ),
+                    body.residual(),
+                ));
+            }
             // **How far past its yield the linear model was asked to take each element**, read from
             // the stress the solve just produced. An element's von Mises stress against its own
             // yield strength is the J2 criterion itself, so over one is an element a ductile metal
             // would have yielded in — not, as the free strain was, a bound on what it might carry.
+            //
+            // **For a material that flows, against the strength it has reached.** Each Gauss point
+            // carries at most `σy + H·εp` there, and von Mises is convex, so an element's mean
+            // stress carries at most `σy + H·mean(εp)`: a ratio over one is then a return that
+            // failed, not a load. Against the initial `σy` instead, a hardened element would be
+            // reported past yield for doing what hardening is.
             let Some(limit) = self.yield_strength.get(&name) else {
                 continue;
             };
@@ -6258,6 +6365,17 @@ impl World {
                         if !strength.is_finite() {
                             continue;
                         }
+                        let strength = match (
+                            body.yield_of(body.material_at(i, j, k)),
+                            body.plastic_at(i, j, k),
+                        ) {
+                            (Some(yielding), Some(points)) => {
+                                let mean = points.iter().map(|p| p.equivalent).sum::<f64>()
+                                    / points.len() as f64;
+                                yielding.current_strength(mean).to_si()
+                            }
+                            _ => *strength,
+                        };
                         let ratio = body
                             .stress_at(i, j, k)
                             .map_or(f64::NAN, |s| s.von_mises().to_si())
@@ -6275,6 +6393,7 @@ impl World {
                 }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn close_expansion(&mut self) {
@@ -6335,8 +6454,13 @@ impl World {
     /// model describes; more is one it does not.** `pantometry-elastic` says so in its own words:
     /// a block of a material with no yield strength "is linear until `Block::set_yield` gives it
     /// one, and a linear solve past yield returns a displacement that is arithmetically correct
-    /// and physically meaningless, and nothing in the answer says which." No scene gives a
-    /// structure one yet, so every structure measured here is that linear block.
+    /// and physically meaningless, and nothing in the answer says which."
+    ///
+    /// A material a structure's [`plastic`](DomainSpec::Structure) key names does flow, and is read
+    /// against the strength it has reached, `σy + H·εp` with `εp` its element's mean: von Mises is
+    /// convex, so a mean of stresses each on or inside its own yield surface is inside the mean
+    /// surface, and over one there is a return that failed rather than a load. A scene whose every
+    /// yielding material flows reads at most one, to rounding; scene 25's reads `0.99995`.
     ///
     /// # It was the free strain, and that was a bound
     ///

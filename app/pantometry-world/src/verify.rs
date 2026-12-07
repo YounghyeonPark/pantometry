@@ -112,11 +112,11 @@ pub struct Measured {
     pub span: BTreeMap<(String, &'static str), f64>,
     /// How far past its own yield strain each structure was driven, as `(domain, ratio, element)`.
     ///
-    /// **One is a physical boundary, not a chosen threshold.** A structure given no yield
-    /// strength is linear — `Block::set_yield` exists and no scene calls it yet — and
-    /// `pantometry-elastic` says what that costs: past yield it "returns a displacement that is
-    /// arithmetically correct and physically meaningless, and nothing in the answer says
-    /// which". This is what says which.
+    /// **One is a physical boundary, not a chosen threshold.** A material a structure's `plastic`
+    /// key does not name is linear, and `pantometry-elastic` says what that costs: past yield it
+    /// "returns a displacement that is arithmetically correct and physically meaningless, and
+    /// nothing in the answer says which". This is what says which. A material the key names is
+    /// read against the strength it has reached, and cannot pass one unless its return failed.
     pub past_yield: Vec<(String, f64, [usize; 3])>,
     /// How far short of its own steady state each thermal block stopped, as `(domain, kelvin,
     /// the range its readings covered)`.
@@ -1173,25 +1173,32 @@ pub fn verify_with(scene: &Scene, deep: bool, files: &dyn Parts) -> Result<Batte
     findings.extend(base.anomalies.iter().cloned());
 
     // **A body asked to go where the model cannot follow.** Unlike every other threshold in this
-    // battery, one is not a number anybody chose: a structure given no yield strength is a linear
-    // model, which every structure a scene builds is, and `pantometry-elastic` documents in its
-    // own words that a linear solve past yield "returns a
-    // displacement that is arithmetically correct and physically meaningless, and nothing in the
-    // answer says which". The crate knew its limit; nothing checked a scene against it.
+    // battery, one is not a number anybody chose: a material a structure's `plastic` key does not
+    // name is a linear model, and `pantometry-elastic` documents in its own words that a linear
+    // solve past yield "returns a displacement that is arithmetically correct and physically
+    // meaningless, and nothing in the answer says which". The crate knew its limit; nothing
+    // checked a scene against it.
     //
     // The ratio is each element's von Mises stress against its own yield strength — the J2
     // criterion, which is what a ductile metal yields by. It was the free strain against the yield
     // strain, called an upper bound and reported as "up to"; it was no bound; scene 25's solder
-    // read 5.20 that way and carries 6.44 measured from the stress, because a neighbour can strain
-    // an element further than its own free strain does.
+    // read 5.20 that way and carried 6.44 measured from the stress, while it was linear, because a
+    // neighbour can strain an element further than its own free strain does.
+    //
+    // A material that flows is read against the strength it has reached, and an element whose
+    // points carry one state sits *on* it, to rounding: a hardened bar measured over one by
+    // `1.3e-15`. So the line is one and a thousand times that, or such a body would be named for a
+    // rounding. Not the solve's tolerance: the return is taken at the displacement accepted, so how
+    // near equilibrium the field is does not move a point off its surface.
     for (domain, ratio, at) in &base.past_yield {
-        if ratio.is_nan() || *ratio > 1.0 {
+        if ratio.is_nan() || *ratio > 1.0 + 1e-12 {
             findings.push(format!(
                 "{domain}: an element at {at:?} carries {ratio:.2}x the stress its own material \
-                 comes back from (von Mises against yield strength) — this structure was \
-                 given no yield strength and is linear, so \
-                 past yield it returns a displacement that is arithmetically correct and \
-                 physically meaningless, and nothing else in this report would say which this is"
+                 comes back from (von Mises against yield strength) — a material this structure's \
+                 `plastic` key does not name is linear, so past yield it returns a displacement \
+                 that is arithmetically correct and physically meaningless, and nothing else in \
+                 this report would say which this is; one the key names cannot pass its strength \
+                 unless its return failed"
             ));
         }
     }
@@ -1535,6 +1542,7 @@ impl DomainSpec {
             pressed,
             follows,
             reference_c,
+            plastic,
         } = self
         else {
             return self.clone();
@@ -1557,6 +1565,7 @@ impl DomainSpec {
             pressed: pressed.clone(),
             follows: follows.clone(),
             reference_c: *reference_c,
+            plastic: plastic.clone(),
         }
     }
 
@@ -2172,7 +2181,8 @@ the other two refusals (worst step; not comparable to each other — the first i
             let _ = writeln!(
                 out,
                 "\nyield (each element's von Mises stress against its material's yield \
-                 strength; over 1 is outside the linear model)"
+                 strength, or against the strength it has reached where it flows; over 1 is \
+                 outside the linear model)"
             );
             for (domain, ratio, at) in &self.base.past_yield {
                 let _ = writeln!(out, "  {domain:<14} {ratio:>8.3}x at element {at:?}");
