@@ -553,6 +553,93 @@ impl Block {
         self.invalidate();
     }
 
+    /// Turn a face by `angle` radians about the line through its centre along `about`, and hold
+    /// it there — only the component along the face's normal, so it stays free to slide in its own
+    /// plane and to narrow or widen as the material does. The grip of a bending rig, as
+    /// [`displace`](Block::displace) is the grip of a tensile one. `false`, and nothing changed,
+    /// when `about` is the face's own normal: that is a twist, and a hold of the normal component
+    /// cannot make it.
+    ///
+    /// Each node on the face moves along the normal by `n · (angle · about × (r − c))`, `c` the
+    /// face's centre: the small rotation, linear across the face, so a face turned this way is a
+    /// plane section that stays plane. Positive is right-handed about `about`. It replaces whatever
+    /// held that component before — a roller, a displacement or another turn.
+    ///
+    /// A prism on a roller at one end and turned at the other is **Saint-Venant's pure bending**:
+    /// a uniform moment, no shear, every plane section plane, and with nothing at the sides to stop
+    /// the section changing shape, exactly — elastic or flowing. [`moment`](Block::moment) reads
+    /// what it takes.
+    pub fn turn(&mut self, face: Face, about: crate::Axis, angle: f64) -> bool {
+        let axis = face.axis();
+        if about.index() == axis {
+            return false;
+        }
+        let (nx, ny, nz) = self.nodes;
+        let centre = DVec3::new((nx - 1) as f64, (ny - 1) as f64, (nz - 1) as f64) * self.dx / 2.0;
+        let mut spin = DVec3::ZERO;
+        spin[about.index()] = angle;
+        for (i, j, k) in self.face_nodes(face) {
+            let n = self.node(i, j, k);
+            let at = DVec3::new(i as f64, j as f64, k as f64) * self.dx;
+            self.held[3 * n + axis] = true;
+            self.value[3 * n + axis] = spin.cross(at - centre)[axis];
+        }
+        self.invalidate();
+        true
+    }
+
+    /// The moment about a face's centre of what its supports apply to the body, in newton metres:
+    /// what [`reaction`](Block::reaction) sums as a force, taken about the centre instead. For a
+    /// face held by a [`turn`](Block::turn), the couple the turn takes, along its axis.
+    ///
+    /// The same held components as `reaction` and the same caution: a node on an edge belongs to
+    /// both faces, and a support there is counted by each.
+    pub fn moment(&self, face: Face) -> DVec3 {
+        let (nx, ny, nz) = self.nodes;
+        let centre = DVec3::new((nx - 1) as f64, (ny - 1) as f64, (nz - 1) as f64) * self.dx / 2.0;
+        let mut centre_on_face = centre;
+        centre_on_face[face.axis()] = if face.is_high() {
+            2.0 * centre[face.axis()]
+        } else {
+            0.0
+        };
+        self.support_forces(face)
+            .into_iter()
+            .map(|(at, force)| (at - centre_on_face).cross(force))
+            .fold(DVec3::ZERO, |sum, m| sum + m)
+    }
+
+    /// Each node on a face, where it is and what its supports apply to it: `Ku` less every load
+    /// along a held component, zero along a free one.
+    fn support_forces(&self, face: Face) -> Vec<(DVec3, DVec3)> {
+        // **Every load, not only the applied ones.** A reaction is what a support must supply to
+        // close `Ku = f`, and once a body carries a stress-free strain, `f` has a term the caller
+        // never applied. Reading `self.load` alone made an unresisted expansion — which pushes on
+        // nothing — report 1.1e5 N of reaction, and gave a uniaxially held bar the right magnitude
+        // with the wrong sign.
+        let ku = self.apply(&self.u);
+        let eigen = self.eigen_load();
+        // And a plastic strain is a stress-free strain like any other: the internal force is
+        // `Ku` less both loads. Only for a body that has flowed, so one that has not keeps its bits.
+        let plastic = self.plastic_load(&self.plastic);
+        self.face_nodes(face)
+            .into_iter()
+            .map(|(i, j, k)| {
+                let n = self.node(i, j, k);
+                let mut r = DVec3::ZERO;
+                for a in 0..3 {
+                    if self.held[3 * n + a] {
+                        r[a] = ku[3 * n + a] - self.load[3 * n + a] - eigen[3 * n + a];
+                        if let Some(fp) = &plastic {
+                            r[a] -= fp[3 * n + a];
+                        }
+                    }
+                }
+                (DVec3::new(i as f64, j as f64, k as f64) * self.dx, r)
+            })
+            .collect()
+    }
+
     /// Hold one node completely, to remove a rigid motion a roller set does not.
     pub fn pin(&mut self, i: usize, j: usize, k: usize) {
         let (nx, ny, nz) = self.nodes;
@@ -998,30 +1085,9 @@ impl Block {
     /// The component along the face's own normal is unambiguous, because only that face's roller
     /// holds it. The magnitude is not, and taking one is the mistake this paragraph exists to stop.
     pub fn reaction(&self, face: Face) -> DVec3 {
-        // **Every load, not only the applied ones.** A reaction is what a support must supply to
-        // close `Ku = f`, and once a body carries a stress-free strain, `f` has a term the caller
-        // never applied. Reading `self.load` alone made an unresisted expansion — which pushes on
-        // nothing — report 1.1e5 N of reaction, and gave a uniaxially held bar the right magnitude
-        // with the wrong sign.
-        let ku = self.apply(&self.u);
-        let eigen = self.eigen_load();
-        // And a plastic strain is a stress-free strain like any other: the internal force is
-        // `Ku` less both loads. Only for a body that has flowed, so one that has not keeps its bits.
-        let plastic = self.plastic_load(&self.plastic);
-        let mut out = DVec3::ZERO;
-        for (i, j, k) in self.face_nodes(face) {
-            let n = self.node(i, j, k);
-            for a in 0..3 {
-                if self.held[3 * n + a] {
-                    let mut r = ku[3 * n + a] - self.load[3 * n + a] - eigen[3 * n + a];
-                    if let Some(fp) = &plastic {
-                        r -= fp[3 * n + a];
-                    }
-                    out[a] += r;
-                }
-            }
-        }
-        out
+        self.support_forces(face)
+            .into_iter()
+            .fold(DVec3::ZERO, |sum, (_, force)| sum + force)
     }
 
     /// The reaction normal to a face — the unambiguous component. See [`Block::reaction`].

@@ -23,6 +23,29 @@ protects nothing.
 
 ### Added
 
+- **`Block::turn` and `Block::moment`: a bending rig, and a beam bent to its limit moment.**
+  `turn(face, about, angle)` turns a face about the line through its centre and holds only its
+  normal component — a plane section that stays plane, free to change shape in its own plane —
+  and refuses a turn about the face's own normal, which is a twist; `moment(face)` is the moment
+  of the face's supports about its centre, what `reaction` is as a force. A prism on a roller at
+  one end and turned at the other is Saint-Venant's pure bending, exactly. Checked against the
+  two closed forms bending has in three dimensions: `E I κ`, converging at `h²` from `6.7e-3` at
+  four elements deep to `1.3e-4` at thirty-two; and, with no hardening, the limit moment
+  `σy W D² / 4`, exact by both bounds of limit analysis. Its error at a mesh is
+  `(A + B log₂ n) / n²` — `(M − 3/2 M_y) n²` grew by `0.174` at each doubling from 2 to 16 —
+  and the three-term fit through 4, 8 and 16 elements deep lands on `3/2 M_y` to `5.8e-6`, inside
+  a line of `2e-5` summed from the curvature not yet reached and the next term, where an
+  `h²`-only fit misses by `9e-4`; the same fit predicts the two-deep mesh it was not fitted
+  through to `2.6e-4`. The beam-theory curve between the two is not exact in three dimensions
+  for `ν ≠ ½` — a fibre that has flowed narrows by an amount not linear in its height — and is
+  printed, not held. A perfectly plastic beam under a turned end converges: about 1100 passes
+  from `64 κ_y` to `128 κ_y` at sixteen deep, each doubling of curvature doubling the count.
+  Every face turns about both axes in its plane as the formula says, and a uniform pull has no
+  moment about its face's centre — the check a pure couple, the same about every point, cannot
+  make. Twelve sabotages, eleven caught exactly and one equivalent for the component the rig
+  reads; two of them — the Gauss points read in the wrong order by the plastic load or by the
+  return — pass every uniform state the yield tests drive, and only the beam sees them.
+
 - **`Block::set_yield`: a block that flows past yield.** Every Gauss point of that material
   returns with `Yield::respond` and keeps its plastic strain; each solve is an increment from the
   last accepted state, by the initial-stress method — elastic solves with the plastic strains as
