@@ -73,7 +73,11 @@
 //! temperature factor, stepped backward in time so a hot point that relaxes in microseconds is
 //! stable at any step. Checked against a point held at a constant stress, where the step is exact;
 //! against stress relaxation at a held strain, which converges at first order; and for `n = 1`
-//! against the discrete recurrence it solves exactly. A [`Block`] does not creep yet.
+//! against the discrete recurrence it solves exactly. [`Block::set_creep`] makes a body's material
+//! creep, [`Block::set_temperature`] says how hot each element is, and [`Block::advance`] solves for
+//! the body at the end of a time step, the way a yielding body is solved. Checked against a bar
+//! under a dead load, a bar held at its length, a column with a different temperature in every
+//! element, and the order of a bent beam's relaxation. A material does not yet both yield and creep.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)

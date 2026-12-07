@@ -23,6 +23,30 @@ protects nothing.
 
 ### Added
 
+- **A `Block` creeps.** `Block::set_creep(material, Creep)` makes a material's elements creep,
+  `Block::set_temperature` gives each element its absolute temperature, and
+  `Block::advance(dt, tolerance)` solves for the body at the end of a time step — the
+  initial-stress iteration a yielding body uses, each Gauss point taking `Creep::respond`'s
+  backward-Euler step. `Domain::step` advances a creeping body by its `dt`; a body with nothing
+  that creeps still ignores it, and a step of no time is the solve it was, bit for bit. A
+  creeping body with no temperature is refused a step by name rather than given a default. New
+  readings `peak creep strain` and `creep work`; the creep work is booked in the ledger the way
+  plastic work is, at the mean of each step's start and end stress, which makes the energy kept
+  and the heat add to the loads' work exactly. Checked against a bar under a dead load
+  (Norton's rate exactly, the stretch to 1.2e-10 of `σ/E` after ten steps), a bar held at its
+  length (the recurrence `σ0/(1 + EA'Δt)ᴺ` with the bar's `E`, not a point's `3μ`, no work taken
+  in and every joule it lost booked as heat), a confined column whose elements sit at different
+  temperatures and relax against `k = μ(3λ+2μ)/(λ+2μ)` each at its own Arrhenius rate, and a
+  beam held bent, whose relaxation converges at first order in the step and, in the step's
+  limit, to the plane-section fibre form at second order in the cell (2.7% four elements deep,
+  0.54% eight). A material does not yet both yield and creep: each refuses the other. **Found
+  in review:** the creep work was first booked at the end-of-step stress, the point's own
+  estimate, and a bar relaxing at `EA'Δt = ¼` booked 0.889 of the heat it released, a third at
+  `EA'Δt = 4`, its books calling the rest work taken back out. **Found while sizing it:** under a
+  load the creep must carry, the passes grow with the step — 1433 at `Δt = 64τ`, 3557 at `160τ`,
+  refused at `192τ` — and a hot solder's `τ` is microseconds, so this iteration alone will not
+  carry scene 25's hot leg.
+
 - **`Creep`: Norton power-law creep at one material point.** `Creep::new(A, n, Q)` is
   `dε̄c/dt = A qⁿ exp(−Q/RT)` along the J2 deviator, `n ≥ 1`, refused otherwise by `None`;
   `Creep::respond` steps it by backward Euler, so a hot point that relaxes in microseconds is
@@ -38,7 +62,7 @@ protects nothing.
   NaN at `Δt = 10³⁰ τ`; and the last iterate can sit an ulp past zero, a shear pointing the other
   way, in 6099 of 184800 swept steps. Both are held, and both have a test that fails without the
   line that holds them; the clamp's reset of the creep strain to exactly what relieves the stress
-  moves it by an ulp that no test resolves. A `Block` does not creep yet.
+  moves it by an ulp that no test resolves.
 - **A structure's `plastic` key, and scene 25's solder and copper flow.** `"plastic": [{
   "material": "sac305", "hardening_mpa": 0.0 }]` gives the named materials of a body
   `Block::set_yield` at their own `yield_strength` and the stated hardening. Opt-in and by name,

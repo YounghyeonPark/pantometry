@@ -3,12 +3,12 @@
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
 use pantometry_core::{Domain, Exchange, Kind, Ledger, Reading, ScalarField, Violation};
-use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Time};
+use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Temperature, Time};
 
 use crate::element::{
     hooke, lame, point_weight, stiffness, strain_rows, Formulation, CORNERS, DOF,
 };
-use crate::{Elastic, PlasticStrain, Stress, Yield};
+use crate::{Creep, Elastic, PlasticStrain, Stress, Yield};
 
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
 const ITERATION_BUDGET: usize = 3;
@@ -19,6 +19,28 @@ const PLASTIC_BUDGET: usize = 4096;
 
 /// Eight Gauss points' strain rows, six by twenty-four each. See `element::strain_rows`.
 type Rows = [[[f64; DOF]; 6]; 8];
+
+/// The largest equivalent strain any Gauss point of `state` holds, and its element; a NaN is the
+/// answer at the first element that has one.
+fn peak_equivalent(
+    state: &[[PlasticStrain; 8]],
+    counts: (usize, usize, usize),
+) -> (f64, [usize; 3]) {
+    let (ex, ey, _) = counts;
+    let mut best = (0.0f64, [0usize; 3]);
+    for (e, points) in state.iter().enumerate() {
+        let at = [e % ex, (e / ex) % ey, e / (ex * ey)];
+        for p in points {
+            if p.equivalent.is_nan() {
+                return (f64::NAN, at);
+            }
+            if p.equivalent > best.0 {
+                best = (p.equivalent, at);
+            }
+        }
+    }
+    best
+}
 
 /// One of the six faces of the block.
 ///
@@ -148,6 +170,17 @@ pub struct Block {
     plastic: Vec<[PlasticStrain; 8]>,
     /// Plastic work done on the body by the accepted solves, `∫∫σ:dεp dV`, in joules.
     dissipated: f64,
+    /// Which palette entries creep, and how. One per entry of `materials`.
+    creeps: Vec<Option<Creep>>,
+    /// The accepted creep strain of every element, eight Gauss points each, in the order of
+    /// `plastic`. Kept apart from the plastic strain, because what the two flowed is read apart and
+    /// the strain an element's stress subtracts is their sum. Empty until an entry creeps.
+    crept: Vec<[PlasticStrain; 8]>,
+    /// Creep work done on the body by the accepted steps, `∫∫σ:dεc dV`, in joules.
+    creep_work: f64,
+    /// Absolute temperature per element, in kelvin, which is what a creep rate reads. Empty until
+    /// something says what it is: a creeping body is refused a step rather than given a default.
+    temperature: Vec<f64>,
     /// How many elastic solves the last solve took. One for a body that did not flow.
     iterations: usize,
     residual: f64,
@@ -170,6 +203,21 @@ struct Saved {
     /// rewound would start from a strain the body never reached.
     plastic: Vec<[PlasticStrain; 8]>,
     dissipated: f64,
+    /// And a creeping one's, for the same reason.
+    crept: Vec<[PlasticStrain; 8]>,
+    creep_work: f64,
+    /// An input like `load`, and put back with it.
+    temperature: Vec<f64>,
+}
+
+/// What one pass of the inelastic solve lands on: the plastic and creep states at every Gauss
+/// point, the work each took, and whether any point flowed or crept.
+struct Returned {
+    plastic: Vec<[PlasticStrain; 8]>,
+    crept: Vec<[PlasticStrain; 8]>,
+    plastic_work: f64,
+    creep_work: f64,
+    flowed: bool,
 }
 
 impl Block {
@@ -207,6 +255,10 @@ impl Block {
             rows: None,
             plastic: Vec::new(),
             dissipated: 0.0,
+            creeps: vec![None],
+            crept: Vec::new(),
+            creep_work: 0.0,
+            temperature: Vec::new(),
             iterations: 0,
             residual: f64::INFINITY,
             converged: false,
@@ -286,9 +338,9 @@ impl Block {
     }
 
     /// How palette entry `i` integrates its volume change: the block's formulation, or the mean
-    /// dilatation for an entry that can flow — see [`set_yield`](Block::set_yield).
+    /// dilatation for an entry that can flow or creep — see [`set_yield`](Block::set_yield).
     fn formulation_of(&self, i: usize) -> Formulation {
-        if self.yields[i].is_some() {
+        if self.yields[i].is_some() || self.creeps[i].is_some() {
             Formulation::MeanDilatation
         } else {
             self.formulation
@@ -331,27 +383,164 @@ impl Block {
     /// *estimated* from the rate of contraction is within the tolerance, not that the last
     /// correction was: a fixed point approached at a rate `ρ` is `1/(1 − ρ)` of its last
     /// correction away, and at `ρ = 0.99` the difference is a hundredfold.
+    ///
+    /// `false` too for a material [`set_creep`](Block::set_creep) has made creep: the two are not
+    /// combined at one point yet.
     pub fn set_yield(&mut self, material: Elastic, yielding: Yield) -> bool {
         let Some(index) = self.materials.iter().position(|m| *m == material) else {
             return false;
         };
-        self.yields[index] = Some(yielding);
-        if self.rows.is_none() {
-            self.rows = Some(strain_rows(self.dx, Formulation::MeanDilatation));
+        if self.creeps[index].is_some() {
+            return false;
         }
+        self.yields[index] = Some(yielding);
         if self.plastic.is_empty() {
             self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
         }
-        let (lambda, mu) = material.lame();
+        self.make_inelastic(index);
+        true
+    }
+
+    /// Give palette entry `index` the strain rows and the stiffness an entry that flows needs.
+    fn make_inelastic(&mut self, index: usize) {
+        if self.rows.is_none() {
+            self.rows = Some(strain_rows(self.dx, Formulation::MeanDilatation));
+        }
+        let (lambda, mu) = self.materials[index].lame();
         self.kes[index] = stiffness(self.dx, lambda, mu, Formulation::MeanDilatation);
         self.invalidate();
-        true
     }
 
     /// When `material` yields in this block, if it does.
     pub fn yield_of(&self, material: Elastic) -> Option<Yield> {
         let index = self.materials.iter().position(|m| *m == material)?;
         self.yields[index]
+    }
+
+    /// Let every element of `material` creep by `creep`'s law. `false`, and nothing changed, for a
+    /// material the block is not made of, or one [`set_yield`](Block::set_yield) has made yield —
+    /// the two are not combined at one point yet.
+    ///
+    /// Creep takes time, so it happens only in [`advance`](Block::advance), which solves for the
+    /// body at the end of a time step, and in [`Domain::step`], which advances by the step it is
+    /// given. [`solve`](Block::solve) is a step of no time and leaves the creep strain where it was.
+    /// A creep rate reads the temperature, and a creeping body has none until
+    /// [`set_temperature`](Block::set_temperature) gives it one: until then a step of any time is
+    /// refused, not taken at a default.
+    ///
+    /// # How a step is solved
+    ///
+    /// The way [`set_yield`](Block::set_yield)'s flow is: the elastic stiffness never changes, each
+    /// Gauss point's creep strain is a stress-free strain, and the step at each point is
+    /// [`Creep::respond`]'s backward-Euler step from the creep strain the last accepted step left,
+    /// iterated until the out-of-balance force is gone. And with the same cost: under a load the
+    /// creep must carry, each pass leaves about `(Δt/τ)/(1 + Δt/τ)` of the error, where
+    /// `τ = 1/(3μ n A' qⁿ⁻¹)` is a point's relaxation time at its end-of-step stress — the one
+    /// [`Creep`] describes — so the passes grow in proportion to the step. Measured on a bar under
+    /// a dead load at `n = 5`: 14, 32, 100, 367 and 1433 passes at `Δt` of ¼, 1, 4, 16 and 64 `τ`,
+    /// 3557 at `160τ`, and at `192τ` the budget of 4096 runs out and the step is refused, not
+    /// taken. A hot solder's `τ` is microseconds. Where the body holds the creep back instead — a
+    /// displacement held, a side that cannot move — the structure stiffens against it, the error
+    /// left a pass is bounded whatever the step, and it converges in a handful: a bar held at its
+    /// length took at most eleven passes, measured, at every `Δt` from `τ/4` to `10⁴τ`.
+    ///
+    /// The elements of a creeping material use [`Formulation::MeanDilatation`], for the reason
+    /// `set_yield` gives: creep keeps volume.
+    pub fn set_creep(&mut self, material: Elastic, creep: Creep) -> bool {
+        let Some(index) = self.materials.iter().position(|m| *m == material) else {
+            return false;
+        };
+        if self.yields[index].is_some() {
+            return false;
+        }
+        self.creeps[index] = Some(creep);
+        if self.crept.is_empty() {
+            self.crept = vec![[PlasticStrain::default(); 8]; self.which.len()];
+        }
+        self.make_inelastic(index);
+        true
+    }
+
+    /// How `material` creeps in this block, if it does.
+    pub fn creep_of(&self, material: Elastic) -> Option<Creep> {
+        let index = self.materials.iter().position(|m| *m == material)?;
+        self.creeps[index]
+    }
+
+    /// Set every element's absolute temperature, which is what a creep rate reads. `false`, and
+    /// nothing changed, if any element's is not a positive finite number of kelvin.
+    ///
+    /// Element indices, as [`fill`](Block::fill) takes. A temperature changes no stress — a
+    /// thermal strain is [`stress_free_strain`](Block::stress_free_strain)'s, which this does not
+    /// set — only how fast the next step creeps.
+    pub fn set_temperature(&mut self, field: impl Fn(usize, usize, usize) -> Temperature) -> bool {
+        let (ex, ey, ez) = self.counts;
+        let mut out = Vec::with_capacity(ex * ey * ez);
+        for e_z in 0..ez {
+            for e_y in 0..ey {
+                for e_x in 0..ex {
+                    let t = field(e_x, e_y, e_z).to_si();
+                    if !(t > 0.0 && t.is_finite()) {
+                        return false;
+                    }
+                    out.push(t);
+                }
+            }
+        }
+        self.temperature = out;
+        true
+    }
+
+    /// One element's temperature, or `None` if nothing has set one or the index is outside the
+    /// block.
+    pub fn temperature_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Temperature> {
+        let (ex, ey, ez) = self.counts;
+        if e_x >= ex || e_y >= ey || e_z >= ez {
+            return None;
+        }
+        self.temperature
+            .get(e_x + ex * (e_y + ey * e_z))
+            .map(|t| Temperature::from_si(*t))
+    }
+
+    /// The accepted creep strain of one element's eight Gauss points, in
+    /// [`plastic_at`](Block::plastic_at)'s order. All zero for an element that cannot creep or has
+    /// not; `None` for an index the block does not have.
+    pub fn creep_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<[PlasticStrain; 8]> {
+        let (ex, ey, ez) = self.counts;
+        if e_x >= ex || e_y >= ey || e_z >= ez {
+            return None;
+        }
+        Some(
+            self.crept
+                .get(e_x + ex * (e_y + ey * e_z))
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The largest equivalent creep strain any Gauss point has accepted, and its element, as
+    /// [`peak_plastic_strain`](Block::peak_plastic_strain) reads the plastic one.
+    pub fn peak_creep_strain(&self) -> (f64, [usize; 3]) {
+        peak_equivalent(&self.crept, self.counts)
+    }
+
+    /// The creep work the accepted steps have done on the body, `∫∫σ:dεc dV`: energy that went to
+    /// heat, as [`plastic_work`](Block::plastic_work)'s did.
+    ///
+    /// Each step's is taken at the **mean** of the stress it starts from and the stress it ends at,
+    /// `½(σₙ + σₙ₊₁):Δεc`, and not at the end-of-step stress [`Creep::respond`] reports. A
+    /// linear body's stored energy changes by exactly `½(σₙ + σₙ₊₁):(Δε − Δεc)`, so with this
+    /// the energy kept and the creep work add to `½(σₙ + σₙ₊₁):Δε`, the work the loads and grips
+    /// did across the step, to rounding: a bar held at its length takes no work in however long its
+    /// steps, and its creep work is exactly the energy it lost. Booked at the end-of-step stress
+    /// instead, a held bar relaxing at `n = 1` booked `1/(1 + EA'Δt/2)` of the heat it released —
+    /// a third at `EA'Δt = 4` — and its books called the rest work taken back out.
+    ///
+    /// `σₙ` is the stress at the displacement the step starts from with the stress-free strain it
+    /// ends with, so a change of loads between steps is taken as applied at once, then crept under.
+    pub fn creep_work(&self) -> Energy {
+        Energy::from_si(self.creep_work)
     }
 
     /// How many elastic solves the last [`solve`](Block::solve) took: one for a body that did not
@@ -380,20 +569,7 @@ impl Block {
     /// is the answer at the first element that has one, as in
     /// [`peak_von_mises`](Block::peak_von_mises). `(0, [0, 0, 0])` for a body that has not flowed.
     pub fn peak_plastic_strain(&self) -> (f64, [usize; 3]) {
-        let (ex, ey, _) = self.counts;
-        let mut best = (0.0f64, [0usize; 3]);
-        for (e, points) in self.plastic.iter().enumerate() {
-            let at = [e % ex, (e / ex) % ey, e / (ex * ey)];
-            for p in points {
-                if p.equivalent.is_nan() {
-                    return (f64::NAN, at);
-                }
-                if p.equivalent > best.0 {
-                    best = (p.equivalent, at);
-                }
-            }
-        }
-        best
+        peak_equivalent(&self.plastic, self.counts)
     }
 
     /// The plastic work the accepted solves have done on the body, `∫∫σ:dεp dV`: energy the
@@ -443,6 +619,7 @@ impl Block {
                 let (lambda, mu) = lame(material.youngs_modulus.to_si(), material.poisson_ratio);
                 self.materials.push(material);
                 self.yields.push(None);
+                self.creeps.push(None);
                 self.kes
                     .push(stiffness(self.dx, lambda, mu, self.formulation));
                 (self.materials.len() - 1) as u16
@@ -461,6 +638,9 @@ impl Block {
                         self.which[e] = index;
                         // What the old material had flowed is not the new one's history.
                         if let Some(points) = self.plastic.get_mut(e) {
+                            *points = Default::default();
+                        }
+                        if let Some(points) = self.crept.get_mut(e) {
                             *points = Default::default();
                         }
                         changed += 1;
@@ -621,7 +801,8 @@ impl Block {
         let eigen = self.eigen_load();
         // And a plastic strain is a stress-free strain like any other: the internal force is
         // `Ku` less both loads. Only for a body that has flowed, so one that has not keeps its bits.
-        let plastic = self.plastic_load(&self.plastic);
+        // A creep strain is one too.
+        let plastic = self.plastic_load(&self.plastic, &self.crept);
         self.face_nodes(face)
             .into_iter()
             .map(|(i, j, k)| {
@@ -939,23 +1120,58 @@ impl Block {
         })
     }
 
-    /// The mean of one plastic element's eight accepted plastic strains, or `None` for an element
-    /// whose material cannot flow.
+    /// The mean of one element's eight accepted inelastic strains, or `None` for an element whose
+    /// material can neither flow nor creep.
     fn mean_plastic(&self, e: usize) -> Option<[f64; 6]> {
-        self.yields[self.which[e] as usize]?;
-        let points = self.plastic.get(e)?;
+        let points = self.inelastic(&self.plastic, &self.crept, e)?;
         let mut mean = [0.0f64; 6];
-        for p in points {
-            for (m, s) in mean.iter_mut().zip(&p.strain) {
+        for p in &points {
+            for (m, s) in mean.iter_mut().zip(p) {
                 *m += s;
             }
         }
         Some(mean.map(|m| m / 8.0))
     }
 
+    /// Element `e`'s inelastic strain at each Gauss point in the states `plastic` and `crept`: the
+    /// plastic strain of an entry that yields, the creep strain of one that creeps. `None` for an
+    /// element whose material does neither, so a body that cannot flow solves the system it
+    /// always did; and a state that is only one of the two is that one's own bits, not a sum.
+    fn inelastic(
+        &self,
+        plastic: &[[PlasticStrain; 8]],
+        crept: &[[PlasticStrain; 8]],
+        e: usize,
+    ) -> Option<[[f64; 6]; 8]> {
+        let entry = self.which[e] as usize;
+        let p = self.yields[entry].and_then(|_| plastic.get(e));
+        let c = self.creeps[entry].and_then(|_| crept.get(e));
+        match (p, c) {
+            (None, None) => None,
+            (Some(p), None) => Some(p.map(|x| x.strain)),
+            (None, Some(c)) => Some(c.map(|x| x.strain)),
+            // Not reachable yet: `set_yield` and `set_creep` refuse each other, so no test has
+            // run this arm, and the change that lets one material do both must.
+            (Some(p), Some(c)) => {
+                let mut out = [[0.0f64; 6]; 8];
+                for (o, (a, b)) in out.iter_mut().zip(p.iter().zip(c)) {
+                    for (s, (x, y)) in o.iter_mut().zip(a.strain.iter().zip(&b.strain)) {
+                        *s = x + y;
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+
     /// Whether any element is of a material that can flow.
     fn can_flow(&self) -> bool {
         self.yields.iter().any(Option::is_some)
+    }
+
+    /// Whether any element is of a material that creeps.
+    fn can_creep(&self) -> bool {
+        self.creeps.iter().any(Option::is_some)
     }
 
     /// One element's twenty-four nodal displacements, in [`CORNERS`] order.
@@ -970,22 +1186,29 @@ impl Block {
         out
     }
 
-    /// The nodal load that `state`'s plastic strains apply, `∫B̄ᵀDεp dV` at the Gauss points —
-    /// the eigenstrain load of a strain that is not isotropic. `None` when no point has any, so a
-    /// body that has not flowed solves exactly the system it always did.
-    fn plastic_load(&self, state: &[[PlasticStrain; 8]]) -> Option<Vec<f64>> {
+    /// The nodal load that the inelastic strains of `state` and `crept` apply, `∫B̄ᵀDεp dV` at
+    /// the Gauss points — the eigenstrain load of a strain that is not isotropic. `None` when no
+    /// point has any, so a body that has not flowed solves exactly the system it always did.
+    fn plastic_load(
+        &self,
+        state: &[[PlasticStrain; 8]],
+        crept: &[[PlasticStrain; 8]],
+    ) -> Option<Vec<f64>> {
         let rows = self.rows.as_deref()?;
         let w = point_weight(self.dx);
         let mut out: Option<Vec<f64>> = None;
-        for (e, points) in state.iter().enumerate() {
-            let entry = self.which[e] as usize;
-            if self.yields[entry].is_none() || points.iter().all(|p| p.strain == [0.0; 6]) {
+        for e in 0..self.which.len() {
+            let Some(points) = self.inelastic(state, crept, e) else {
+                continue;
+            };
+            if points.iter().all(|p| *p == [0.0; 6]) {
                 continue;
             }
+            let entry = self.which[e] as usize;
             let (lambda, mu) = self.materials[entry].lame();
             let mut fe = [0.0f64; DOF];
-            for (b, p) in rows.iter().zip(points) {
-                let s = hooke(lambda, mu, &p.strain);
+            for (b, p) in rows.iter().zip(&points) {
+                let s = hooke(lambda, mu, p);
                 for (j, f) in fe.iter_mut().enumerate() {
                     let mut acc = 0.0;
                     for r in 0..6 {
@@ -1007,39 +1230,100 @@ impl Block {
         out
     }
 
-    /// The return at every Gauss point of every element that can flow, for the displacement `u`,
-    /// from the accepted state. The state it lands on, the plastic work that took, and whether any
-    /// point flowed.
-    fn return_all(&self, u: &[f64]) -> (Vec<[PlasticStrain; 8]>, f64, bool) {
-        let mut state = self.plastic.clone();
+    /// The return at every Gauss point of every element that can flow, and the creep step of `dt`
+    /// at every one that creeps, for the displacement `u`, from the accepted state. See
+    /// [`Returned`].
+    ///
+    /// `start` is the displacement the step starts from, the last accepted one, which a creeping
+    /// point's work reads: see [`creep_work`](Block::creep_work).
+    fn return_all(&self, u: &[f64], start: &[f64], dt: f64) -> Returned {
+        let mut out = Returned {
+            plastic: self.plastic.clone(),
+            crept: self.crept.clone(),
+            plastic_work: 0.0,
+            creep_work: 0.0,
+            flowed: false,
+        };
         let Some(rows) = self.rows.as_deref() else {
-            return (state, 0.0, false);
+            return out;
         };
         let w = point_weight(self.dx);
-        let (mut work, mut flowed) = (0.0, false);
-        for (e, points) in state.iter_mut().enumerate() {
+        for e in 0..self.which.len() {
             let entry = self.which[e] as usize;
-            let Some(yielding) = self.yields[entry] else {
+            let (yielding, creep) = (self.yields[entry], self.creeps[entry]);
+            // No time, no creep: the creep strain stays where the last step left it, and a body
+            // that only creeps solves as an elastic one.
+            let creep = creep.filter(|_| dt > 0.0);
+            if yielding.is_none() && creep.is_none() {
                 continue;
-            };
+            }
             let material = self.materials[entry];
             let ue = self.gather(u, e);
+            let us = creep.map(|_| self.gather(start, e));
             let free = self.eigen[e];
-            for (b, point) in rows.iter().zip(points.iter_mut()) {
-                let mut strain = [0.0f64; 6];
-                for (r, s) in strain.iter_mut().enumerate() {
-                    *s = b[r].iter().zip(&ue).map(|(bj, uj)| bj * uj).sum();
+            let (lambda, mu) = material.lame();
+            for (p, b) in rows.iter().enumerate() {
+                let at = |ue: &[f64; DOF]| {
+                    let mut strain = [0.0f64; 6];
+                    for (r, s) in strain.iter_mut().enumerate() {
+                        *s = b[r].iter().zip(ue).map(|(bj, uj)| bj * uj).sum();
+                    }
+                    for s in &mut strain[..3] {
+                        *s -= free;
+                    }
+                    strain
+                };
+                let strain = at(&ue);
+                if let Some(yielding) = yielding {
+                    let point = &mut out.plastic[e][p];
+                    let answer = yielding.respond(material, strain, *point);
+                    *point = answer.plastic;
+                    out.plastic_work += answer.plastic_work.to_si() * w;
+                    out.flowed |= answer.yielded;
                 }
-                for s in &mut strain[..3] {
-                    *s -= free;
+                if let Some(creep) = creep {
+                    let point = &mut out.crept[e][p];
+                    // A temperature that is not positive and finite, or a `dt` that is not, is
+                    // refused before a step is solved; were one to arrive here anyway, the point
+                    // is made NaN, which the out-of-balance force reads as a failed solve.
+                    let t = self.temperature.get(e).copied().unwrap_or(f64::NAN);
+                    match creep.respond(
+                        material,
+                        strain,
+                        *point,
+                        Temperature::from_si(t),
+                        Time::from_si(dt),
+                    ) {
+                        Some(answer) => {
+                            // The work at the mean of the stresses the step starts and ends at,
+                            // `½(σₙ + σₙ₊₁):Δεc`, not the point's own `σₙ₊₁:Δεc`: see `creep_work`.
+                            // Less the creep strain alone, because a creeping material does not
+                            // yet also yield.
+                            let mut elastic = us.as_ref().map_or([f64::NAN; 6], at);
+                            for (s, c) in elastic.iter_mut().zip(&point.strain) {
+                                *s -= c;
+                            }
+                            let begun = hooke(lambda, mu, &elastic);
+                            let at_start: f64 = begun
+                                .iter()
+                                .zip(answer.plastic.strain.iter().zip(&point.strain))
+                                .map(|(s, (after, before))| s * (after - before))
+                                .sum();
+                            *point = answer.plastic;
+                            out.creep_work += 0.5 * (at_start + answer.plastic_work.to_si()) * w;
+                            out.flowed |= answer.yielded;
+                        }
+                        // And flowed, so the solve reads the NaN rather than returning before it
+                        // looks: a point nobody can step is not a point that did not move.
+                        None => {
+                            point.strain = [f64::NAN; 6];
+                            out.flowed = true;
+                        }
+                    }
                 }
-                let answer = yielding.respond(material, strain, *point);
-                *point = answer.plastic;
-                work += answer.plastic_work.to_si() * w;
-                flowed |= answer.yielded;
             }
         }
-        (state, work, flowed)
+        out
     }
 
     /// The largest [von Mises stress](Stress::von_mises) any element carries, and which element.
@@ -1101,26 +1385,27 @@ impl Block {
     /// work is not in it — that went to heat, and [`plastic_work`](Block::plastic_work) has it.
     pub fn strain_energy(&self) -> Energy {
         let without_flow = self.energy_without_flow();
-        let Some(fp) = self.plastic_load(&self.plastic) else {
+        let Some(fp) = self.plastic_load(&self.plastic, &self.crept) else {
             return Energy::from_si(without_flow);
         };
         // With a plastic strain `εp` as well, `½(ε−ε₀−εp)ᵀD(ε−ε₀−εp)` gains `−uᵀfp` and the
         // constant `½εpᵀDεp + ε₀ᵀDεp`, per Gauss point. The second constant is `(3λ+2μ)ε₀·tr εp`
-        // and the flow keeps `tr εp` at rounding, but it is summed rather than assumed.
+        // and the flow keeps `tr εp` at rounding, but it is summed rather than assumed. A creep
+        // strain is the same kind of strain, and `εp` here is the sum of the two.
         let cross: f64 = self.u.iter().zip(&fp).map(|(u, f)| u * f).sum();
         let w = point_weight(self.dx);
         let mut constant = 0.0;
-        for (e, points) in self.plastic.iter().enumerate() {
-            let entry = self.which[e] as usize;
-            if self.yields[entry].is_none() {
+        for e in 0..self.which.len() {
+            let Some(points) = self.inelastic(&self.plastic, &self.crept, e) else {
                 continue;
-            }
+            };
+            let entry = self.which[e] as usize;
             let (lambda, mu) = self.materials[entry].lame();
             let free = self.eigen[e];
-            for p in points {
-                let s = hooke(lambda, mu, &p.strain);
-                let own: f64 = s.iter().zip(&p.strain).map(|(a, b)| a * b).sum();
-                let tr = p.strain[0] + p.strain[1] + p.strain[2];
+            for p in &points {
+                let s = hooke(lambda, mu, p);
+                let own: f64 = s.iter().zip(p).map(|(a, b)| a * b).sum();
+                let tr = p[0] + p[1] + p[2];
                 constant += (0.5 * own + (3.0 * lambda + 2.0 * mu) * free * tr) * w;
             }
         }
@@ -1239,6 +1524,34 @@ impl Block {
 
     /// Solve, spending at most `max_iterations`.
     pub fn solve_within(&mut self, tolerance: f64, max_iterations: usize) -> bool {
+        self.solve_over(tolerance, max_iterations, 0.0)
+    }
+
+    /// Solve for the body at the end of a time step of `dt`, through which every material
+    /// [`set_creep`](Block::set_creep) made creep has crept, at the loads, holds and temperature
+    /// it has now. Returns whether it converged, as [`solve`](Block::solve) does.
+    ///
+    /// For a body with nothing that creeps it **is** `solve`, bit for bit, and so is a `dt` of
+    /// zero for any body. `false`, and nothing changed, for a `dt` that is negative or not finite,
+    /// or for a creeping body that no [`set_temperature`](Block::set_temperature) has given a
+    /// temperature.
+    ///
+    /// Loads and holds are taken as constant through the step, at their values now — the
+    /// backward-Euler statement, first order in `dt` wherever the stress changes within it.
+    pub fn advance(&mut self, dt: Time, tolerance: f64) -> bool {
+        let dt = dt.to_si();
+        if !(dt >= 0.0 && dt.is_finite()) {
+            return false;
+        }
+        if dt > 0.0 && self.can_creep() && self.temperature.is_empty() {
+            return false;
+        }
+        let budget = ITERATION_BUDGET * self.u.len() + 64;
+        self.solve_over(tolerance, budget, dt)
+    }
+
+    /// A solve at the end of a step of `dt`, which nothing but creep reads.
+    fn solve_over(&mut self, tolerance: f64, max_iterations: usize, dt: f64) -> bool {
         // What a solve changes came from outside: the loads and the stress-free strain are both
         // stated by a caller and neither crossed the bus. Counted **here** rather than in `step`,
         // because an application that re-solves between steps — which is what a coupling to a
@@ -1249,20 +1562,21 @@ impl Block {
         // what the body keeps plus what its plastic flow dissipated; counting only the first made
         // a bar stretched past yield and released report no work taken in at all, where its grip
         // had done `σy·εp + H·εp²/2` per unit volume.
-        let before = self.strain_energy().to_si() + self.dissipated;
-        let outcome = if self.can_flow() {
-            self.solve_plastic(tolerance, max_iterations)
+        let before = self.strain_energy().to_si() + self.dissipated + self.creep_work;
+        let outcome = if self.can_flow() || self.can_creep() {
+            self.solve_plastic(tolerance, max_iterations, dt)
         } else {
             self.iterations = 1;
             self.solve_inner(tolerance, max_iterations, self.value.clone(), None)
         };
-        self.received += self.strain_energy().to_si() + self.dissipated - before;
+        self.received += self.strain_energy().to_si() + self.dissipated + self.creep_work - before;
         outcome
     }
 
     /// The work put into the body from outside by every solve so far: what it holds as
     /// [`strain_energy`](Block::strain_energy) plus what its flow dissipated as
-    /// [`plastic_work`](Block::plastic_work), counted as each solve changed them.
+    /// [`plastic_work`](Block::plastic_work) and its creep as [`creep_work`](Block::creep_work),
+    /// counted as each solve changed them.
     ///
     /// A path's work, not a state's: the loads and the stress-free strain are stated by the caller
     /// and none of them crossed a bus, so this is the books' only record of them. For a body loaded
@@ -1278,8 +1592,14 @@ impl Block {
     /// The accepted state changes only when it converges. A solve that runs out of passes leaves
     /// the body's history where the last accepted solve put it, with the last iterate as its
     /// displacement and `converged` false — the same contract as a linear solve that runs out.
-    fn solve_plastic(&mut self, tolerance: f64, max_iterations: usize) -> bool {
-        let mut extra = self.plastic_load(&self.plastic);
+    fn solve_plastic(&mut self, tolerance: f64, max_iterations: usize, dt: f64) -> bool {
+        let mut extra = self.plastic_load(&self.plastic, &self.crept);
+        // Where the step starts, for the creep's work. A yielding body does not read it.
+        let accepted = if self.can_creep() {
+            self.u.clone()
+        } else {
+            Vec::new()
+        };
         let mut start = self.value.clone();
         let mut inner = tolerance;
         let mut previous = f64::NAN;
@@ -1288,13 +1608,13 @@ impl Block {
             if !self.solve_inner(inner, max_iterations, start, extra.as_deref()) {
                 return false;
             }
-            let (state, work, flowed) = self.return_all(&self.u);
-            if pass == 1 && !flowed {
+            let returned = self.return_all(&self.u, &accepted, dt);
+            if pass == 1 && !returned.flowed {
                 // Nothing flowed from the accepted state, so the plastic load just solved with is
                 // this displacement's own and the linear solve is the answer, bits and residual.
                 return true;
             }
-            let next = self.plastic_load(&state);
+            let next = self.plastic_load(&returned.plastic, &returned.crept);
             // The out-of-balance force on the free degrees of freedom, `f − ∫B̄ᵀσ dV`, against
             // the larger of the loads and the internal force — the second because a body held at a
             // prescribed displacement has no loads at all.
@@ -1334,8 +1654,10 @@ impl Block {
             if pass > 1
                 && (relative <= floor || (rate < 1.0 && relative <= (1.0 - rate) * tolerance))
             {
-                self.plastic = state;
-                self.dissipated += work;
+                self.plastic = returned.plastic;
+                self.crept = returned.crept;
+                self.dissipated += returned.plastic_work;
+                self.creep_work += returned.creep_work;
                 self.converged = true;
                 return true;
             }
@@ -1470,8 +1792,33 @@ impl Domain for Block {
         Kind::QuasiStatic
     }
 
-    fn step(&mut self, _t: Time, _dt: Time, _bus: &mut Exchange) -> Result<(), Violation> {
-        if self.solve(1e-10) {
+    /// [`advance`](Block::advance) by `dt`: a solve, and for a body that creeps, a solve at the end
+    /// of `dt` of creep. A creeping body is refused by name a `dt` that is negative or not finite,
+    /// and a step of any time with no temperature.
+    fn step(&mut self, _t: Time, dt: Time, _bus: &mut Exchange) -> Result<(), Violation> {
+        // A body that cannot creep reads no time, as it never did, so no time is refused for it.
+        if !self.can_creep() {
+            if self.solve(1e-10) {
+                return Ok(());
+            }
+            return Err(Violation::at(
+                self.name.clone(),
+                "equilibrium residual",
+                self.residual,
+            ));
+        }
+        let seconds = dt.to_si();
+        if !(seconds >= 0.0 && seconds.is_finite()) {
+            return Err(Violation::at(self.name.clone(), "time step", seconds));
+        }
+        if seconds > 0.0 && self.temperature.is_empty() {
+            return Err(Violation::at(
+                self.name.clone(),
+                "creep temperature",
+                f64::NAN,
+            ));
+        }
+        if self.advance(dt, 1e-10) {
             return Ok(());
         }
         Err(Violation::at(
@@ -1494,8 +1841,14 @@ impl Domain for Block {
         let ledger = Ledger::new()
             .with(quantity::ENERGY, self.strain_energy().to_si())
             .with(quantity::ENERGY, -self.received);
-        if self.can_flow() {
+        let ledger = if self.can_flow() {
             ledger.with(quantity::ENERGY, self.dissipated)
+        } else {
+            ledger
+        };
+        // And a fourth for one that creeps, for the same reason.
+        if self.can_creep() {
+            ledger.with(quantity::ENERGY, self.creep_work)
         } else {
             ledger
         }
@@ -1532,8 +1885,18 @@ impl Domain for Block {
         if peak != 0.0 {
             out.push(Reading::new(&self.name, "free strain", peak, ""));
         }
-        if peak != 0.0 || self.can_flow() {
+        if peak != 0.0 || self.can_flow() || self.can_creep() {
             out.push(Reading::new(&self.name, "work in", self.received, "J"));
+        }
+        // A body that creeps says how far and what it cost, the way one that flows does.
+        if self.can_creep() {
+            out.push(Reading::new(
+                &self.name,
+                "peak creep strain",
+                self.peak_creep_strain().0,
+                "",
+            ));
+            out.push(Reading::new(&self.name, "creep work", self.creep_work, "J"));
         }
         // And only for a body that can flow: a peak of zero there says *did not yield*, which a
         // body with no yield strength has no business saying.
@@ -1550,6 +1913,9 @@ impl Domain for Block {
                 self.dissipated,
                 "J",
             ));
+        }
+        // How many passes the inelastic solve took, which creep makes as many of as flow does.
+        if self.can_flow() || self.can_creep() {
             out.push(Reading::new(
                 &self.name,
                 "plastic iterations",
@@ -1563,7 +1929,7 @@ impl Domain for Block {
     /// The residual says how well the solve converged, not what the body did, and so does how
     /// many passes the plastic solve took. See [`Domain::diagnostics`].
     fn diagnostics(&self) -> &'static [&'static str] {
-        if self.can_flow() {
+        if self.can_flow() || self.can_creep() {
             &["residual", "plastic iterations"]
         } else {
             &["residual"]
@@ -1606,6 +1972,9 @@ impl Domain for Block {
             received: self.received,
             plastic: self.plastic.clone(),
             dissipated: self.dissipated,
+            crept: self.crept.clone(),
+            creep_work: self.creep_work,
+            temperature: self.temperature.clone(),
         }));
     }
 
@@ -1618,10 +1987,17 @@ impl Domain for Block {
             self.received = s.received;
             self.plastic = s.plastic;
             self.dissipated = s.dissipated;
+            self.crept = s.crept;
+            self.creep_work = s.creep_work;
+            self.temperature = s.temperature;
             // A yield strength given after the checkpoint is a property of the body, not of its
             // state, and is kept; the history it needs starts at nothing.
             if self.can_flow() && self.plastic.is_empty() {
                 self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
+            }
+            // And a creep law, the same.
+            if self.can_creep() && self.crept.is_empty() {
+                self.crept = vec![[PlasticStrain::default(); 8]; self.which.len()];
             }
         }
     }
