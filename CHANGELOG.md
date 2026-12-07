@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **`Creep`: Norton power-law creep at one material point.** `Creep::new(A, n, Q)` is
+  `dε̄c/dt = A qⁿ exp(−Q/RT)` along the J2 deviator, `n ≥ 1`, refused otherwise by `None`;
+  `Creep::respond` steps it by backward Euler, so a hot point that relaxes in microseconds is
+  stable at any step. The step is one scalar equation, solved by Newton from zero, which climbs
+  to the root without overshooting and stops when it no longer climbs. Every rate is one
+  `pantometry_core::math::exp` of a sum of logarithms, the same bits on every platform. Checked
+  against a point held at a constant stress, where backward Euler is exact (to 1.1e-15 of the
+  stress); stress relaxation at a held strain against `q = [q0^{1−n} + (n−1)3μA't]^{1/(1−n)}`, at
+  first order, the order's distance from one halving with the step from 0.052 to 0.0009; and for
+  `n = 1` the discrete recurrence `q/(1 + 3μA'Δt)ᴺ`, at steps from a millionth of the relaxation
+  time to `10³⁰` times it. **Found while testing it:** at the bottom of what the trial stress
+  resolves, a Newton iterate can land exactly on zero stress, and the next one divided `0/0` —
+  NaN at `Δt = 10³⁰ τ`; and the last iterate can sit an ulp past zero, a shear pointing the other
+  way, in 6099 of 184800 swept steps. Both are held, and both have a test that fails without the
+  line that holds them; the clamp's reset of the creep strain to exactly what relieves the stress
+  moves it by an ulp that no test resolves. A `Block` does not creep yet.
 - **A structure's `plastic` key, and scene 25's solder and copper flow.** `"plastic": [{
   "material": "sac305", "hardening_mpa": 0.0 }]` gives the named materials of a body
   `Block::set_yield` at their own `yield_strength` and the stated hardening. Opt-in and by name,

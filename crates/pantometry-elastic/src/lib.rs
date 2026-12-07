@@ -67,7 +67,13 @@
 //! body: every Gauss point of that material returns, and the solve iterates elastic solves until
 //! the body is in balance with what it flowed. Both are checked against a tensile bar, a confined
 //! column and unloading; the block also against its grip's load cell and the energy it keeps.
-//! Linear hardening, no kinematic hardening, no creep, no rate.
+//! Linear hardening, no kinematic hardening, no rate.
+//!
+//! **Creep** is [`Creep::respond`] at one material point: Norton's power law with an Arrhenius
+//! temperature factor, stepped backward in time so a hot point that relaxes in microseconds is
+//! stable at any step. Checked against a point held at a constant stress, where the step is exact;
+//! against stress relaxation at a held strain, which converges at first order; and for `n = 1`
+//! against the discrete recurrence it solves exactly. A [`Block`] does not creep yet.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)
@@ -80,12 +86,14 @@ use pantometry_core::Substance;
 use pantometry_units::{Density, Pressure, Velocity};
 
 mod block;
+mod creep;
 mod element;
 mod plastic;
 mod stress;
 mod waves;
 
 pub use block::{Block, Face};
+pub use creep::Creep;
 pub use element::Formulation;
 pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;
