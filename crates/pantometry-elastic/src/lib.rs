@@ -77,7 +77,10 @@
 //! creep, [`Block::set_temperature`] says how hot each element is, and [`Block::advance`] solves for
 //! the body at the end of a time step, the way a yielding body is solved. Checked against a bar
 //! under a dead load, a bar held at its length, a column with a different temperature in every
-//! element, and the order of a bent beam's relaxation. A material does not yet both yield and creep.
+//! element, and the order of a bent beam's relaxation. A material may both yield and creep:
+//! [`Creep::respond_yielding`] solves the two flows of a step together, checked against the
+//! closed forms with no hardening and at `n = 1`, and a body of it against a bar drawn past yield
+//! at a steady rate, held past yield, and hung from a dead load past yield.
 //!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)

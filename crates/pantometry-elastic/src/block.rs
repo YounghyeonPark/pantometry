@@ -8,7 +8,7 @@ use pantometry_units::{Energy, Force, Length, LengthVec, Pressure, Temperature, 
 use crate::element::{
     hooke, lame, point_weight, stiffness, strain_rows, Formulation, CORNERS, DOF,
 };
-use crate::{Creep, Elastic, PlasticStrain, Stress, Yield};
+use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
 const ITERATION_BUDGET: usize = 3;
@@ -384,15 +384,12 @@ impl Block {
     /// correction was: a fixed point approached at a rate `ρ` is `1/(1 − ρ)` of its last
     /// correction away, and at `ρ = 0.99` the difference is a hundredfold.
     ///
-    /// `false` too for a material [`set_creep`](Block::set_creep) has made creep: the two are not
-    /// combined at one point yet.
+    /// A material that also [creeps](Block::set_creep) takes both flows in one step at each point:
+    /// see [`Creep::respond_yielding`].
     pub fn set_yield(&mut self, material: Elastic, yielding: Yield) -> bool {
         let Some(index) = self.materials.iter().position(|m| *m == material) else {
             return false;
         };
-        if self.creeps[index].is_some() {
-            return false;
-        }
         self.yields[index] = Some(yielding);
         if self.plastic.is_empty() {
             self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
@@ -418,8 +415,8 @@ impl Block {
     }
 
     /// Let every element of `material` creep by `creep`'s law. `false`, and nothing changed, for a
-    /// material the block is not made of, or one [`set_yield`](Block::set_yield) has made yield —
-    /// the two are not combined at one point yet.
+    /// material the block is not made of. A material that also [yields](Block::set_yield) takes
+    /// both flows in one step at each point: see [`Creep::respond_yielding`].
     ///
     /// Creep takes time, so it happens only in [`advance`](Block::advance), which solves for the
     /// body at the end of a time step, and in [`Domain::step`], which advances by the step it is
@@ -432,7 +429,8 @@ impl Block {
     ///
     /// The way [`set_yield`](Block::set_yield)'s flow is: the elastic stiffness never changes, each
     /// Gauss point's creep strain is a stress-free strain, and the step at each point is
-    /// [`Creep::respond`]'s backward-Euler step from the creep strain the last accepted step left,
+    /// [`Creep::respond`]'s backward-Euler step from the creep strain the last accepted step left —
+    /// [`Creep::respond_yielding`]'s, for a material that also yields —
     /// iterated until the out-of-balance force is gone. And with the same cost: under a load the
     /// creep must carry, each pass leaves about `(Δt/τ)/(1 + Δt/τ)` of the error, where
     /// `τ = 1/(3μ n A' qⁿ⁻¹)` is a point's relaxation time at its end-of-step stress — the one
@@ -450,9 +448,6 @@ impl Block {
         let Some(index) = self.materials.iter().position(|m| *m == material) else {
             return false;
         };
-        if self.yields[index].is_some() {
-            return false;
-        }
         self.creeps[index] = Some(creep);
         if self.crept.is_empty() {
             self.crept = vec![[PlasticStrain::default(); 8]; self.which.len()];
@@ -1150,8 +1145,7 @@ impl Block {
             (None, None) => None,
             (Some(p), None) => Some(p.map(|x| x.strain)),
             (None, Some(c)) => Some(c.map(|x| x.strain)),
-            // Not reachable yet: `set_yield` and `set_creep` refuse each other, so no test has
-            // run this arm, and the change that lets one material do both must.
+            // A material that both yields and creeps.
             (Some(p), Some(c)) => {
                 let mut out = [[0.0f64; 6]; 8];
                 for (o, (a, b)) in out.iter_mut().zip(p.iter().zip(c)) {
@@ -1274,9 +1268,46 @@ impl Block {
                     strain
                 };
                 let strain = at(&ue);
+                // A material that creeps carries its creep strain into a step of no time as a
+                // stress-free strain; one that does not has none.
+                let held = self.creeps[entry]
+                    .and_then(|_| self.crept.get(e))
+                    .map(|c| c[p]);
+                if let (Some(yielding), Some(creep)) = (yielding, creep) {
+                    let t = self.temperature.get(e).copied().unwrap_or(f64::NAN);
+                    let before = (out.plastic[e][p], out.crept[e][p]);
+                    match creep.respond_yielding(
+                        yielding,
+                        material,
+                        strain,
+                        before,
+                        Temperature::from_si(t),
+                        Time::from_si(dt),
+                    ) {
+                        Some((flowed, answer)) => {
+                            out.plastic[e][p] = flowed.plastic;
+                            out.plastic_work += flowed.plastic_work.to_si() * w;
+                            out.creep_work +=
+                                self.creep_at_mean(&us, &at, before, &answer, lambda, mu) * w;
+                            out.crept[e][p] = answer.plastic;
+                            out.flowed |= flowed.yielded || answer.yielded;
+                        }
+                        None => {
+                            out.crept[e][p].strain = [f64::NAN; 6];
+                            out.flowed = true;
+                        }
+                    }
+                    continue;
+                }
                 if let Some(yielding) = yielding {
                     let point = &mut out.plastic[e][p];
-                    let answer = yielding.respond(material, strain, *point);
+                    let mut elastic = strain;
+                    if let Some(held) = held {
+                        for (s, c) in elastic.iter_mut().zip(&held.strain) {
+                            *s -= c;
+                        }
+                    }
+                    let answer = yielding.respond(material, elastic, *point);
                     *point = answer.plastic;
                     out.plastic_work += answer.plastic_work.to_si() * w;
                     out.flowed |= answer.yielded;
@@ -1295,22 +1326,10 @@ impl Block {
                         Time::from_si(dt),
                     ) {
                         Some(answer) => {
-                            // The work at the mean of the stresses the step starts and ends at,
-                            // `½(σₙ + σₙ₊₁):Δεc`, not the point's own `σₙ₊₁:Δεc`: see `creep_work`.
-                            // Less the creep strain alone, because a creeping material does not
-                            // yet also yield.
-                            let mut elastic = us.as_ref().map_or([f64::NAN; 6], at);
-                            for (s, c) in elastic.iter_mut().zip(&point.strain) {
-                                *s -= c;
-                            }
-                            let begun = hooke(lambda, mu, &elastic);
-                            let at_start: f64 = begun
-                                .iter()
-                                .zip(answer.plastic.strain.iter().zip(&point.strain))
-                                .map(|(s, (after, before))| s * (after - before))
-                                .sum();
+                            let before = (PlasticStrain::default(), *point);
+                            out.creep_work +=
+                                self.creep_at_mean(&us, &at, before, &answer, lambda, mu) * w;
                             *point = answer.plastic;
-                            out.creep_work += 0.5 * (at_start + answer.plastic_work.to_si()) * w;
                             out.flowed |= answer.yielded;
                         }
                         // And flowed, so the solve reads the NaN rather than returning before it
@@ -1324,6 +1343,35 @@ impl Block {
             }
         }
         out
+    }
+
+    /// The creep work of one point's step per unit volume, at the mean of the stresses the step
+    /// starts and ends at, `½(σₙ + σₙ₊₁):Δεc`, not the point's own `σₙ₊₁:Δεc`: see
+    /// [`creep_work`](Block::creep_work). `before` is the point's plastic and creep strain at the
+    /// start, both subtracted from the strain at `start` for `σₙ`; `answer` is the creep half.
+    fn creep_at_mean(
+        &self,
+        start: &Option<[f64; DOF]>,
+        at: &impl Fn(&[f64; DOF]) -> [f64; 6],
+        before: (PlasticStrain, PlasticStrain),
+        answer: &PointResponse,
+        lambda: f64,
+        mu: f64,
+    ) -> f64 {
+        let mut elastic = start.as_ref().map_or([f64::NAN; 6], at);
+        for (s, (p, c)) in elastic
+            .iter_mut()
+            .zip(before.0.strain.iter().zip(&before.1.strain))
+        {
+            *s -= p + c;
+        }
+        let begun = hooke(lambda, mu, &elastic);
+        let at_start: f64 = begun
+            .iter()
+            .zip(answer.plastic.strain.iter().zip(&before.1.strain))
+            .map(|(s, (after, before))| s * (after - before))
+            .sum();
+        0.5 * (at_start + answer.plastic_work.to_si())
     }
 
     /// The largest [von Mises stress](Stress::von_mises) any element carries, and which element.

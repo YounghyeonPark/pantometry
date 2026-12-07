@@ -23,6 +23,23 @@ protects nothing.
 
 ### Added
 
+- **A material both yields and creeps.** `Creep::respond_yielding(yielding, material, strain,
+  (plastic, crept), temperature, dt)` takes one backward-Euler step of both flows at a point,
+  solved together rather than one after the other: both run along the deviator, so the step
+  ends at one stress `q` with `q = q_tr − 3μ(Δp + Δc)`, `Δc = Δt A' qⁿ`, and either no plastic
+  flow inside the surface or `q = R + HΔp` on it — one equation in `q`, convex, which Newton
+  descends from the creep-alone stress without overshooting. Where the creep alone ends inside
+  the surface it is `Creep::respond`, bit for bit, and a step of no time is `Yield::respond`
+  with the creep strain stress-free. `Block::set_yield` and `Block::set_creep` no longer refuse
+  each other, in either order. Checked at a point against `q = σy` and `Δc = Δt A' σyⁿ` with no
+  hardening — creeping first and returning after would have taken 7.27 times that at `n = 5` —
+  and the one-fraction
+  closed form at `n = 1`; in a body against a bar drawn past yield at a steady rate, pinned at
+  `σy` and creeping at its rate with the plastic work and creep work each `σy` times its strain;
+  a bar drawn past yield and held, relaxing along `σ0/(1 + EA'Δt)ᴺ` with its plastic strain
+  unmoved; and a bar hung from a dead load past yield, which flows once and then creeps at
+  Norton's rate.
+
 - **A `Block` creeps.** `Block::set_creep(material, Creep)` makes a material's elements creep,
   `Block::set_temperature` gives each element its absolute temperature, and
   `Block::advance(dt, tolerance)` solves for the body at the end of a time step — the
@@ -39,7 +56,7 @@ protects nothing.
   temperatures and relax against `k = μ(3λ+2μ)/(λ+2μ)` each at its own Arrhenius rate, and a
   beam held bent, whose relaxation converges at first order in the step and, in the step's
   limit, to the plane-section fibre form at second order in the cell (2.7% four elements deep,
-  0.54% eight). A material does not yet both yield and creep: each refuses the other. **Found
+  0.54% eight). **Found
   in review:** the creep work was first booked at the end-of-step stress, the point's own
   estimate, and a bar relaxing at `EA'Δt = ¼` booked 0.889 of the heat it released, a third at
   `EA'Δt = 4`, its books calling the rest work taken back out. **Found while sizing it:** under a

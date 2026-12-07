@@ -806,17 +806,9 @@ fn what_cannot_creep_is_refused() {
     let other = Elastic::aluminium_6061();
     assert!(!b.set_creep(other, creep));
     assert_eq!(b.creep_of(other), None);
-    // One that yields cannot also creep, and one that creeps cannot also yield — not yet.
-    let metal = Yield::new(Pressure::from_si(3e7), Pressure::from_si(0.0)).expect("a yield");
-    let mut y = b.clone();
-    assert!(y.set_yield(solder(), metal));
-    assert!(!y.set_creep(solder(), creep));
-    assert_eq!(y.creep_of(solder()), None);
     assert_eq!(b.diagnostics(), &["residual"]);
     assert!(b.set_creep(solder(), creep));
     assert_eq!(b.creep_of(solder()), Some(creep));
-    assert!(!b.set_yield(solder(), metal));
-    assert_eq!(b.yield_of(solder()), None);
     // No temperature: a solve is fine, a step of time is not, and the domain names why.
     assert_eq!(b.temperature_at(0, 0, 0), None);
     assert!(b.advance(Time::from_si(0.0), TOL));
