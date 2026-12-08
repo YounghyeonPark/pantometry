@@ -23,6 +23,16 @@ protects nothing.
 
 ### Added
 
+- **`Solid3D::set_dissipation`: a running block's watts can change.** `dissipating` was a
+  builder, so a die could not be switched on or off once a block was stepping, and a power
+  cycle had no way to be written. The setter is the builder's rules — the spread, the void
+  cells it replaces by nothing, the watts that are not a number the next step refuses by the
+  cell they were asked of — and `dissipating` is it and the rebuild. It rebuilds nothing,
+  because nothing the rebuild derives reads a source: a block given its watts before its first
+  step steps to the builder's bits, film, two materials and void included. An isolated block
+  switched through four stages holds `Σ Pₛ tₛ` to `3.9e-14`, and off after a uniform stage
+  leaves every cell's bits where they were.
+
 - **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
   the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
   Syed's SnAgCu constant, `0.0019` per MPa and `k = 1` (ECTC 2004, traced to three sources that

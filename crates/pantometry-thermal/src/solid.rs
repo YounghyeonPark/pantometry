@@ -1020,14 +1020,14 @@ pub struct Solid3D {
     /// out at a face; this puts it in at a region.
     source: Vec<f64>,
     /// The first cell whose source is not a number of watts, and that number, if any is — found
-    /// by [`Solid3D::dissipating`], the one place a source is written, so a step pays nothing to
+    /// by [`Solid3D::set_dissipation`], the one place a source is written, so a step pays nothing to
     /// refuse it. See `input_fault`.
     bad_source: Option<(usize, f64)>,
     /// The first source that was not a number of watts and selected no cell at all, which has no
     /// cell to be kept in and which no later source can write over. See `input_fault`.
     unplaced_source: Option<f64>,
     /// The cells whose source takes heat out, in order: with the bus, the only way a step within
-    /// its limit can take a cell below absolute zero. Found by [`Solid3D::dissipating`].
+    /// its limit can take a cell below absolute zero. Found by [`Solid3D::set_dissipation`].
     sinks: Vec<usize>,
     /// Whether a cell's temperature was set since a step last read every one — by the
     /// constructor, `set_temperature`, `deposit`, `set_melted_fraction`, `release_mode` or a
@@ -4709,11 +4709,38 @@ impl Solid3D {
     /// over. A void cell is left them rather than nothing for that. `NaN`, `+∞` or `−∞` asked
     /// only of an emptied cell, or of no cell, answered `Ok` from both and generated nothing,
     /// filled after or not, where the same watts asked of one solid cell more were refused.
+    ///
+    /// [`set_dissipation`](Solid3D::set_dissipation) is the same thing on a block already
+    /// running.
     pub fn dissipating(
         mut self,
         watts: f64,
         where_: impl Fn(usize, usize, usize) -> bool,
     ) -> Solid3D {
+        self.set_dissipation(watts, where_);
+        self.resolve();
+        self
+    }
+
+    /// [`dissipating`](Solid3D::dissipating) on a block that is already running: generate `watts`
+    /// spread evenly over the solid cells `where_` selects from the next step on, replacing what
+    /// those cells generated before.
+    ///
+    /// What a load profile needs — a die switched on and off, a duty cycle, a power cycle — and
+    /// the one copy of the rules: the spread, the void cells it replaces by nothing, and the watts
+    /// that are not a number, which the next [`step`](Domain::step) refuses by the cell they were
+    /// asked of. `dissipating` is this and the rebuild every builder ends with; this rebuilds
+    /// nothing, because nothing the rebuild derives reads a source, and a block given its watts
+    /// here before its first step steps to the same bits as one built with them.
+    ///
+    /// The cells it does not select keep what they generated: switching one die of two off is
+    /// `0.0` over that die's cells.
+    ///
+    /// A sink given here is answered for from the next step on, as one built in is: a step it
+    /// would take a cell below absolute zero is refused by that cell. And watts that are not a
+    /// number asked of **no cell** have no cell to be written over in, so a block given them
+    /// refuses every step after, as a block built with them refuses its first.
+    pub fn set_dissipation(&mut self, watts: f64, where_: impl Fn(usize, usize, usize) -> bool) {
         let (nx, ny, nz) = self.counts;
         let mut chosen = Vec::new();
         let mut asked = false;
@@ -4756,8 +4783,6 @@ impl Solid3D {
         self.sinks = (0..self.source.len())
             .filter(|&c| self.source[c] < 0.0)
             .collect();
-        self.resolve();
-        self
     }
 
     /// How many **solid** cells a predicate selects.
