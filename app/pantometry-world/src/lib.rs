@@ -217,7 +217,8 @@ pub struct Scene {
     ///
     /// ```json
     /// "stages": {
-    ///   "pump": [ { "at_s": 0.0, "bar": 3.0 }, { "at_s": 5.0, "bar": 9.0 } ]
+    ///   "pump": [ { "at_s": 0.0, "bar": 3.0 }, { "at_s": 5.0, "bar": 9.0 } ],
+    ///   "die": [ { "at_s": 30.0, "watts": 0.0 }, { "at_s": 60.0, "watts": 45.0 } ]
     /// }
     /// ```
     ///
@@ -297,12 +298,25 @@ pub struct ProbeSpec {
 /// ```
 ///
 /// Exactly **one** of the drive fields is set, and it has to be the one that domain's kind takes:
-/// `watts` for a heater, `volts` for a conductor, `bar` for a puck. A `volts` on a heater is
-/// refused naming `watts` rather than ignored, because a stage that silently did nothing is a
-/// load profile that reads as applied and is not — which is this format's oldest failure shape.
+/// `watts` for a heater or a block, `volts` for a conductor, `bar` for a puck. A `volts` on a
+/// heater is refused naming `watts` rather than ignored, because a stage that silently did nothing
+/// is a load profile that reads as applied and is not — which is this format's oldest failure
+/// shape.
 ///
 /// The drive the domain declares runs until the first stage. A stage at `0.0` therefore overrides
 /// it immediately, and one at `5.0` leaves the declared value in force for five seconds.
+///
+/// # A block's watts
+///
+/// A block's stage sets the watts of its one [`dissipation`](DomainSpec::Block) entry, spread over
+/// that entry's box as the builder spreads them: a die under a duty cycle. Below zero is a sink,
+/// as the entry's own watts may be; a heater's stage below zero is refused. A staged block is
+/// refused by name when it has no entry or several (a stage names one number of watts), when it
+/// runs on the accelerator (which copies the source once, when it is built), when it is cut (a cut
+/// block's source is fixed when it is cut), and when its entry declares 0 W — a block reports
+/// `generated` from the first watts it is given, so one declared off and staged on would gain a
+/// reading mid-run, and a table that takes its columns from the first frame would put every later
+/// value a column early. Declare the watts it runs at and stage `0` at `0.0` to start it off.
 ///
 /// # Every `at_s` lands on a step
 ///
@@ -315,7 +329,8 @@ pub struct ProbeSpec {
 pub struct StageSpec {
     /// When this drive takes effect, in seconds from the start of the run.
     pub at_s: f64,
-    /// Element, beam or lamp power, for a `heater`.
+    /// Element, beam or lamp power, for a `heater`; the watts of its one `dissipation` box, for a
+    /// `block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watts: Option<f64>,
     /// Terminal voltage, for a `conductor`.
@@ -606,7 +621,7 @@ impl Scene {
     /// neither is something a load profile turns up or down.
     fn drive_of(spec: &DomainSpec) -> Option<&'static str> {
         match spec {
-            DomainSpec::Heater { .. } => Some("watts"),
+            DomainSpec::Heater { .. } | DomainSpec::Block { .. } => Some("watts"),
             DomainSpec::Conductor { .. } => Some("volts"),
             DomainSpec::Puck { .. } => Some("bar"),
             _ => None,
@@ -654,9 +669,49 @@ impl Scene {
             let Some(field) = Scene::drive_of(spec) else {
                 return Err(format!(
                     "stages names {who:?}, which has no drive to change. A load profile applies \
-                     to a heater (watts), a conductor (volts) or a puck (bar)"
+                     to a heater or a block (watts), a conductor (volts) or a puck (bar)"
                 ));
             };
+            // **A block a stage cannot drive**, refused before its stages are read: each of these
+            // would otherwise be a stage that did nothing or did it somewhere else.
+            if let DomainSpec::Block {
+                device,
+                surface,
+                dissipation,
+                ..
+            } = spec
+            {
+                if dissipation.len() != 1 {
+                    return Err(format!(
+                        "{who}: a stage sets a block's watts over the box of its one \
+                         `dissipation` entry, and it has {}. State exactly one",
+                        dissipation.len()
+                    ));
+                }
+                if *device != Device::Cpu {
+                    return Err(format!(
+                        "{who}: a staged block runs on the cpu — the accelerator copies a block's \
+                         source once, when it is built, so a stage would change a copy it never \
+                         reads"
+                    ));
+                }
+                if *surface == Surface::Cut {
+                    return Err(format!(
+                        "{who}: a cut block's source is fixed when it is cut, so a stage cannot \
+                         change it; leave `surface` at \"staircase\" to stage it"
+                    ));
+                }
+                if dissipation.first().is_some_and(|e| e.watts == 0.0) {
+                    return Err(format!(
+                        "{who}: a staged block declares 0 W, and a block reports `generated` from \
+                         the first watts it is given, so the reading would appear mid-run and a \
+                         table that takes its columns from the first frame would put every later \
+                         value a column early. Declare the watts it runs at and stage 0 at 0 s \
+                         to start it off"
+                    ));
+                }
+            }
+            let is_heater = matches!(spec, DomainSpec::Heater { .. });
             if profile.is_empty() {
                 return Err(format!(
                     "{who}: a stages entry with nothing in it is a profile that says nothing; \
@@ -681,8 +736,9 @@ impl Scene {
                     return Err(format!("{who}: a stage sets {field} to {value}"));
                 }
                 // A heater turned below zero was turned off, and its tank kept what it had left:
-                // a source takes nothing out. Volts below zero are the other polarity.
-                if field == "watts" && value < 0.0 {
+                // a source takes nothing out. Volts below zero are the other polarity, and a
+                // block's watts below zero are a sink, as its `dissipation` entry's may be.
+                if is_heater && value < 0.0 {
                     return Err(format!(
                         "{who}: a stage sets watts to {value}, and a heater's power must be zero \
                          or more — a source takes nothing out, which a block's dissipation below \
@@ -1534,6 +1590,9 @@ pub enum DomainSpec {
         /// it, which is the only choice that adds no information and the wrong answer for a die,
         /// a winding, a brake disc or a laser absorber. All of them dissipate *somewhere*, and
         /// the gradient between there and the heatsink is the question.
+        ///
+        /// A block with exactly one entry, not 0 W, on the cpu and not cut can have its watts
+        /// changed while it runs by a [`stages`](Scene::stages) profile — see [`StageSpec`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dissipation: Vec<DissipationSpec>,
         /// Interior faces that carry a **contact resistance** — a bolted joint, a thermal
@@ -4962,6 +5021,9 @@ pub struct WallsSpec {
 ///
 /// Boxes may overlap. Later wins, the same last-writer rule `regions` and `parts` follow, because
 /// two files saying the same thing have to mean the same thing.
+///
+/// The watts stated are the ones the block runs at until a [`stages`](Scene::stages) profile
+/// changes them, which a block with this as its only entry may have — see [`StageSpec`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DissipationSpec {
@@ -6386,7 +6448,10 @@ impl World {
         let slack = 1e-9 * self.scene.duration_s.max(1.0);
         let now = self.elapsed + slack;
         // Collected because applying reaches `self.sim` mutably while `self.scene` is borrowed.
-        let mut profile: Vec<(String, f64, &'static str)> = Vec::new();
+        // A block's stage carries the box its one `dissipation` entry names, read off the scene
+        // the world was built from — the refined one, under `verify`'s sweep.
+        type Box3 = Option<([usize; 3], [usize; 3])>;
+        let mut profile: Vec<(String, f64, &'static str, Box3)> = Vec::new();
         for (who, stages) in &self.scene.stages {
             let done = self.staged.get(who).copied().unwrap_or(0);
             let mut next = done;
@@ -6400,15 +6465,36 @@ impl World {
             // three stages in one step means the third, and setting all three in order would put
             // the same value there after two wasted solves.
             if let Some((field, value)) = stages[next - 1].drive() {
-                profile.push((who.clone(), value, field));
+                let at = self.scene.domains.iter().find_map(|d| match d {
+                    DomainSpec::Block {
+                        name, dissipation, ..
+                    } if name == who => dissipation.first().map(|e| (e.from, e.to)),
+                    _ => None,
+                });
+                profile.push((who.clone(), value, field, at));
             }
             self.staged.insert(who.clone(), next);
         }
-        for (who, value, field) in profile {
+        for (who, value, field, at) in profile {
             match field {
                 "watts" => {
                     if let Some(h) = self.sim.domain_as_mut::<crate::heater::Heater>(&who) {
                         h.set_watts(value);
+                    } else if let (Some(block), Some((from, to))) = (
+                        self.sim.domain_as_mut::<pantometry::thermal::Solid3D>(&who),
+                        at,
+                    ) {
+                        block.set_dissipation(value, |i, j, k| {
+                            let p = [i, j, k];
+                            (0..3).all(|a| p[a] >= from[a] && p[a] < to[a])
+                        });
+                    } else {
+                        // Loud for the reason the `_` below is: a heater or a staircase block on
+                        // the cpu is all `check_stages` lets through, and a stage that found
+                        // neither would be a profile that reads as applied and is not.
+                        unreachable!(
+                            "a watts stage on {who:?}, which is neither a heater nor a block"
+                        )
                     }
                 }
                 "volts" => {
@@ -6417,11 +6503,15 @@ impl World {
                         .domain_as_mut::<pantometry::electrical::Conductor>(&who)
                     {
                         c.set_drive(pantometry::units::Voltage::v(value));
+                    } else {
+                        unreachable!("a volts stage on {who:?}, which is not a conductor")
                     }
                 }
                 "bar" => {
                     if let Some(p) = self.sim.domain_as_mut::<pantometry::porous::Puck>(&who) {
                         p.set_drive(pantometry::units::Pressure::from_si(value * 1e5));
+                    } else {
+                        unreachable!("a bar stage on {who:?}, which is not a puck")
                     }
                 }
                 // Unreachable: `check_stages` refuses any other spelling, and refuses a stage on

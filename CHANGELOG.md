@@ -36,6 +36,19 @@ protects nothing.
   `readings_csv`, which takes its columns from the first frame, would have written every later
   value a column early. A block that has been given watts now keeps reporting it.
 
+- **A scene's `stages` can drive a block's watts.** A die under a duty cycle is what a load
+  profile is for, and a block's `dissipation` is how a die is written; a profile reached a
+  heater on the bus and not the die. A block's stage now sets the watts of its one
+  `dissipation` box through `set_dissipation`, below zero a sink as the entry's own may be,
+  where a heater's stage below zero is still refused. Refused by name: a staged block with no
+  entry or several, on the accelerator (which copies the source once), cut (its source is
+  fixed when it is cut), and declared at 0 W, which would gain `generated` mid-run. **Found
+  while writing it:** the stage that set a heater's watts did nothing, silently, when the
+  domain it named was not a heater, and a `volts` or `bar` stage the same on a domain not a
+  conductor or a puck; all three are loud now. A die at 5 W switched to 0, 20 and -4 W
+  generates 25, 25, 125 and 105 J at the frames that close each stage, the labels the same
+  in every frame, and the same 105 J on the grid the resolution sweep refines it to.
+
 - **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
   the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
   Syed's SnAgCu constant, `0.0019` per MPa and `k = 1` (ECTC 2004, traced to three sources that
