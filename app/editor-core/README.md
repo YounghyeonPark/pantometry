@@ -72,7 +72,7 @@ catalogue plus whatever the scene declared. Nothing in the editor lists a set of
 
 **An entry is added, copied and taken out.** A list's row has `+ <list>`, which adds the starting
 entry the format keeps for it — `pantometry_world::templates::ENTRIES`, one for each of the
-seventeen lists of objects the format has — and a domain's row offers the lists it does not hold
+twenty lists of objects the format has — and a domain's row offers the lists it does not hold
 yet. An entry's row has `duplicate` and `delete`. A copy of a named node is renamed, `winding 2`,
 for the reason a second domain of a kind is.
 

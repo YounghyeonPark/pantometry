@@ -368,9 +368,9 @@ pub struct Entry {
 
 /// The entries, sorted by kind and then key.
 ///
-/// **Every list in the format, not only the ones a scene uses.** Nineteen lists of objects across
+/// **Every list in the format, not only the ones a scene uses.** Twenty lists of objects across
 /// four kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use seventeen of them, and `infusions` and `pressed` appear in none. A test holds the shipped
+/// use eighteen of them, and `infusions` and `pressed` appear in none. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -378,7 +378,7 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 19] = [
+pub const ENTRIES: [Entry; 20] = [
     Entry {
         kind: "block",
         key: "contact",
@@ -453,6 +453,14 @@ pub const ENTRIES: [Entry; 19] = [
         kind: "network",
         key: "nodes",
         json: r#"{ "name": "node", "material": "aluminium", "volume_cm3": 10.0, "thickness_mm": 2.0, "initial_c": 25.0 }"#,
+    },
+    // A placeholder law to edit, not a property of whatever material the entry lands on: SAC305's,
+    // Schubert et al. (ECTC 2003) in the low-stress limit of their hyperbolic sine, which scene 25
+    // uses and says where the numbers come from and what the limit costs.
+    Entry {
+        kind: "structure",
+        key: "creep",
+        json: r#"{ "material": "copper", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41, "activation_kj_per_mol": 54.041 }"#,
     },
     Entry {
         kind: "structure",
@@ -629,6 +637,13 @@ pub fn entry_for(kind: &str, key: &str, fit: &Fit) -> Option<String> {
             let own = fit.material.unwrap_or("aluminium");
             return Some(format!(
                 r#"{{ "material": "{own}", "hardening_mpa": 0.0 }}"#
+            ));
+        }
+        // The body's own material too, and the starting entry's law.
+        ("structure", "creep") => {
+            let own = fit.material.unwrap_or("aluminium");
+            return Some(format!(
+                r#"{{ "material": "{own}", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41, "activation_kj_per_mol": 54.041 }}"#
             ));
         }
         _ => {}

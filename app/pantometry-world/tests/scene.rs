@@ -3041,6 +3041,22 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // 70, hidden behind the solder's number. Flowing the solder alone moved its load
                 // into the copper, 2.65x; flowing both, nothing is past its strength.
                 //
+                // # And its solder creeps
+                //
+                // SAC305 melts at 490 K, so at 40 C it is at 0.64 of that and at 180 C 0.92: it
+                // creeps, and the scene said so and did not model it until the structure's `creep`
+                // key. The law is Schubert et al.'s hyperbolic sine for SnAgCu (ECTC 2003) in its
+                // low-stress Norton limit, which with no hardening understates the rate by at most
+                // `(sinh x / x)ⁿ = 1.76` at the yield strength. At its yield and 80 C the solder
+                // relaxes in 0.27 s, and faster hotter, against the 5 s a frame lasts, so the
+                // window is 0.625 s, 96 of them. **Measured on what the body integrates**, the
+                // creep work and the plastic work the run adds, because a peak is one point's, and
+                // a window moves one point's strain between its plastic and its creep and keeps
+                // the sum, to 0.05% at every window from 12 to 384 (numerics-reviewer). At 96 the
+                // creep work is 4.7% off its first-order limit from 192 and 384, and the plastic
+                // work the run adds 4.1% off its own; at the frames' own 5 s they were 6.2% and
+                // 58% off, and the energy had no least inside the run at all.
+                //
                 // So the scene names both, with no hardening, and what is asserted is what flow
                 // guarantees rather than what a mesh happens to give:
                 {
@@ -3097,6 +3113,54 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                             "{name}: a material the key does not name flowed"
                         );
                     }
+                    // **Every solder point creeps, and nothing else does**: the `creep` key names
+                    // only the solder, and every one of its Gauss points carries a deviator — it
+                    // is held between silicon and ceramic that expand at a tenth and a third of it.
+                    // A point that never crept is one the temperature did not reach.
+                    //
+                    // **And the creep takes the solder back inside its yield.** Held at a strain
+                    // the warming sets, it relaxes at Norton's rate, which at 180 C is faster than
+                    // the warming loads it — so the plastic flow stops, and at the end every solder
+                    // element carries well under its 30 MPa. Measured, the most is printed below.
+                    let mut solder_worst = 0.0f64;
+                    for k in 0..nz {
+                        for j in 0..ny {
+                            for i in 0..nx {
+                                let solder =
+                                    body.material_at(i, j, k).youngs_modulus.to_si() == 41e9;
+                                let crept = body.creep_at(i, j, k).expect("in the block");
+                                if solder {
+                                    assert!(
+                                        crept.iter().all(|p| p.equivalent > 0.0),
+                                        "{name}: a solder point at {:?} never crept",
+                                        [i, j, k]
+                                    );
+                                    let vm = body
+                                        .stress_at(i, j, k)
+                                        .expect("in the block")
+                                        .von_mises()
+                                        .to_si();
+                                    // `max` would drop a NaN, so it is refused first.
+                                    assert!(vm.is_finite(), "{name}: solder at {:?}", [i, j, k]);
+                                    solder_worst = solder_worst.max(vm);
+                                } else {
+                                    assert!(
+                                        crept.iter().all(|p| p.equivalent == 0.0),
+                                        "{name}: a material the key does not name crept, at {:?}",
+                                        [i, j, k]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    println!(
+                        "  {name}: the solder ends at {:.3} MPa at most, against its 30",
+                        solder_worst / 1e6
+                    );
+                    assert!(
+                        solder_worst < 0.5 * 30e6,
+                        "{name}: the solder ends at {solder_worst:e} Pa, not relaxed"
+                    );
                     // **Nothing carries more than it can.** Each Gauss point is on or inside its
                     // yield surface, and von Mises is convex, so an element's mean stress is
                     // inside the surface too — every material read, the die and the ceramic
@@ -3189,21 +3253,30 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: hot, the worst element wants {want:e} and has {at_end:e}"
                 );
 
-                // **The module relaxes as it heats, and then loads again the other way.** Linear,
+                // **The module relaxes as it heats, to a least strictly inside the run.** Linear,
                 // it was stress-free only at 217 C, so every degree towards it relieved the
                 // assembly strain and the energy fell monotonically, 8.4x. A body that flowed cold
                 // keeps its plastic strain, which moved each flowing material's stress-free
                 // temperature down from 217 C, and not to the same place: warming relieves it to a
-                // minimum that is not zero, and past it loads the solder the other way, until it
-                // flows in reverse — the reversed flow a power cycle fatigues a joint by. So the
-                // energy falls to a minimum strictly inside the run and climbs after it, each
-                // side monotone. Measured 0.0429 J cold, 0.0113 J at frame 4, 0.0129 J at the end.
+                // minimum that is not zero, and past it loads the solder the other way.
+                //
+                // # It climbed 14% after its least, and with creep 3%
+                //
+                // Without creep, the solder past that minimum was loaded until it flowed in
+                // reverse, and the energy climbed every frame to the end, 0.0113 J at frame 4 to
+                // 0.0129 J, **14.1%**. A solder that creeps relaxes nearly as fast as the warming
+                // loads it: after its least the energy rises **3.05%** and falls again — measured
+                // 0.0429 J cold, 0.00747 J at frame 5, 0.00770 J at frame 10, 0.00768 J at the end.
+                // That rise converges with the window, 3.95% at 192 and 4.37% at 384, about 4.8%
+                // in the limit; at 12 and 24 windows there was no least inside the run. So the
+                // rise is held under 10%, between the two, and the least inside the run is what
+                // the 96 windows buy.
                 let energy: Vec<f64> = frames.iter().map(|f| reading(f, "strain energy")).collect();
                 let lowest = (0..energy.len())
                     .min_by(|a, b| energy[*a].total_cmp(&energy[*b]))
                     .expect("frames");
                 println!(
-                    "  {name}: strain energy {:.4} J cold, {:.4} J at frame {lowest}, {:.4} J hot",
+                    "  {name}: strain energy {:.5} J cold, {:.5} J at frame {lowest}, {:.5} J hot",
                     energy[0],
                     energy[lowest],
                     energy[energy.len() - 1]
@@ -3218,12 +3291,49 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                         "{name}: towards its least it relieves: {energy:?}"
                     );
                 }
-                for pair in energy[lowest..].windows(2) {
+                let rise = energy[lowest..].iter().fold(0.0f64, |a, e| a.max(*e)) / energy[lowest];
+                assert!(
+                    rise - 1.0 < 0.1,
+                    "{name}: past its least the energy rose {:.2}%, as a body that does not creep \
+                     does: {energy:?}",
+                    100.0 * (rise - 1.0)
+                );
+                // The window those numbers were measured at.
+                assert_eq!(
+                    world.steps(),
+                    96,
+                    "{name}: the window the scene's numbers are for"
+                );
+                // **And the creep carries the warming, not the plastic flow.** At the build no
+                // time has passed and nothing has crept; after it the creep strain and its work
+                // only grow. Over the run the plastic work grows by **0.0019 J** against the
+                // creep's **0.0127 J**, 0.146 of it — 0.154 at 192 windows and 0.157 at 384 —
+                // where without creep the warming put 0.0140 J into plastic flow. Held under a
+                // quarter: a third of the plastic work the run did without creep would break it.
+                for label in ["creep work", "peak creep strain"] {
+                    let path: Vec<f64> = frames.iter().map(|f| reading(f, label)).collect();
+                    assert_eq!(path[0], 0.0, "{name}: {label} at the build, at no time");
                     assert!(
-                        pair[1] > pair[0],
-                        "{name}: past its least it loads again: {energy:?}"
+                        path[path.len() - 1] > 0.0,
+                        "{name}: nothing crept: {path:?}"
                     );
+                    for pair in path.windows(2) {
+                        assert!(pair[1] >= pair[0], "{name}: {label} went back: {path:?}");
+                    }
                 }
+                let worked: Vec<f64> = frames.iter().map(|f| reading(f, "plastic work")).collect();
+                let crept = reading(frames.last().expect("frames"), "creep work");
+                let flowed = worked[worked.len() - 1] - worked[0];
+                println!(
+                    "  {name}: the run's plastic work {flowed:.4e} J against its creep work \
+                     {crept:.4e} J, {:.3}",
+                    flowed / crept
+                );
+                assert!(
+                    flowed < 0.25 * crept,
+                    "{name}: the warming was carried by plastic flow, {flowed:e} J, not by creep, \
+                     {crept:e} J"
+                );
                 // **And what flowed stays flowed.** The equivalent plastic strain only
                 // accumulates, so its peak never falls; the plastic work is `∫σ:dεp`, never
                 // negative an increment. Both are kept as cheap invariants, and `path[0] > 0` is
@@ -4173,6 +4283,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "bonds []",
             "cleared [mg]",
             "coldest [C]",
+            "creep work [J]",
             "current [A]",
             "delivered [g]",
             "displacement [m]",
@@ -4206,6 +4317,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "outlet temperature [C]",
             "peak [C]",
             "peak [Pa]",
+            "peak creep strain []",
             "peak plastic strain []",
             "peak speed [m/s]",
             "peak von Mises [Pa]",

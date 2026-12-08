@@ -1543,6 +1543,7 @@ impl DomainSpec {
             follows,
             reference_c,
             plastic,
+            creep,
         } = self
         else {
             return self.clone();
@@ -1566,6 +1567,7 @@ impl DomainSpec {
             follows: follows.clone(),
             reference_c: *reference_c,
             plastic: plastic.clone(),
+            creep: creep.clone(),
         }
     }
 

@@ -1619,6 +1619,12 @@ pub enum DomainSpec {
         /// breaks, and a ceramic that flowed at it would be a different wrong answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         plastic: Vec<PlasticSpec>,
+        /// The materials of this body that **creep**, and by what law. See [`CreepSpec`].
+        ///
+        /// Absent, nothing creeps and the body reads no time. A creep rate reads a temperature, so
+        /// a body that names one has to `follow` a block.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        creep: Vec<CreepSpec>,
     },
     /// Incompressible flow on a staggered grid — `pantometry-fluid`'s `Channel`.
     ///
@@ -3448,6 +3454,7 @@ impl DomainSpec {
                 follows,
                 reference_c,
                 plastic,
+                creep,
             } => {
                 if cells.contains(&0) {
                     return Err(format!("{name}: a structure needs at least one element"));
@@ -3605,6 +3612,101 @@ impl DomainSpec {
                         return Err(format!(
                             "{site}: {:?} is not a material this body is made of, so nothing \
                              would flow. It is made of {}",
+                            spec.material,
+                            std::iter::once(material.as_deref().unwrap_or("aluminium"))
+                                .chain(regions.iter().map(|r| r.material.as_str()))
+                                .map(|m| format!("{m:?}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                }
+
+                for (n, spec) in creep.iter().enumerate() {
+                    let site = format!("{name}/creep[{n}]");
+                    if follows.is_none() {
+                        return Err(format!(
+                            "{site}: a creep rate reads a temperature and this body follows no \
+                             block, so it has none. Name the block whose temperature it creeps at \
+                             in `follows`"
+                        ));
+                    }
+                    // An element over a void cell creeps at `reference_c`, so it is a temperature.
+                    if let Some(r) = reference_c {
+                        if !(Temperature::celsius(*r).to_si() > 0.0 && r.is_finite()) {
+                            return Err(format!(
+                                "{site}: reference_c is {r} C, and an element over a void cell \
+                                 creeps at it, so it has to be a temperature above absolute zero"
+                            ));
+                        }
+                    }
+                    // Each written so a NaN fails it rather than passing, and each by name: the
+                    // library's own refusal says only that the three are not a creep law.
+                    if !(spec.rate_at_1_mpa_per_s > 0.0 && spec.rate_at_1_mpa_per_s.is_finite()) {
+                        return Err(format!(
+                            "{site}: rate_at_1_mpa_per_s is {}, and a creep rate is a positive \
+                             number: the strain rate per second at a von Mises stress of 1 MPa \
+                             before the temperature's factor",
+                            spec.rate_at_1_mpa_per_s
+                        ));
+                    }
+                    if !(spec.exponent >= 1.0 && spec.exponent.is_finite()) {
+                        return Err(format!(
+                            "{site}: exponent is {}, and a stress exponent below one has a rate \
+                             whose slope is infinite at no stress, which this solve does not \
+                             follow",
+                            spec.exponent
+                        ));
+                    }
+                    if !(spec.activation_kj_per_mol >= 0.0
+                        && spec.activation_kj_per_mol.is_finite())
+                    {
+                        return Err(format!(
+                            "{site}: activation_kj_per_mol is {}, and a negative activation \
+                             energy creeps faster cold",
+                            spec.activation_kj_per_mol
+                        ));
+                    }
+                    // `A` in Pa⁻ⁿ s⁻¹ is the rate at 1 MPa divided by `10⁶ⁿ`, taken as one `exp` of
+                    // a difference of logarithms so `10⁶ⁿ` is never formed, through the kernel's
+                    // `exp` and `ln` so it is the same bits on every platform.
+                    use pantometry::core::math::{exp, ln};
+                    let coefficient = exp(ln(spec.rate_at_1_mpa_per_s) - spec.exponent * ln(1e6));
+                    let law = pantometry::elastic::Creep::new(
+                        coefficient,
+                        spec.exponent,
+                        spec.activation_kj_per_mol * 1e3,
+                    )
+                    .ok_or_else(|| {
+                        format!(
+                            "{site}: {} per second at 1 MPa is {coefficient:e} per Pa^{} per \
+                             second, which is not a positive number a double can hold",
+                            spec.rate_at_1_mpa_per_s, spec.exponent
+                        )
+                    })?;
+                    // A second law for one material would replace the first without a word.
+                    if let Some(first) = creep[..n].iter().position(|s| s.material == spec.material)
+                    {
+                        return Err(format!(
+                            "{site}: {:?} was given a creep law at creep[{first}] already, and \
+                             a material creeps by one law",
+                            spec.material
+                        ));
+                    }
+                    let substance = palette.get(&site, &spec.material)?;
+                    let elastic = elastic_of(&substance, &site)?;
+                    // A material the body knows but no element is made of — a region a later one
+                    // covered whole, or the default a region-filled body never shows — takes a
+                    // law and creeps nothing, and the readings' zeros would say *too cold to
+                    // creep*. So it is refused with the one the body is not made of.
+                    let (ex, ey, ez) = body.elements();
+                    let anywhere = (0..ez).any(|k| {
+                        (0..ey).any(|j| (0..ex).any(|i| body.material_at(i, j, k) == elastic))
+                    });
+                    if !anywhere || !body.set_creep(elastic, law) {
+                        return Err(format!(
+                            "{site}: no element of this body is {:?}, so nothing would creep. \
+                             Its materials as written are {}",
                             spec.material,
                             std::iter::once(material.as_deref().unwrap_or("aluminium"))
                                 .chain(regions.iter().map(|r| r.material.as_str()))
@@ -4669,9 +4771,9 @@ pub struct HeldSpec {
 ///
 /// J2 plasticity with linear isotropic hardening, `pantometry-elastic`'s `Yield`: the material's
 /// own `yield_strength`, and `hardening_mpa` the slope of its strength against its equivalent
-/// plastic strain — zero is a material that flows at its yield strength and no further. No creep
-/// and no rate: a solder above 0.6 of its melting point in kelvin — SAC305 at room temperature —
-/// creeps, and this says what it would do if it did not.
+/// plastic strain — zero is a material that flows at its yield strength and no further. No rate:
+/// a solder above 0.6 of its melting point in kelvin — SAC305 at room temperature — also creeps,
+/// which is [`CreepSpec`]'s, and a material may be named by both.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlasticSpec {
@@ -4680,6 +4782,49 @@ pub struct PlasticSpec {
     pub material: String,
     /// How its strength rises as it flows, in megapascals per unit equivalent plastic strain.
     pub hardening_mpa: f64,
+}
+
+/// A material of a structure that creeps.
+///
+/// ```json
+/// "creep": [ { "material": "sac305", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41,
+///              "activation_kj_per_mol": 54.041 } ]
+/// ```
+///
+/// Norton's power law with an Arrhenius factor, `pantometry-elastic`'s `Creep`:
+///
+/// ```text
+///   dε̄c/dt = rate_at_1_mpa_per_s · (q / 1 MPa)^exponent · exp(−activation / RT)
+/// ```
+///
+/// `q` the von Mises stress, `T` the temperature of the block cell the element sits on. The
+/// coefficient is stated at 1 MPa rather than as Norton's `A` in `Pa⁻ⁿ s⁻¹`, which for a solder is
+/// of order `10⁻⁴⁴` — the same law, written in numbers a person can check against a paper.
+/// Steady-state creep only: no primary transient and no damage.
+///
+/// # When it creeps
+///
+/// The structure is quasi-static, and its step is a backward-Euler step of creep through the
+/// coupling window at the load it **starts** the window with — the block's temperature, and the
+/// strain it implies, from the window before. The re-solve that follows the window then takes the
+/// new strain at no time. A first-order split, the order of the backward-Euler step itself: a
+/// finer window converges on the coupled answer, and that is a test.
+///
+/// An element over a cell the block left void has no temperature, as it has no thermal strain;
+/// it creeps at `reference_c`, the temperature that zero thermal strain means.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreepSpec {
+    /// The material, by the name the scene's `materials` or the catalogue gives it. It has to be
+    /// one this body is made of.
+    pub material: String,
+    /// The equivalent creep strain rate per second at a von Mises stress of 1 MPa, before the
+    /// temperature's factor: Norton's coefficient in `MPa⁻ⁿ s⁻¹`.
+    pub rate_at_1_mpa_per_s: f64,
+    /// The stress exponent `n`, one or more.
+    pub exponent: f64,
+    /// The activation energy `Q`, in kilojoules per mole.
+    pub activation_kj_per_mol: f64,
 }
 
 /// A face of a structure under pressure, in megapascals.
@@ -6422,6 +6567,10 @@ impl World {
             };
             let (nx, ny, nz) = source.counts();
             let mut strain = vec![0.0; alpha.len()];
+            // And the temperature a creep rate reads, element by element: the cell's, or for a
+            // void cell — which has none, and so no thermal strain — the reference, which is the
+            // temperature no thermal strain means. See [`CreepSpec`].
+            let mut kelvin = vec![reference; alpha.len()];
             for k in 0..nz {
                 for j in 0..ny {
                     for i in 0..nx {
@@ -6433,6 +6582,9 @@ impl World {
                         if t.is_finite() {
                             strain[at] = alpha[at] * (t - reference);
                         }
+                        if t.is_finite() && t > 0.0 {
+                            kelvin[at] = t;
+                        }
                     }
                 }
             }
@@ -6443,6 +6595,26 @@ impl World {
                 body.stress_free_strain(|i, j, k| {
                     strain.get(i + nx * (j + ny * k)).copied().unwrap_or(0.0)
                 });
+                // Refused only for a temperature that is not above 0 K, and every one here is: a
+                // cell's by the test above, the reference by the build, which refuses any other
+                // for a body that creeps. A body that does not creep reads none, so a refusal there
+                // is nothing lost. A refusal for one that creeps would keep the last window's
+                // field, which nothing downstream could tell from this one — so it is asserted,
+                // in every test build, rather than reasoned about.
+                let set = body.set_temperature(|i, j, k| {
+                    Temperature::from_si(
+                        kelvin
+                            .get(i + nx * (j + ny * k))
+                            .copied()
+                            .unwrap_or(reference),
+                    )
+                });
+                // Every cell's is above 0 K by construction, so a refusal is the reference's — and
+                // the build refuses that for any body that creeps.
+                debug_assert!(
+                    set || !(reference > 0.0 && reference.is_finite()),
+                    "{structure}: a temperature field above 0 K was refused"
+                );
             }
         }
     }

@@ -110,7 +110,7 @@ fn unit_of(key: &str) -> &'static str {
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 23] = [
+    const SUFFIXES: [(&str, &str); 25] = [
         ("_per_s2", "m/s²"),
         ("_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
@@ -121,6 +121,9 @@ fn unit_of(key: &str) -> &'static str {
         ("m_per_s", "m/s"),
         ("_per_nm", "1/nm"),
         ("_per_h", "1/h"),
+        // A creep law's: a strain rate, and an energy per mole.
+        ("_per_s", "1/s"),
+        ("kj_per_mol", "kJ/mol"),
         ("_nm", "nm"),
         ("_um", "µm"),
         ("_mm", "mm"),

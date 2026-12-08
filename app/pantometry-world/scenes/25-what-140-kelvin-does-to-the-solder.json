@@ -3,6 +3,7 @@
   "schedule": "multirate",
   "duration_s": 60.0,
   "frames": 12,
+  "window_s": 0.625,
   "conservation_tolerance": 1e-06,
   "materials": {
     "silicon": {
@@ -203,6 +204,14 @@
         {
           "material": "copper",
           "hardening_mpa": 0.0
+        }
+      ],
+      "creep": [
+        {
+          "material": "sac305",
+          "rate_at_1_mpa_per_s": 1.304e-05,
+          "exponent": 6.41,
+          "activation_kj_per_mol": 54.041
         }
       ]
     }

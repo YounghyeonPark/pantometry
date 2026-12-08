@@ -23,6 +23,28 @@ protects nothing.
 
 ### Added
 
+- **A structure's `creep` key, and scene 25's solder creeps.** `"creep": [{ "material":
+  "sac305", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41, "activation_kj_per_mol":
+  54.041 }]` gives the named materials of a body `Block::set_creep`: Norton's law, its
+  coefficient stated at 1 MPa because `A` in `Pa⁻ⁿ s⁻¹` is of order `10⁻⁴⁴` for a solder. Each
+  element creeps at the temperature of the block cell under it, handed over with the thermal
+  strain every window, and one over a void cell at `reference_c`. The structure creeps in its
+  own step at the load it starts the window with, and the re-solve after the window takes the
+  new strain at no time: a first-order split, the order of the backward step. A warming bar
+  holds the split's own recurrence every window to `1e-9` of its stress, which is what tells it
+  from one read at the window's end, and its stress converges on the coupled ODE at first
+  order — halving the window from 10 to 160, ratios 2.39, 2.24, 2.13, 2.07 — which order alone
+  could not have said. A bar held at one temperature relaxes by the backward recurrence to
+  `1.5e-10`, `1.2e-10` and `1.1e-10` at `n = 1`, `3` and `6.41`. Refused by name: a body that
+  follows no block, a rate that is not positive, an exponent below one, a negative activation
+  energy, a `reference_c` at or below 0 K, a rate too small for a double in pascals, a
+  material given two laws, and one no element of the body is made of. Scene 25's SAC305 takes Schubert et al.'s
+  SnAgCu law (ECTC 2003) in its low-stress Norton limit, which understates the rate by at most
+  1.76× at yield, and steps in 0.625 s windows: there its creep work is 4.7% off its limit and
+  the plastic work the run adds 4.1%, where at the frames' 5 s that plastic work was 58% off.
+  The creep carries the warming: the run adds 0.0019 J of plastic work against 0.0127 J of
+  creep, where without creep it added 0.0140 J of plastic work, and the strain energy rises 3%
+  after its least where it climbed 14% as the solder flowed in reverse.
 - **A material both yields and creeps.** `Creep::respond_yielding(yielding, material, strain,
   (plastic, crept), temperature, dt)` takes one backward-Euler step of both flows at a point,
   solved together rather than one after the other: both run along the deviator, so the step
