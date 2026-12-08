@@ -515,6 +515,13 @@ fn work(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    // **A fatigue life, where a structure asked for one**, every cycle it read and the life the
+    // last gives. Not a reading in the frames: until a cycle has ended there is nothing to read,
+    // and a column that appeared at the end of the first cycle would move every value after it.
+    for f in world.fatigue() {
+        println!("{f}");
+    }
+
     // The asset to write is chosen by the extension, not by a flag.
     //
     // A run has several shapes and only one of them is a picture. A field is a raster, a body is

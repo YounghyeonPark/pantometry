@@ -49,6 +49,32 @@ protects nothing.
   generates 25, 25, 125 and 105 J at the frames that close each stage, the labels the same
   in every frame, and the same 105 J on the grid the resolution sweep refines it to.
 
+- **A structure's `fatigue` key: a life read from the creep work each cycle does.** The
+  library could say what an element's creep work was and what life a work density gives, and
+  a scene could not ask for either. `"fatigue": { "material", "law": "syed-snagcu",
+  "cycle_s" }` reads, at the start and every `cycle_s` after it, the creep and plastic work
+  each element of the material has accepted; a cycle's `ΔW` is the change in its creep work
+  summed over those elements over their volume, the life the law's at the last cycle's. The
+  plastic work of the same elements is reported beside it and not counted, since Syed's law
+  is a creep law, and so is the element that did the most, since a corner's work moves with
+  the mesh. `World::fatigue` returns it; `verify` and a CLI run print every cycle, the life,
+  and how far the last cycle moved from the one before. Not a reading in the frames: a column
+  that appeared when the first cycle ended would put every later value a column early.
+  The material is the one the body holds — the elements with the constants the named ones
+  have, as `creep` gives a body its law — so two names declared alike are one material and
+  read by name half of it was left out. A mean over every element of it is not the
+  interface band Syed's `ΔW` is fitted over; the bulk works less, so its life is the longer,
+  and the doc says so. Refused by name: a body that follows no block, a material its `creep`
+  does not name, a cycle that is not a positive time, whose first or last end begins no step
+  (0.33333334 s on a 1/3 s step lands once and drifts off at the fifteenth), or that the run
+  does not complete twice — scene 25's module power-cycled read 4.5% more creep work in its
+  first cycle than in its third, and 0.05% between the second and third. A caller's step that
+  passes a cycle's end leaves that cycle and every later one unread and no life, where it
+  read two cycles' work as one and a life half what it is. Checked against the body's own
+  totals and per-element work at the instants the cycles end, to a bound of `m ε` times the
+  totals: creep work over a body all of the material, over two elements no axis maps onto
+  themselves, plastic beside it in a bar that flows, and the element that did the most.
+
 - **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
   the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
   Syed's SnAgCu constant, `0.0019` per MPa and `k = 1` (ECTC 2004, traced to three sources that

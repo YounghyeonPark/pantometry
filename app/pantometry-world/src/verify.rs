@@ -118,6 +118,8 @@ pub struct Measured {
     /// nothing in the answer says which". This is what says which. A material the key names is
     /// read against the strength it has reached, and cannot pass one unless its return failed.
     pub past_yield: Vec<(String, f64, [usize; 3])>,
+    /// Each structure's fatigue reading, for a scene that asks for one. See [`World::fatigue`].
+    pub fatigue: Vec<crate::Fatigue>,
     /// How far short of its own steady state each thermal block stopped, as `(domain, kelvin,
     /// the range its readings covered)`.
     ///
@@ -409,6 +411,7 @@ fn run_measured(scene: &Scene, files: &dyn Parts, arrival: bool) -> Result<Measu
     Ok(Measured {
         diagnostic: diagnostics_of(&world.sim),
         past_yield: world.past_yield(),
+        fatigue: world.fatigue(),
         arrival: settled.0,
         unsettled: settled.1,
         bodies: frames.last().map(connected_bodies).unwrap_or_default(),
@@ -1544,6 +1547,7 @@ impl DomainSpec {
             reference_c,
             plastic,
             creep,
+            fatigue,
         } = self
         else {
             return self.clone();
@@ -1568,6 +1572,9 @@ impl DomainSpec {
             reference_c: *reference_c,
             plastic: plastic.clone(),
             creep: creep.clone(),
+            // A material and a period, neither of which is a grid: the same layer is read over
+            // twice the elements per side, each an eighth of the volume.
+            fatigue: fatigue.clone(),
         }
     }
 
@@ -2188,6 +2195,18 @@ the other two refusals (worst step; not comparable to each other — the first i
             );
             for (domain, ratio, at) in &self.base.past_yield {
                 let _ = writeln!(out, "  {domain:<14} {ratio:>8.3}x at element {at:?}");
+            }
+        }
+
+        // **What each structure's fatigue key read**, every cycle and the life the last gives.
+        if !self.base.fatigue.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nfatigue (each cycle's creep work over the material's volume; the life is read \
+                 from the last cycle's)"
+            );
+            for f in &self.base.fatigue {
+                let _ = writeln!(out, "{f}");
             }
         }
 

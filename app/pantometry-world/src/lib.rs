@@ -878,6 +878,63 @@ impl Scene {
         Ok(())
     }
 
+    /// Every structure's [`fatigue`](FatigueSpec) cycle is a positive time, begins a step of this
+    /// run, and is completed at least twice.
+    ///
+    /// The step for the reason a stage's is: a cycle read at a time between steps would be read at
+    /// the step after it, a different length every cycle, and each would still look like a cycle.
+    /// Twice because the life is read from the last cycle and a first cycle does different work
+    /// from the ones after it — with one, nothing would show whether it had settled.
+    pub fn check_fatigue(&self) -> Result<(), String> {
+        let dt = self.duration_s / self.steps() as f64;
+        for spec in &self.domains {
+            let DomainSpec::Structure {
+                name,
+                fatigue: Some(f),
+                ..
+            } = spec
+            else {
+                continue;
+            };
+            let site = format!("{name}/fatigue");
+            if f.cycle_s.is_nan() || f.cycle_s <= 0.0 || f.cycle_s.is_infinite() {
+                return Err(format!(
+                    "{site}: cycle_s is {}, and a cycle is a positive number of seconds",
+                    f.cycle_s
+                ));
+            }
+            if !self.lands(f.cycle_s, dt) {
+                return Err(format!(
+                    "{site}: a cycle of {} s, and this run's step is {dt} s, so each cycle would \
+                     be read at the step after it ends. State a window_s that divides it",
+                    f.cycle_s
+                ));
+            }
+            let completed = ((self.duration_s + 1e-9 * self.duration_s) / f.cycle_s).floor();
+            // **And the last end, not only the first.** A cycle within the slack of a step is
+            // off it by that much, and its `n`th end by `n` times as much: 0.33333334 s on a
+            // 1/3 s step lands once and drifts off at the fifteenth end, after which every cycle
+            // would go unread. The last end is the one furthest off, so it lands or none need to.
+            if completed >= 1.0 && !self.lands(completed * f.cycle_s, dt) {
+                return Err(format!(
+                    "{site}: a cycle of {} s is within rounding of this run's {dt} s step, and \
+                     {completed} of them are not: the cycles' ends drift off the steps as they \
+                     add up. State the cycle as a whole number of steps",
+                    f.cycle_s
+                ));
+            }
+            if completed < 2.0 {
+                return Err(format!(
+                    "{site}: a cycle of {} s, and the run is {} s, so it completes {completed} \
+                     of them. The life is read from the last, and a first cycle does different \
+                     work from the ones after it: run at least two so whether it settled shows",
+                    f.cycle_s, self.duration_s
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Does `at` begin a step of length `dt`?
     fn lands(&self, at: f64, dt: f64) -> bool {
         let k = at / dt;
@@ -1684,6 +1741,12 @@ pub enum DomainSpec {
         /// a body that names one has to `follow` a block.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         creep: Vec<CreepSpec>,
+        /// A fatigue life for one material of this body, read from the creep work each cycle
+        /// does in it. See [`FatigueSpec`] and [`World::fatigue`].
+        ///
+        /// Absent, no life is read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fatigue: Option<FatigueSpec>,
     },
     /// Incompressible flow on a staggered grid — `pantometry-fluid`'s `Channel`.
     ///
@@ -3514,6 +3577,7 @@ impl DomainSpec {
                 reference_c,
                 plastic,
                 creep,
+                fatigue,
             } => {
                 if cells.contains(&0) {
                     return Err(format!("{name}: a structure needs at least one element"));
@@ -3772,6 +3836,36 @@ impl DomainSpec {
                                 .map(|m| format!("{m:?}"))
                                 .collect::<Vec<_>>()
                                 .join(", ")
+                        ));
+                    }
+                }
+
+                // A life read from creep work, of a material nothing makes creep, would read no
+                // work every cycle and report an infinite life: the answer of a solder that
+                // cannot creep, and not of this one. The cycle is checked against the run with
+                // the stages, which know its step.
+                if let Some(f) = fatigue {
+                    let site = format!("{name}/fatigue");
+                    if follows.is_none() {
+                        return Err(format!(
+                            "{site}: a life is read from the creep work a cycle does, creep reads \
+                             a temperature, and this body follows no block"
+                        ));
+                    }
+                    if !creep.iter().any(|c| c.material == f.material) {
+                        return Err(format!(
+                            "{site}: {:?} has no law in this body's `creep`, so every cycle would \
+                             do no creep work in it and the life would read infinite. It names {}",
+                            f.material,
+                            if creep.is_empty() {
+                                "nothing".to_string()
+                            } else {
+                                creep
+                                    .iter()
+                                    .map(|c| format!("{:?}", c.material))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            }
                         ));
                     }
                 }
@@ -4886,6 +4980,186 @@ pub struct CreepSpec {
     pub activation_kj_per_mol: f64,
 }
 
+/// A fatigue life for one material of a structure: the creep work each cycle does in it, averaged
+/// over every element made of it, put through an energy-based law.
+///
+/// ```json
+/// "fatigue": { "material": "sac305", "law": "syed-snagcu", "cycle_s": 60.0 }
+/// ```
+///
+/// # What is read
+///
+/// At the start of the run and at every `cycle_s` after it, the creep work each element of
+/// `material` has accepted, [`Block::creep_work_at`](pantometry::elastic::Block::creep_work_at).
+/// A cycle's `ΔW` is the change across it, summed over those elements and divided by their volume:
+/// the material's mean work density. An energy-based law is fitted to a mean over some volume of
+/// the joint — Darveaux's and Syed's over a band along the interface where the crack runs — and
+/// matching that volume is the reader's: a mean over **every** element of the material takes in
+/// bulk that works less than that band, so its `ΔW` is the smaller and its life the longer, and a
+/// layer one element thick has no band to take. The element that did the most is reported beside
+/// it and is **not** what the life is read from — at a corner the stress is singular and one
+/// element's work moves with the mesh.
+///
+/// The material is the one the body holds: the elements written as `material` give its elastic
+/// constants, and every element with those is read, the way the `creep` key gives the body its
+/// law.
+///
+/// **Creep work only**, because the law is a creep law: Syed's `ΔW` is the creep energy density
+/// of a constitutive model in which creep is the only inelastic strain. The plastic work the same
+/// elements did is reported beside it, per cycle, so a body that also flows shows how much of
+/// its inelastic work the life does not count.
+///
+/// **From the last cycle the run completes.** The first cycle of a body that has never been
+/// loaded does different work from the ones after it, so the life is read from the last, and every
+/// cycle's work is reported so whether it had stopped changing can be seen. A run of fewer than
+/// two cycles is refused: there would be no second cycle to compare the first with.
+///
+/// # Refused
+///
+/// - A structure that does not `follow` a block, or a `material` this body's `creep` key does not
+///   name — every cycle would read no work and the life would be infinite, which is the answer of
+///   a solder that cannot creep and not of this one.
+/// - A `cycle_s` that is not a positive number, that does not begin a step of the scene's own
+///   window, or that the run does not complete twice.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FatigueSpec {
+    /// The material whose life is read, by the name the scene's `materials` or the catalogue
+    /// gives it. It has to be one this body's `creep` key names.
+    pub material: String,
+    /// The law that turns a cycle's work density into cycles to failure.
+    pub law: FatigueLaw,
+    /// The period of the load the body repeats, in seconds — a power cycle's on and off together.
+    pub cycle_s: f64,
+}
+
+/// An energy-based fatigue law, by name.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum FatigueLaw {
+    /// Syed's for SnAgCu solder joints, `N_f = (0.0019 ΔW)^(−1)` with `ΔW` in MPa: see
+    /// [`EnergyLife::syed_snagcu`](pantometry::elastic::EnergyLife::syed_snagcu).
+    #[serde(rename = "syed-snagcu")]
+    SyedSnagcu,
+}
+
+impl FatigueLaw {
+    /// The name a scene gives it.
+    pub fn spelled(&self) -> &'static str {
+        match self {
+            FatigueLaw::SyedSnagcu => "syed-snagcu",
+        }
+    }
+
+    /// The law itself.
+    pub fn life(&self) -> pantometry::elastic::EnergyLife {
+        match self {
+            FatigueLaw::SyedSnagcu => pantometry::elastic::EnergyLife::syed_snagcu(),
+        }
+    }
+}
+
+/// What one cycle did in the material a [`FatigueSpec`] names. Work densities in `J/m³`, which
+/// is pascals.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FatigueCycle {
+    /// The creep work the cycle did in the material, over its volume: the `ΔW` the life is read
+    /// from.
+    pub creep: f64,
+    /// The plastic work the same elements did in the cycle, over the same volume. Not counted in
+    /// the life.
+    pub plastic: f64,
+    /// The largest creep work density any one element of the material did in the cycle.
+    pub worst: f64,
+    /// That element.
+    pub worst_at: [usize; 3],
+}
+
+/// A structure's fatigue reading: every cycle the run completed, and the life the last one gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fatigue {
+    /// The structure.
+    pub structure: String,
+    /// What it was asked of.
+    pub spec: FatigueSpec,
+    /// How many elements are made of the material, and so how much volume `creep` is a mean over.
+    pub elements: usize,
+    /// Each completed cycle, in order.
+    pub cycles: Vec<FatigueCycle>,
+}
+
+impl Fatigue {
+    /// The cycles to failure the law gives for the last completed cycle's creep work density.
+    /// `None` before any cycle has completed, or for a density the law refuses.
+    pub fn life(&self) -> Option<f64> {
+        let last = self.cycles.last()?;
+        self.spec
+            .law
+            .life()
+            .cycles(pantometry::units::Pressure::from_si(last.creep))
+    }
+
+    /// How far the last cycle's creep work density is from the one before it, as a fraction of
+    /// the larger of the two: how far the work a cycle does had still to settle. `None` before two
+    /// cycles; zero for two cycles of no work.
+    pub fn unsettled(&self) -> Option<f64> {
+        let n = self.cycles.len();
+        if n < 2 {
+            return None;
+        }
+        let (before, last) = (self.cycles[n - 2].creep, self.cycles[n - 1].creep);
+        // Over the larger of the two, so a last cycle of no work is a whole cycle's change rather
+        // than an infinity, and two of none have not moved.
+        let scale = last.abs().max(before.abs());
+        if scale == 0.0 {
+            return Some(0.0);
+        }
+        Some((last - before).abs() / scale)
+    }
+}
+
+/// Every cycle on a line of its own, then the life, in the units a reader of a solder law
+/// writes: `ΔW` in MJ/m³, which is MPa. What the `verify` report and a CLI run print.
+impl std::fmt::Display for Fatigue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "  {} — {:?} over {} elements, a cycle of {} s, {}",
+            self.structure,
+            self.spec.material,
+            self.elements,
+            self.spec.cycle_s,
+            self.spec.law.spelled()
+        )?;
+        for (n, c) in self.cycles.iter().enumerate() {
+            writeln!(
+                f,
+                "    cycle {:>3}  creep {:.4e} MJ/m3   plastic {:.4e} MJ/m3 (not counted)   \
+                 worst element {:.4e} MJ/m3 at {:?}",
+                n + 1,
+                c.creep * 1e-6,
+                c.plastic * 1e-6,
+                c.worst * 1e-6,
+                c.worst_at
+            )?;
+        }
+        match (self.life(), self.unsettled()) {
+            (Some(life), Some(moved)) => write!(
+                f,
+                "    life {life:.4e} cycles from the last cycle's mean, which moved {:.3}% from \
+                 the one before",
+                moved * 100.0
+            ),
+            (Some(life), None) => write!(f, "    life {life:.4e} cycles from the one cycle read"),
+            (None, _) => write!(
+                f,
+                "    no life: no cycle completed, a cycle's end fell between two steps and no \
+                 cycle from it was read, or the last cycle's creep work is below zero or no \
+                 number"
+            ),
+        }
+    }
+}
+
 /// A face of a structure under pressure, in megapascals.
 ///
 /// ```json
@@ -5736,6 +6010,21 @@ pub struct World {
     /// solve past yield "returns a displacement that is arithmetically correct and physically
     /// meaningless, and nothing in the answer says which". This is what says which.
     past_yield: BTreeMap<String, (f64, [usize; 3])>,
+    /// Each structure's fatigue reading so far, and what it reads the next cycle against. See
+    /// [`World::fatigue`].
+    fatigue: BTreeMap<String, FatigueTrack>,
+}
+
+/// What a [`FatigueSpec`] reads between cycles: the elements of its material, and the creep and
+/// plastic work each had accepted when the cycle now running began.
+#[derive(Debug, Clone)]
+struct FatigueTrack {
+    reading: Fatigue,
+    elements: Vec<[usize; 3]>,
+    volume: f64,
+    began: Vec<[f64; 2]>,
+    /// Whether a cycle's end has been stepped over, after which no cycle is read.
+    lost: bool,
 }
 
 impl World {
@@ -5838,6 +6127,7 @@ impl World {
         // A load profile the run cannot follow is refused here rather than applied late; see
         // `Scene::check_stages`, whose last rule is the one that could be wrong quietly.
         scene.check_stages()?;
+        scene.check_fatigue()?;
         // A probe outside the part it names would read a number in the right units from a place
         // that is not there; see `Scene::check_probes`.
         scene.check_probes()?;
@@ -5902,6 +6192,7 @@ impl World {
         let mut log = BuildLog::default();
         let mut expansion: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         let mut yield_strength: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut fatigue: BTreeMap<String, FatigueTrack> = BTreeMap::new();
         for spec in &scene.domains {
             let built = spec.build(&mut palette, scene.environment.as_ref(), files, &mut log)?;
             // **Where the scene said, or an error naming why not.** The library has no device and
@@ -5949,6 +6240,7 @@ impl World {
                 material,
                 regions,
                 follows: Some(block),
+                fatigue: asked,
                 ..
             } = spec
             else {
@@ -6025,6 +6317,51 @@ impl World {
             }
             expansion.insert(name.clone(), alpha);
             yield_strength.insert(name.clone(), limit);
+            // The elements a fatigue life is read over, by the material each is written as:
+            // the body's, then every region in order, a later one over an earlier.
+            if let Some(f) = asked {
+                let mut elements = Vec::new();
+                for k in 0..counts.2 {
+                    for j in 0..counts.1 {
+                        for i in 0..counts.0 {
+                            let p = [i, j, k];
+                            let written = regions
+                                .iter()
+                                .rev()
+                                .find(|r| (0..3).all(|a| p[a] >= r.from[a] && p[a] < r.to[a]))
+                                .map_or(material.as_deref().unwrap_or("aluminium"), |r| {
+                                    r.material.as_str()
+                                });
+                            if written == f.material {
+                                elements.push(p);
+                            }
+                        }
+                    }
+                }
+                if elements.is_empty() {
+                    return Err(format!(
+                        "{name}/fatigue: no element of this body is written as {:?}, so there is \
+                         no volume to read a life over",
+                        f.material
+                    ));
+                }
+                let side = cell_mm * 1e-3;
+                fatigue.insert(
+                    name.clone(),
+                    FatigueTrack {
+                        reading: Fatigue {
+                            structure: name.clone(),
+                            spec: f.clone(),
+                            elements: elements.len(),
+                            cycles: Vec::new(),
+                        },
+                        elements,
+                        volume: side * side * side,
+                        began: Vec::new(),
+                        lost: false,
+                    },
+                );
+            }
         }
 
         // And after, because "used" means a domain asked for it, which is only known once they all
@@ -6091,6 +6428,7 @@ impl World {
             expansion,
             yield_strength,
             past_yield: BTreeMap::new(),
+            fatigue,
         };
         // **Before the first capture**, so a stage at `0 s` is in the picture the run opens on
         // rather than one frame into it, which would read as a transient the scene never asked
@@ -6136,6 +6474,7 @@ impl World {
         world
             .resolve_structures()
             .map_err(|refused| refused.to_string())?;
+        world.read_fatigue();
         world.refuse_an_impossible_schedule()?;
         Ok(world)
     }
@@ -6405,7 +6744,108 @@ impl World {
         // gets read as a physics result.
         self.close_expansion();
         self.resolve_structures()?;
+        self.read_fatigue();
         Ok(report)
+    }
+
+    /// Read each structure's fatigue cycle that has just ended, if one has, and begin the next.
+    ///
+    /// At the build it takes the work each element starts from. After that, at every instant that
+    /// is a whole number of cycles from the start, the change since the last is that cycle's: its
+    /// creep and plastic work summed over the material's elements and divided by their volume,
+    /// and the element whose creep work was largest. [`Scene::check_fatigue`] has refused a cycle
+    /// that does not begin a step, so every boundary is an instant this is called at, and a cycle
+    /// is never read twice: the count of cycles read is the one it must exceed.
+    fn read_fatigue(&mut self) {
+        let slack = 1e-9 * self.scene.duration_s.max(1.0);
+        for (name, track) in self.fatigue.iter_mut() {
+            let Some(body) = self.sim.domain_as::<pantometry::elastic::Block>(name) else {
+                continue;
+            };
+            // **The material as the body holds it, at the first read.** The elements written as
+            // the named material give its elastic constants, and every element made of those is
+            // read — the way `creep` gives a law to the body, which matches by the constants and
+            // not the name. Two names a scene declares with the same constants both creep under
+            // the one law, and read by name only one of them would be counted.
+            if track.began.is_empty() {
+                if let Some(&[i, j, k]) = track.elements.first() {
+                    let made_of = body.material_at(i, j, k);
+                    let (nx, ny, nz) = body.elements();
+                    track.elements = (0..nz)
+                        .flat_map(|k| (0..ny).flat_map(move |j| (0..nx).map(move |i| [i, j, k])))
+                        .filter(|&[i, j, k]| body.material_at(i, j, k) == made_of)
+                        .collect();
+                    track.reading.elements = track.elements.len();
+                }
+            }
+            let now: Vec<[f64; 2]> = track
+                .elements
+                .iter()
+                .map(|&[i, j, k]| {
+                    let w = |e: Option<Energy>| e.map_or(f64::NAN, |e| e.to_si());
+                    [
+                        w(body.creep_work_at(i, j, k)),
+                        w(body.plastic_work_at(i, j, k)),
+                    ]
+                })
+                .collect();
+            if track.began.is_empty() {
+                track.began = now;
+                continue;
+            }
+            let cycle = track.reading.spec.cycle_s;
+            // Every cycle end the clock has reached, and whether it stands on the last of them.
+            let reached = ((self.elapsed + slack) / cycle).floor() as usize;
+            let read = track.reading.cycles.len();
+            if reached <= read {
+                continue;
+            }
+            let on_it = (self.elapsed - reached as f64 * cycle).abs() <= slack;
+            // **A cycle end stepped over is a cycle not read**, and so is every one after it: the
+            // work since the last read is two cycles' or a cycle and part of the next, and the
+            // next would start from wherever this step stopped. `check_fatigue` lands every end on
+            // a step of the scene's own window, and `World::advance` takes whatever `dt` it is
+            // handed, so a caller stepping coarser or off the window gets cycles of no number and
+            // no life, rather than two cycles' work read as one and a life half what it is.
+            if track.lost || !on_it || reached != read + 1 {
+                track.lost = true;
+                let nothing = FatigueCycle {
+                    creep: f64::NAN,
+                    plastic: f64::NAN,
+                    worst: f64::NAN,
+                    worst_at: [0, 0, 0],
+                };
+                track.reading.cycles.resize(reached, nothing);
+                continue;
+            }
+            let volume = track.volume * track.elements.len() as f64;
+            let (mut creep, mut plastic) = (0.0, 0.0);
+            let (mut worst, mut worst_at) = (f64::NEG_INFINITY, [0, 0, 0]);
+            for ((was, is), at) in track.began.iter().zip(&now).zip(&track.elements) {
+                let did = is[0] - was[0];
+                creep += did;
+                plastic += is[1] - was[1];
+                // A NaN is kept, as the yield check keeps one: an element whose work went wrong
+                // must not leave the largest of the ones that did not.
+                if !worst.is_nan() && (did.is_nan() || did > worst) {
+                    worst = did;
+                    worst_at = *at;
+                }
+            }
+            track.reading.cycles.push(FatigueCycle {
+                creep: creep / volume,
+                plastic: plastic / volume,
+                worst: worst / track.volume,
+                worst_at,
+            });
+            track.began = now;
+        }
+    }
+
+    /// Each structure's [`fatigue`](FatigueSpec) reading: every cycle completed so far and the
+    /// life the last gives. Empty for a scene that asks for none.
+    pub fn fatigue(&self) -> Vec<Fatigue> {
+        self.fatigue.values().map(|t| t.reading.clone()).collect()
     }
 
     /// Hand each structure the stress-free strain its block's temperature implies.
