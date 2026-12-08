@@ -23,6 +23,20 @@ protects nothing.
 
 ### Added
 
+- **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
+  the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
+  Syed's SnAgCu constant, `0.0019` per MPa and `k = 1` (ECTC 2004, traced to three sources that
+  quote it). Computed as `exp(−k ln(CΔW))` through the kernel's `math`, against std's `powf` to
+  `1.0e-15` and pinned to the bit at three points, where std differs in the last bits of all
+  three — so a `powf` put in its place fails on every runner. A bar of a metal with no hardening
+  cycled past yield books the loop's area, `4σy(εa − σy/E)` a unit volume, every cycle to
+  `2.5e-11`, and its first draw a quarter of it. And `Pressure × Volume = Energy` is declared,
+  so an element's work over its volume is the `Pressure` a life reads. Found in review: the doc
+  said the first cycles of a fresh body do more work than later ones, which a bar's own first
+  draw contradicts — a quarter of a cycle's — and that Syed's law reads the plastic work a body
+  does as readily as the creep work it was fitted to, which is an extrapolation, not a
+  counterpart.
+
 - **`Block::plastic_work_at` and `Block::creep_work_at`: where in a body the work was done.** The
   body's two totals could say how much a solder dissipated and not where, and an energy-based
   fatigue life reads the work density of the element that fails first. Each element's two works are

@@ -515,6 +515,8 @@ product!(Mass, Velocity => Momentum);
 product!(Force, Length => Energy);
 product!(Force, Time => Momentum);
 product!(Pressure, Area => Force);
+// An energy a volume is a pressure: the work density a fatigue life reads is J/m^3, a pascal.
+product!(Pressure, Volume => Energy);
 product!(Power, Time => Energy);
 product!(Irradiance, Area => Power);
 product!(Density, Volume => Mass);
@@ -977,6 +979,12 @@ mod tests {
         // And multiplication commutes, as it must.
         let swapped: Force = a * m;
         assert_eq!(f, swapped);
+
+        // An energy a volume is a pressure, and back: 6 J in 2 m^3 is 3 Pa.
+        let density: Pressure = Energy::from_si(6.0) / Volume::from_si(2.0);
+        assert_eq!(density.to_si(), 3.0);
+        let back: Energy = density * Volume::from_si(2.0);
+        assert_eq!(back.to_si(), 6.0);
     }
 
     /// Millimetres and nanometres are entry forms only; storage is metres. A

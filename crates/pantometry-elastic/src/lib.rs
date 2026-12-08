@@ -82,6 +82,11 @@
 //! closed forms with no hardening and at `n = 1`, and a body of it against a bar drawn past yield
 //! at a steady rate, held past yield, and hung from a dead load past yield.
 //!
+//! **Fatigue** is [`EnergyLife`]: the cycles to failure of a cycle that does a given inelastic
+//! work a unit volume, the form of the energy-based laws solder joints are rated by.
+//! [`Block::plastic_work_at`] and [`Block::creep_work_at`] say where in a body that work was done,
+//! checked element by element against closed forms that differ along a column.
+//!
 //! **Dynamics is here now**, as [`Waves`] rather than as a mode on [`Block`]: `ρü = ∇·σ` on the same
 //! element, marched with central differences. `Block` stays [`Kind::QuasiStatic`](pantometry_core::Kind)
 //! and is right about itself — a body with velocity in it has a different lifecycle, a different
@@ -95,6 +100,7 @@ use pantometry_units::{Density, Pressure, Velocity};
 mod block;
 mod creep;
 mod element;
+mod fatigue;
 mod plastic;
 mod stress;
 mod waves;
@@ -102,6 +108,7 @@ mod waves;
 pub use block::{Block, Face};
 pub use creep::Creep;
 pub use element::Formulation;
+pub use fatigue::EnergyLife;
 pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;
 pub use waves::{Axis, Waves};
