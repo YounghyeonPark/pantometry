@@ -267,3 +267,64 @@ fn what_a_running_block_is_given_is_held_to_the_builders_rules() {
         "refused as a source that selects no cell: {refusal}"
     );
 }
+
+fn labels(b: &Solid3D) -> Vec<String> {
+    b.readings().into_iter().map(|r| r.label).collect()
+}
+
+fn generated(b: &Solid3D) -> Option<f64> {
+    b.readings()
+        .into_iter()
+        .find(|r| r.label == "generated")
+        .map(|r| r.value)
+}
+
+/// **A block switched off keeps the readings it started with.**
+///
+/// `generated` was reported while any cell's source was not zero, read off the source as it stood,
+/// which was a condition fixed at construction until a running block's watts could change. Then a
+/// block switched off dropped the reading, and a table that takes its columns from the first frame
+/// — `readings_csv` does — wrote every value after it one column early, under the wrong heading.
+/// Kept once the block has generated: off, it reports the joules it made, which stop moving. A
+/// block given nothing but zero never reports it, which is what a block with no source always did.
+#[test]
+fn a_block_switched_off_keeps_the_readings_it_started_with() {
+    let mut b = block((3, 2, 2)).dissipating(5.0, |_, _, _| true);
+    let first = labels(&b);
+    assert!(
+        first.iter().any(|l| l == "generated"),
+        "a block with a source reports what it made: {first:?}"
+    );
+    let dt = b.max_stable_dt(Time::ZERO);
+    let mut bus = Exchange::new();
+    for _ in 0..10 {
+        b.step(Time::ZERO, dt, &mut bus).expect("a stable step");
+    }
+    b.set_dissipation(0.0, |_, _, _| true);
+    let made = generated(&b);
+    for _ in 0..10 {
+        b.step(Time::ZERO, dt, &mut bus).expect("a stable step");
+    }
+    assert_eq!(
+        labels(&b),
+        first,
+        "switched off, the block reports other columns"
+    );
+    // What it made, and no more once off: a reading kept as a column of the right number.
+    let after = generated(&b);
+    assert!(
+        made.is_some_and(|m| m > 0.0) && after == made,
+        "off, generated should hold at what was made: {made:?} then {after:?}"
+    );
+
+    let mut none = block((3, 2, 2));
+    let bare = labels(&none);
+    none.set_dissipation(0.0, |_, _, _| true);
+    none.step(Time::ZERO, dt, &mut bus).expect("a stable step");
+    assert_eq!(
+        labels(&none),
+        bare,
+        "zero watts is no source, and reports none"
+    );
+    assert!(!bare.iter().any(|l| l == "generated"));
+}

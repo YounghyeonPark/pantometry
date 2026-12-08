@@ -1029,6 +1029,10 @@ pub struct Solid3D {
     /// The cells whose source takes heat out, in order: with the bus, the only way a step within
     /// its limit can take a cell below absolute zero. Found by [`Solid3D::set_dissipation`].
     sinks: Vec<usize>,
+    /// Whether this block has ever been given a source that is not zero: what decides whether its
+    /// readings carry `generated`. Kept once set, because a reading that comes and goes moves
+    /// every column after it in a table that takes its columns from the first frame.
+    generates: bool,
     /// Whether a cell's temperature was set since a step last read every one — by the
     /// constructor, `set_temperature`, `deposit`, `set_melted_fraction`, `release_mode` or a
     /// restore. A step reads the cells only when one was, so a block nobody touched between steps
@@ -1386,6 +1390,7 @@ impl Solid3D {
             bad_source: None,
             unplaced_source: None,
             sinks: Vec::new(),
+            generates: false,
             unchecked: true,
             undo_melted: Vec::new(),
             supplied: 0.0,
@@ -4740,6 +4745,12 @@ impl Solid3D {
     /// would take a cell below absolute zero is refused by that cell. And watts that are not a
     /// number asked of **no cell** have no cell to be written over in, so a block given them
     /// refuses every step after, as a block built with them refuses its first.
+    ///
+    /// **A block that has generated keeps reporting `generated`**, switched off or not: a table
+    /// takes its columns from the first frame, and a reading that went when the watts went to zero
+    /// moved every value after it under the wrong heading. A block given its first watts here,
+    /// after a frame was taken, gains the reading from then on; a caller that tabulates frames
+    /// gives a block its watts before the first.
     pub fn set_dissipation(&mut self, watts: f64, where_: impl Fn(usize, usize, usize) -> bool) {
         let (nx, ny, nz) = self.counts;
         let mut chosen = Vec::new();
@@ -4783,6 +4794,7 @@ impl Solid3D {
         self.sinks = (0..self.source.len())
             .filter(|&c| self.source[c] < 0.0)
             .collect();
+        self.generates = self.generates || self.supplies();
     }
 
     /// How many **solid** cells a predicate selects.
@@ -6750,9 +6762,11 @@ impl Domain for Solid3D {
         // nobody can see in the report is the shape this workspace calls a silent failure: the
         // run would be right and the reader would have no way to tell 45 W from 45 mW. Conditional
         // for the same reason `melted` is — a column of zeros in every other report costs a line
-        // in all of them and tells nobody anything — and the condition is fixed at construction,
-        // so it is not a mode that can surprise somebody mid-run.
-        if self.supplies() {
+        // in all of them and tells nobody anything. **Kept once it has generated**, not read off
+        // the source as it stands: since a running block's watts can change, a block switched off
+        // dropped the reading, and a table that takes its columns from the first frame put every
+        // later value one column early. See `set_dissipation`.
+        if self.generates {
             out.push(Reading::new(
                 &self.name,
                 "generated",

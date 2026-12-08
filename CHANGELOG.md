@@ -31,7 +31,10 @@ protects nothing.
   because nothing the rebuild derives reads a source: a block given its watts before its first
   step steps to the builder's bits, film, two materials and void included. An isolated block
   switched through four stages holds `Σ Pₛ tₛ` to `3.9e-14`, and off after a uniform stage
-  leaves every cell's bits where they were.
+  leaves every cell's bits where they were. **Found after:** `generated` was reported while
+  the source stood at anything but zero, so a block switched off dropped the reading, and
+  `readings_csv`, which takes its columns from the first frame, would have written every later
+  value a column early. A block that has been given watts now keeps reporting it.
 
 - **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
   the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
