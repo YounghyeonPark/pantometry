@@ -178,6 +178,10 @@ pub struct Block {
     crept: Vec<[PlasticStrain; 8]>,
     /// Creep work done on the body by the accepted steps, `∫∫σ:dεc dV`, in joules.
     creep_work: f64,
+    /// The plastic and creep work of each element, in joules, that order: what `dissipated` and
+    /// `creep_work` sum, kept apart because where a body dissipates is what a fatigue life reads.
+    /// Empty until a solve has accepted any.
+    work: Vec<[f64; 2]>,
     /// Absolute temperature per element, in kelvin, which is what a creep rate reads. Empty until
     /// something says what it is: a creeping body is refused a step rather than given a default.
     temperature: Vec<f64>,
@@ -206,6 +210,8 @@ struct Saved {
     /// And a creeping one's, for the same reason.
     crept: Vec<[PlasticStrain; 8]>,
     creep_work: f64,
+    /// And where each was done.
+    work: Vec<[f64; 2]>,
     /// An input like `load`, and put back with it.
     temperature: Vec<f64>,
 }
@@ -217,6 +223,8 @@ struct Returned {
     crept: Vec<[PlasticStrain; 8]>,
     plastic_work: f64,
     creep_work: f64,
+    /// The two works of this pass, element by element; empty for a body with nothing to flow.
+    work: Vec<[f64; 2]>,
     flowed: bool,
 }
 
@@ -258,6 +266,7 @@ impl Block {
             creeps: vec![None],
             crept: Vec::new(),
             creep_work: 0.0,
+            work: Vec::new(),
             temperature: Vec::new(),
             iterations: 0,
             residual: f64::INFINITY,
@@ -571,6 +580,32 @@ impl Block {
     /// loads put in that the body does not hold, because flow turned it into heat.
     pub fn plastic_work(&self) -> Energy {
         Energy::from_si(self.dissipated)
+    }
+
+    /// The plastic work the accepted solves have done in one element, `∫∫σ:dεp dV` over its
+    /// volume: [`plastic_work`](Block::plastic_work) is these summed, to rounding. Zero for an
+    /// element that has not flowed; `None` for an index the block does not have.
+    ///
+    /// Divided by the element's volume, `cell³`, it is the plastic work density an energy-based
+    /// fatigue law reads, and the difference of two readings a cycle apart is that cycle's.
+    pub fn plastic_work_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Energy> {
+        self.work_at(e_x, e_y, e_z, 0)
+    }
+
+    /// The creep work the accepted steps have done in one element, as
+    /// [`plastic_work_at`](Block::plastic_work_at) reads the plastic: [`creep_work`](Block::creep_work)
+    /// is these summed, to rounding.
+    pub fn creep_work_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Energy> {
+        self.work_at(e_x, e_y, e_z, 1)
+    }
+
+    fn work_at(&self, e_x: usize, e_y: usize, e_z: usize, which: usize) -> Option<Energy> {
+        let (ex, ey, ez) = self.counts;
+        if e_x >= ex || e_y >= ey || e_z >= ez {
+            return None;
+        }
+        let kept = self.work.get(e_x + ex * (e_y + ey * e_z)).copied();
+        Some(Energy::from_si(kept.map_or(0.0, |w| w[which])))
     }
 
     /// Make every element the predicate accepts out of `material`, and report how many changed.
@@ -1236,11 +1271,13 @@ impl Block {
             crept: self.crept.clone(),
             plastic_work: 0.0,
             creep_work: 0.0,
+            work: Vec::new(),
             flowed: false,
         };
         let Some(rows) = self.rows.as_deref() else {
             return out;
         };
+        out.work = vec![[0.0; 2]; self.which.len()];
         let w = point_weight(self.dx);
         for e in 0..self.which.len() {
             let entry = self.which[e] as usize;
@@ -1286,9 +1323,13 @@ impl Block {
                     ) {
                         Some((flowed, answer)) => {
                             out.plastic[e][p] = flowed.plastic;
-                            out.plastic_work += flowed.plastic_work.to_si() * w;
-                            out.creep_work +=
+                            let plastic = flowed.plastic_work.to_si() * w;
+                            let crept =
                                 self.creep_at_mean(&us, &at, before, &answer, lambda, mu) * w;
+                            out.plastic_work += plastic;
+                            out.creep_work += crept;
+                            out.work[e][0] += plastic;
+                            out.work[e][1] += crept;
                             out.crept[e][p] = answer.plastic;
                             out.flowed |= flowed.yielded || answer.yielded;
                         }
@@ -1309,7 +1350,9 @@ impl Block {
                     }
                     let answer = yielding.respond(material, elastic, *point);
                     *point = answer.plastic;
-                    out.plastic_work += answer.plastic_work.to_si() * w;
+                    let plastic = answer.plastic_work.to_si() * w;
+                    out.plastic_work += plastic;
+                    out.work[e][0] += plastic;
                     out.flowed |= answer.yielded;
                 }
                 if let Some(creep) = creep {
@@ -1327,8 +1370,10 @@ impl Block {
                     ) {
                         Some(answer) => {
                             let before = (PlasticStrain::default(), *point);
-                            out.creep_work +=
+                            let crept =
                                 self.creep_at_mean(&us, &at, before, &answer, lambda, mu) * w;
+                            out.creep_work += crept;
+                            out.work[e][1] += crept;
                             *point = answer.plastic;
                             out.flowed |= answer.yielded;
                         }
@@ -1706,6 +1751,13 @@ impl Block {
                 self.crept = returned.crept;
                 self.dissipated += returned.plastic_work;
                 self.creep_work += returned.creep_work;
+                if !returned.work.is_empty() {
+                    self.work.resize(returned.work.len(), [0.0; 2]);
+                    for (kept, this) in self.work.iter_mut().zip(&returned.work) {
+                        kept[0] += this[0];
+                        kept[1] += this[1];
+                    }
+                }
                 self.converged = true;
                 return true;
             }
@@ -2022,6 +2074,7 @@ impl Domain for Block {
             dissipated: self.dissipated,
             crept: self.crept.clone(),
             creep_work: self.creep_work,
+            work: self.work.clone(),
             temperature: self.temperature.clone(),
         }));
     }
@@ -2037,6 +2090,7 @@ impl Domain for Block {
             self.dissipated = s.dissipated;
             self.crept = s.crept;
             self.creep_work = s.creep_work;
+            self.work = s.work;
             self.temperature = s.temperature;
             // A yield strength given after the checkpoint is a property of the body, not of its
             // state, and is kept; the history it needs starts at nothing.

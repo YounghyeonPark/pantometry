@@ -23,6 +23,21 @@ protects nothing.
 
 ### Added
 
+- **`Block::plastic_work_at` and `Block::creep_work_at`: where in a body the work was done.** The
+  body's two totals could say how much a solder dissipated and not where, and an energy-based
+  fatigue life reads the work density of the element that fails first. Each element's two works are
+  booked beside the totals, from the same points, kept by a checkpoint and put back by a restore.
+  Checked against closed forms that differ element by element: a column at four temperatures
+  creeps `(q0² − q_N²)/2k` a unit volume in each, to `2.2e-11` and held to `1e-9`, through the
+  creep branch and again with a yield strength it never reaches through the branch that steps
+  both laws; a steel element beside aluminium does `σy ᾱ + ½Hᾱ²` and the aluminium exactly
+  nothing; and one element of solder in a block of aluminium, at a place no two of whose
+  coordinates are alike, flows and creeps in the same steps and carries the body's two totals to
+  the bit while every other element reads zero. Found in review: the first tests used a column
+  one element wide, along which every order of the three axes gives the same index, and a bar
+  held after it was drawn, so the branch that steps both laws did no plastic work; deleting its
+  booking failed nothing.
+
 - **A structure's `creep` key, and scene 25's solder creeps.** `"creep": [{ "material":
   "sac305", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41, "activation_kj_per_mol":
   54.041 }]` gives the named materials of a body `Block::set_creep`: Norton's law, its
