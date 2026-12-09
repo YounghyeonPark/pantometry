@@ -23,6 +23,24 @@ protects nothing.
 
 ### Added
 
+- **A finite cantilever is checked against the elastica, and its load's work against its
+  energy.** The checks of finite kinematics were all of uniform states, which a trilinear
+  element reproduces exactly, and a cantilever whose gap to small strain halved with its load —
+  nothing that bent far. Now a square cantilever under a dead tip load at `α = PL²/EI = 3`,
+  where the tip turns 56° and draws in a quarter of its length, converges on Bisshopp and
+  Drucker's elastica at second order in its depth over its length: over `L/h` 4, 8 and 16 the
+  rates settle on 4 from both sides, `3.80` then `3.91` on the drop and `4.57` then `4.35` on the
+  draw, to `1.4e-3` and `1.9e-4` of `L`. `α` is read against the bending stiffness the mesh's
+  own small-strain solve shows, `1.09–1.12 EI` with the locking of a fully integrated element,
+  and the elastica is computed
+  from its elliptic integrals and held to Mattiasson's published table. And the work of the
+  load along its path, the trapezoid rule over 4, 8 and 16 steps, is the stored energy at
+  second order in the step — rates `4.03` and `4.007` — where `Σf·u` at the end is `2.6 W`,
+  not Clapeyron's `2W`. **Found while writing it:** the same cantilever one element wide and
+  four deep left the elastica between `α = 1` and `1.5` and turned out of its plane, its tip
+  `0.3 L` to one side and twisted — the lateral-torsional buckling of a deep, narrow beam, which
+  a small-strain body cannot show; the section checked is square.
+
 - **`Block::set_kinematics(Kinematics::Finite)`: a body of `NeoHookean`.** A block read strain
   as small, so one whose boundary is turned a quarter turn read a peak von Mises stress above
   `0.1μ` where it carries none. Finite kinematics make every element the neo-Hookean solid of
