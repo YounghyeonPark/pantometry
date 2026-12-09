@@ -1149,8 +1149,9 @@ impl Block {
     /// statement [`Block`]'s docs make about bending stiffness, and for the same reason.
     ///
     /// For a block whose [kinematics](Block::set_kinematics) are finite, the Cauchy stress of its
-    /// eight Gauss points averaged over the element as it now stands, `Σ σJ / Σ J`; `None` too for
-    /// an element turned inside out.
+    /// eight Gauss points averaged over the element as it now stands, `Σ σJ / Σ J`, each point's
+    /// `F̄` under the [mean dilatation](crate::Formulation::MeanDilatation); `None` too for an
+    /// element turned inside out.
     pub fn stress_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Stress> {
         let (ex, ey, ez) = self.counts;
         if e_x >= ex || e_y >= ey || e_z >= ez {
@@ -1685,8 +1686,8 @@ impl Block {
     /// itself says the same thing in the same words. The first that applies:
     ///
     /// - for a block whose [kinematics](Block::set_kinematics) are finite, what it carries that
-    ///   only a small-strain body can — a [`Formulation::MeanDilatation`] or a
-    ///   [stress-free strain](Block::stress_free_strain) set after — named by
+    ///   only a small-strain body can — a [stress-free strain](Block::stress_free_strain) set
+    ///   after — named by
     ///   [`small_strain_only`](Block::small_strain_only);
     /// - for a finite block, a step of `2⁻²⁰` of the way toward the loads that was still too long:
     ///   its holds alone turned an element inside out, or the run from there would not settle
@@ -1707,6 +1708,9 @@ impl Block {
     /// [`refusal`](Block::refusal)'s words, whether or not the last solve converged.
     fn refused(&self) -> Violation {
         let carried = self.small_strain_only();
+        // On a finite body only a stress-free strain can be carried — a yield strength and creep
+        // are refused it — so the join below names one today. It is a list so that a refusal
+        // added to `small_strain_only` is named without a second edit here.
         if self.is_finite() && !carried.is_empty() {
             return Violation::at(
                 self.name.clone(),

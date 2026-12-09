@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **A finite body takes the mean dilatation, as F-bar.** A finite body locked as a small one
+  does and had no cure: `Formulation::MeanDilatation` on it was refused. Pure bending at
+  `ν = 0.499` on four elements a side stored `3.627` times the closed form's energy under
+  either kinematics, and a cantilever's small-strain stiffness was `3.56`, `2.59` and `1.99`
+  times `EI` at `L/h` 4, 8 and 16, its finite tip converging on nothing. Now each point reads
+  `F̄ = (J̄/J)^⅓ F`, `J̄` the eight-point mean of `J` — the element's deformed volume exactly,
+  since 2×2×2 Gauss integrates a trilinear `J` — with the force its energy's exact gradient. The
+  finite bending is then the small mean dilatation's but for the strain's square (`1.0121` times
+  the closed form, `3.34e-5` apart, quartering at `4.0000017`), and the cantilever's stiffness
+  `1.04`–`1.05` `EI` with its draw converging on the elastica at `4.34` then `4.23`. Every
+  uniform state is unchanged and is checked so under both. `Block::small_strain_only` no longer
+  lists "the mean dilatation", and no refusal names it.
+  The cantilever's drop is not the elastica's to second order at `ν = 0.499`: a clamped section
+  that cannot change its volume stiffens the root at first order in `h/L`, and the drop's gap
+  changes sign at `L/h` 32, `−4.9e-4` of `L` where a reviewer's beam model said `−5e-4`.
+
 - **`Block::refusal`: why a solve did not converge, by name.** A refused finite solve read as
   one that had nearly converged: `Domain::step` had only "equilibrium residual", and a cube turned
   180° by its boundary was refused at `4.9e-9`, one held to its mirror image at `0`, and one given

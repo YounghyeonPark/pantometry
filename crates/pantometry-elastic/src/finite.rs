@@ -186,12 +186,26 @@ fn measure(h: DMat3) -> Option<Measure> {
 /// `ln(1 + x)` for `x > −1`, to a few ulps of itself however small `x` is: `y = 1 + x` rounds,
 /// and `ln y · x / (y − 1)` divides the rounding back out (Goldberg 1991, Theorem 4). `y − 1` is
 /// exact where it matters, by Sterbenz.
-fn ln_one_plus(x: f64) -> f64 {
+pub(crate) fn ln_one_plus(x: f64) -> f64 {
     let y = 1.0 + x;
     if y == 1.0 {
         x
     } else {
         math::ln(y) * (x / (y - 1.0))
+    }
+}
+
+/// `eˣ − 1`, to a few ulps of itself however small `x` is: `u = eˣ` rounds, and
+/// `(u − 1) · x / ln u` divides the rounding back out (Kahan; Goldberg 1991, §4). The kernel's
+/// `exp` and `ln`, so it is the same number on every platform.
+pub(crate) fn exp_less_one(x: f64) -> f64 {
+    let u = math::exp(x);
+    if u == 1.0 {
+        x
+    } else if u - 1.0 == -1.0 {
+        -1.0
+    } else {
+        (u - 1.0) * (x / math::ln(u))
     }
 }
 

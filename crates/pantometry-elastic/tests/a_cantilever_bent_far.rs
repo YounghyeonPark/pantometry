@@ -4,7 +4,7 @@
 //! The states here are not uniform, so no element reproduces them exactly: what is checked is a
 //! **convergence rate** toward a closed form, and a **conservation law** at its own rate.
 
-use pantometry_elastic::{Block, Elastic, Face, Kinematics};
+use pantometry_elastic::{Block, Elastic, Face, Formulation, Kinematics};
 use pantometry_units::{Density, Length, Pressure};
 
 use glam::DVec3;
@@ -105,17 +105,29 @@ fn the_elastica_is_the_published_table() {
 /// statement about a rod of some `EI`, and this is the `EI` the mesh has; an error in the finite
 /// kinematics does not change it, since a small-strain body is where both agree.
 fn tip_at_alpha_three(slender: usize) -> ((f64, f64), f64) {
+    let (tip, small, _) = tip_at_alpha_three_of(slender, unpoissoned(), Formulation::Full);
+    (tip, small)
+}
+
+/// [`tip_at_alpha_three`] of `material` under `formulation`, and the mesh's bending stiffness
+/// over `E wh³/12`.
+fn tip_at_alpha_three_of(
+    slender: usize,
+    material: Elastic,
+    formulation: Formulation,
+) -> ((f64, f64), f64, f64) {
     let (nx, n) = (2 * slender, 2usize);
     let (l, side) = (nx as f64 * CELL, n as f64 * CELL);
     let tip = |load: f64, kinematics: Kinematics| {
-        let mut b = Block::new("beam", (nx, n, n), Length::from_si(CELL), unpoissoned());
+        let mut b = Block::new("beam", (nx, n, n), Length::from_si(CELL), material);
+        b.set_formulation(formulation);
         assert!(b.set_kinematics(kinematics));
         b.clamp(Face::XLow);
         b.traction(Face::XHigh, DVec3::new(0.0, -load / (side * side), 0.0));
         assert!(
             b.solve(TOL),
-            "{kinematics:?}, L/h {slender}: residual {:e}",
-            b.residual()
+            "{formulation:?}, {kinematics:?}, L/h {slender}: {:?}",
+            b.refusal()
         );
         // The middle of the free end, on the beam's axis.
         b.displacement_at(nx, n / 2, n / 2).to_si()
@@ -127,13 +139,13 @@ fn tip_at_alpha_three(slender: usize) -> ((f64, f64), f64) {
     let load = alpha * bending / (l * l);
     let small = small * (load / probe);
     let big = tip(load, Kinematics::Finite);
+    let stiffness = bending / (E * side.powi(4) / 12.0);
     println!(
-        "L/h {slender}: EI {:.4} of wh³/12, tip v/L {:.5} u/L {:.5}",
-        bending / (E * side.powi(4) / 12.0),
+        "{formulation:?}, L/h {slender}: EI {stiffness:.4} of wh³/12, tip v/L {:.5} u/L {:.5}",
         -big.y / l,
         -big.x / l
     );
-    ((-big.y / l, -big.x / l), -small.x / l)
+    ((-big.y / l, -big.x / l), -small.x / l, stiffness)
 }
 
 /// **A cantilever bent far converges on the elastica, at second order in its depth over its
@@ -255,4 +267,105 @@ fn the_work_of_a_dead_load_along_its_path_is_the_stored_energy() {
         );
     }
     assert!(gaps[2] <= 1.1e-3, "path in 16 steps: {:e} of W", gaps[2]);
+}
+
+/// **The same cantilever nearly incompressible, under F-bar, unlocked and bent far.** At
+/// `ν = 0.499` a fully integrated mesh locks: its small-strain bending stiffness is `3.56`, `2.59`
+/// and `1.99` times `EI` at `L/h` 4, 8 and 16, measured, falling only as the mesh does, and its
+/// finite tip, with `α` read against that, did not converge on anything: the drop's gaps changed
+/// sign, rates `−1.6` and `1.03`, and the draw's ran `8.5` then `1.3`. Under the mean dilatation
+/// the mesh's stiffness is `1.05`, `1.05` and `1.04` times `EI`, and the tip's draw converges on
+/// the elastica at `4.34` then `4.23`, to `2.5e-4` of `L`, measured.
+///
+/// **This beam is not the elastica's rod to second order, and the drop says so.** A clamp holds
+/// the root's section to its size, and a section that cannot change its volume then cannot
+/// stretch along the beam either: a stiff zone at the root, its length a fraction of the depth,
+/// so an effect of first order in `h/L` that a compressible beam barely has. Reading `α` against
+/// the mesh's own stiffness takes out what is uniform along the length, not what is at the root.
+/// A reviewer's linear beam model put it at about `−0.27` of the compliance per unit of depth
+/// over length at `ν = 0.499` against `−0.005` at `ν = 0`, and predicted that the drop's gap, which
+/// fell `2.3e-2`, `4.0e-3`, `3.9e-5` of `L` over `L/h` 4, 8, 16 — a first-order term crossing a
+/// second-order one — would change sign at `L/h` 32 to about `−5e-4`. Measured there: `−4.9e-4`,
+/// and the draw's rate from 16 to 32 down to `3.75`, the same term reaching it at its small
+/// coefficient. So the drop is held to `h/L` at a coefficient of one, the order the root term has,
+/// and measured at most `0.093` of it; and the draw's rate of 4 is held over the meshes where the
+/// second-order terms still lead it, which it would not have under a locked volume.
+///
+/// Release only: relaxation at `λ = 500μ` takes 99 000 steps at `L/h` 16, 22 s optimised and
+/// about 25 times that unoptimised. The library gate and CI both run `cargo test --release`, whose
+/// profile keeps debug assertions off. Ignored rather than compiled out elsewhere, so a run that
+/// skipped it lists it as ignored by name instead of saying nothing.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: 99 000 relaxation steps at L/h 16"
+)]
+fn a_cantilever_that_cannot_change_volume_bends_far_under_f_bar() {
+    let rubber = Elastic::new(Pressure::from_si(E), 0.499, Density::from_si(1100.0)).unwrap();
+    let (_, v, u) = elastica(3.0);
+    let slender = [4usize, 8, 16];
+    let mut drops = Vec::new();
+    let mut draws = Vec::new();
+    for &s in &slender {
+        let (tip, small, stiffness) = tip_at_alpha_three_of(s, rubber, Formulation::MeanDilatation);
+        assert!(small.abs() <= 1e-12, "small strain draws in {small:e} of L");
+        assert!(
+            stiffness < 1.1,
+            "L/h {s}: the mean dilatation bends at {stiffness:.4} EI"
+        );
+        drops.push(tip.0 - v);
+        draws.push(tip.1 - u);
+    }
+    let h_over_l = 1.0 / *slender.last().unwrap() as f64;
+    let rates: Vec<f64> = draws.windows(2).map(|g| g[0] / g[1]).collect();
+    println!("u/L: gaps {draws:?}, rates {rates:.3?}; v/L: gaps {drops:?}");
+    assert!(
+        rates.iter().all(|r| *r > 0.0),
+        "u/L gaps {draws:?} change sign"
+    );
+    assert!(
+        (3.5..=4.5).contains(&rates[1]),
+        "u/L rate: gaps {draws:?}, rate {:.3}",
+        rates[1]
+    );
+    assert!(
+        (rates[1] - 4.0).abs() < (rates[0] - 4.0).abs(),
+        "u/L rate: {:.3} then {:.3}, not settling on 4",
+        rates[0],
+        rates[1]
+    );
+    assert!(
+        draws[2].abs() <= h_over_l * h_over_l,
+        "u/L at L/h 16: {:.3e} of L",
+        draws[2]
+    );
+    for (s, drop) in slender.iter().zip(&drops) {
+        assert!(
+            drop.abs() <= 1.0 / *s as f64,
+            "v/L at L/h {s}: {drop:.3e} of L, past h/L"
+        );
+    }
+    // The locked mesh, for contrast: its small-strain stiffness alone, which is where α is read.
+    for &s in &slender {
+        let (nx, n) = (2 * s, 2usize);
+        let (l, side) = (nx as f64 * CELL, n as f64 * CELL);
+        let mut b = Block::new("beam", (nx, n, n), Length::from_si(CELL), rubber);
+        b.clamp(Face::XLow);
+        let probe = 1.0e-6 * E * side * side;
+        b.traction(Face::XHigh, DVec3::new(0.0, -probe / (side * side), 0.0));
+        // Conjugate gradients at `λ = 500μ` need more than a solve's three steps a degree of
+        // freedom: at `L/h` 16 those stopped at a residual of `1.8e-8`, measured.
+        assert!(
+            b.solve_within(TOL, 1_000_000),
+            "Full, small, L/h {s}: {:?}",
+            b.refusal()
+        );
+        let dropped = -b.displacement_at(nx, n / 2, n / 2).to_si().y;
+        let stiffness = probe * l * l * l / (3.0 * dropped) / (E * side.powi(4) / 12.0);
+        println!("Full, L/h {s}: EI {stiffness:.4} of wh³/12");
+        assert!(
+            stiffness > 1.5,
+            "L/h {s}: the full element bends at {stiffness:.4} EI"
+        );
+    }
 }

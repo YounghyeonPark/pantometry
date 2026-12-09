@@ -38,7 +38,7 @@
 
 use super::Block;
 use crate::element::{
-    displacement_gradient, finite_force, point_weight, shape_gradients, Formulation, CORNERS, DOF,
+    displacement_gradient, finite_force, finite_points, point_weight, shape_gradients, CORNERS, DOF,
 };
 use crate::finite::volume_change;
 use crate::{NeoHookean, Stress};
@@ -101,14 +101,21 @@ impl Block {
     /// **Not** [`energy_balance`](Block::energy_balance), which is Clapeyron's theorem — a linear
     /// body's — and is NaN for this one.
     ///
+    /// [`Formulation::MeanDilatation`](crate::Formulation::MeanDilatation) means at finite strain
+    /// what it means at small: every point's shape change its own and its volume change the
+    /// element's, as `F̄ = (J̄/J)^⅓ F` (F-bar), which is the small-strain element at small
+    /// displacement. A finite body locks as the small one does — pure bending at `ν = 0.499`
+    /// stored 3.6 times the closed form's energy on four elements a side under
+    /// [`Formulation::Full`](crate::Formulation::Full) at either kinematics, measured — and this is
+    /// what is for it.
+    ///
     /// `false`, and nothing changed, for `Finite` on a block that cannot be one yet: a material
-    /// that [yields](Block::set_yield) or [creeps](Block::set_creep), a
-    /// [`Formulation::MeanDilatation`], or a [stress-free strain](Block::stress_free_strain).
-    /// Each of those is a small-strain statement — an additive split of the strain, or a volume
-    /// change averaged as a linear one — and a large-deformation body needs its own. After this,
+    /// that [yields](Block::set_yield) or [creeps](Block::set_creep), or a
+    /// [stress-free strain](Block::stress_free_strain). Each of those is an additive split of the
+    /// strain, a small-strain statement, and a large-deformation body needs its own. After this,
     /// [`set_yield`](Block::set_yield) and [`set_creep`](Block::set_creep) are refused; the
-    /// two that cannot be — a formulation or a stress-free strain set later — make the next solve
-    /// refused rather than answered with a mix.
+    /// one that cannot be — a stress-free strain set later — makes the next solve refused rather
+    /// than answered with a mix.
     ///
     /// Why it was refused is [`small_strain_only`](Block::small_strain_only), by name, and a solve
     /// refused for one is [`refusal`](Block::refusal)'s first case.
@@ -124,7 +131,7 @@ impl Block {
     }
 
     /// What this block carries that only a small-strain body can, each by name — "a yield
-    /// strength", "creep", "the mean dilatation", "a stress-free strain" — in that order, and empty
+    /// strength", "creep", "a stress-free strain" — in that order, and empty
     /// for none. What [`set_kinematics`](Block::set_kinematics) refuses
     /// [`Kinematics::Finite`] for, asked of any block.
     pub fn small_strain_only(&self) -> Vec<&'static str> {
@@ -134,9 +141,6 @@ impl Block {
         }
         if self.can_creep() {
             out.push("creep");
-        }
-        if self.formulation == Formulation::MeanDilatation {
-            out.push("the mean dilatation");
         }
         if self.eigen.iter().any(|e| *e != 0.0) {
             out.push("a stress-free strain");
@@ -164,7 +168,9 @@ impl Block {
         let (ex, ey, _) = self.counts;
         for e in 0..self.which.len() {
             let ue = self.gather(x, e);
-            let element = finite_force(&gradients, weight, &solids[self.which[e] as usize], &ue)?;
+            let which = self.which[e] as usize;
+            let formulation = self.formulation_of(which);
+            let element = finite_force(&gradients, weight, &solids[which], formulation, &ue)?;
             out.energy += element.energy;
             out.energy_size += element.energy_size;
             let (i, j, k) = (e % ex, (e / ex) % ey, e / (ex * ey));
@@ -198,14 +204,16 @@ impl Block {
     }
 
     /// The Cauchy stress of element `e`, averaged over the element **as it now stands**:
-    /// `Σ σJ / Σ J` over its eight points, each point's share of the deformed volume. `None` for
-    /// an element turned inside out.
+    /// `Σ σJ / Σ J` over its eight points, each point's share of the deformed volume, and each
+    /// point's `F̄` under the mean dilatation. `None` for an element turned inside out.
     pub(super) fn finite_stress(&self, e: usize) -> Option<Stress> {
         let ue = self.gather(&self.u, e);
-        let solid = NeoHookean::new(self.materials[self.which[e] as usize]);
+        let which = self.which[e] as usize;
+        let solid = NeoHookean::new(self.materials[which]);
         let (mut sum, mut volume) = ([0.0f64; 6], 0.0);
-        for grad in shape_gradients(self.dx) {
-            let h = displacement_gradient(&grad, &ue).0;
+        let points = finite_points(&shape_gradients(self.dx), &ue, self.formulation_of(which))?;
+        for point in points {
+            let h = point.h;
             let j = 1.0 + volume_change(h)?;
             let s = solid.cauchy_gradient(h)?;
             for (acc, c) in sum.iter_mut().zip([s.xx, s.yy, s.zz, s.yz, s.zx, s.xy]) {
@@ -495,3 +503,6 @@ impl Stop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

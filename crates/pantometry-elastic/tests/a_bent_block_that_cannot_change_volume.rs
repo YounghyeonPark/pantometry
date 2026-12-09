@@ -21,7 +21,7 @@
 //! represent the quadratic field and keep its volume at all eight Gauss points, and near
 //! incompressibility each point it misses costs `λ ∝ 1/(1 − 2ν)`.
 
-use pantometry_elastic::{Block, Elastic, Face, Formulation};
+use pantometry_elastic::{Block, Elastic, Face, Formulation, Kinematics};
 use pantometry_units::{Density, Length, LengthVec, Pressure};
 
 /// Curvature, per metre. The surface strain is `5e-5`.
@@ -37,23 +37,41 @@ fn material(nu: f64) -> Elastic {
 
 /// The energy of a bent prism of `(2n, n, n)` elements, relative to the closed form, less one.
 fn bend(nu: f64, n: usize, formulation: Formulation) -> f64 {
+    bend_as(nu, n, formulation, Kinematics::Small, KAPPA).0
+}
+
+/// [`bend`], at `kinematics` and a curvature `kappa`, and the stress along the prism of the
+/// element on its top fibre halfway along.
+fn bend_as(
+    nu: f64,
+    n: usize,
+    formulation: Formulation,
+    kinematics: Kinematics,
+    kappa: f64,
+) -> (f64, f64) {
     let h = SIDE / n as f64;
     let mut b = Block::new("bent", (2 * n, n, n), Length::from_si(h), material(nu));
     b.set_formulation(formulation);
+    assert!(b.set_kinematics(kinematics));
     let (cy, cz) = (SIDE / 2.0, SIDE / 2.0);
     b.prescribe_boundary(|p| {
         let p = p.to_si();
         let (x, y, z) = (p.x, p.y - cy, p.z - cz);
         LengthVec::from_si(glam::DVec3::new(
-            KAPPA * x * y,
-            -0.5 * KAPPA * (x * x + nu * (y * y - z * z)),
-            -KAPPA * nu * y * z,
+            kappa * x * y,
+            -0.5 * kappa * (x * x + nu * (y * y - z * z)),
+            -kappa * nu * y * z,
         ))
     });
-    assert!(b.solve(1e-12), "residual {:.3e}", b.residual());
+    assert!(
+        b.solve(1e-12),
+        "{formulation:?}, {kinematics:?}: {:?}",
+        b.refusal()
+    );
     let inertia = SIDE * SIDE * SIDE * SIDE / 12.0;
-    let closed = 0.5 * YOUNGS * KAPPA * KAPPA * inertia * (2.0 * SIDE);
-    b.strain_energy().to_si() / closed - 1.0
+    let closed = 0.5 * YOUNGS * kappa * kappa * inertia * (2.0 * SIDE);
+    let top = b.stress_at(n, n - 1, n / 2).expect("an element").xx.to_si();
+    (b.strain_energy().to_si() / closed - 1.0, top)
 }
 
 /// **Both formulations converge at `h²`; only the full one's constant follows `1/(1 − 2ν)`.**
@@ -115,6 +133,77 @@ fn full_integration_locks_as_the_volume_is_held_and_the_mean_dilatation_does_not
         bar.abs() < 4e-3,
         "the mean dilatation bends at nu 0.499: {bar:+.3e}"
     );
+}
+
+/// **A finite body locks as the small one does, and the mean dilatation is its cure too.** At a
+/// surface strain of `5e-5` a finite body is the small one but for the strain's next order, under
+/// each formulation: [`Formulation::Full`]'s finite energy is its small energy and so is locked
+/// by the same `1/(1 − 2ν)`, and [`Formulation::MeanDilatation`]'s — the F-bar element — is the
+/// B-bar element's.
+///
+/// The gap is **second** order in the curvature, not first: the field at `−κ` is the one at `κ`
+/// mirrored through `y = 0`, so the energy is even in `κ` and so is its relative gap. Halving the
+/// curvature quarters each gap, which is what says the two bodies differ by the strain's next
+/// order and not by a formulation — a finite body answering for another element would leave a
+/// gap that does not fall at all.
+///
+/// Measured at four elements a side and `ν = 0.499`: the full element stores `3.627` times the
+/// closed form, and its finite body `1.05e-5` more, quartering at `4.0000002`; the mean
+/// dilatation stores `1.0121` times, and its finite body `3.34e-5` more, quartering at
+/// `4.0000017`. Before F-bar a finite body had only the full element: a mean dilatation on it was
+/// refused.
+///
+/// The top fibre's stress halfway along is held the same way, and its gap is **first** order: a
+/// point's stress is not even in `κ` — the mirror carries the top fibre to the bottom — and
+/// it is `5.7%` of the bending stress at this curvature under either formulation, halving at
+/// `1.999999`, measured — the size the field's second-order volume change would have at
+/// `ν = 0.499` through `λ = 500μ`, by an estimate this does not separate out.
+/// It reads the stress through the element's mean, which hardly tells `F` from `F̄` — the mean of
+/// `ln J` is `ln J̄` to first order — so what it holds is the readout's small-strain limit, not
+/// which of the two it reads.
+#[test]
+fn a_finite_body_locks_as_a_small_one_and_the_mean_dilatation_frees_it_alike() {
+    let (nu, n) = (0.499, 4);
+    for formulation in [Formulation::Full, Formulation::MeanDilatation] {
+        let gap = |kappa: f64| {
+            let small = bend_as(nu, n, formulation, Kinematics::Small, kappa);
+            let finite = bend_as(nu, n, formulation, Kinematics::Finite, kappa);
+            let stress = (finite.1 - small.1) / small.1;
+            (small.0, (finite.0 - small.0) / (1.0 + small.0), stress)
+        };
+        let (small, coarse, stress) = gap(KAPPA);
+        let (_, fine, stress_fine) = gap(0.5 * KAPPA);
+        println!(
+            "  {formulation:?}: top fibre's stress, finite off small by {stress:+.4e} then \
+             {stress_fine:+.4e}, ratio {:.6}",
+            stress / stress_fine
+        );
+        // The stress, unlike the energy, is first order: its gap is the even part of the field's
+        // volume change, which `λ` reads, over the odd part of its stress. Measured at 1.999999.
+        assert!(
+            (stress / stress_fine - 2.0).abs() < 1e-4,
+            "{formulation:?}: the stress is off by {stress:e} then {stress_fine:e}"
+        );
+        let ratio = coarse / fine;
+        println!(
+            "  {formulation:?}: small {small:+.4e}, finite off {coarse:+.3e} then {fine:+.3e}, \
+             ratio {ratio:.8}"
+        );
+        // The next even order moves the ratio by the strain squared, and the solve's `1e-12`
+        // residual reaches the fine gap at about `1e-6` of itself: measured at `2e-7` and
+        // `1.7e-6`. What it catches is a gap that does not fall: finite and small apart in the
+        // limit, the finite body answering for some other element. An error in F-bar's nonlinear
+        // terms is as even in `κ` as the right answer, and quarters too; that is the element's
+        // derivative test's, and the cantilever's.
+        assert!(
+            (ratio - 4.0).abs() < 1e-4,
+            "{formulation:?}: finite off {coarse:e} then {fine:e}, ratio {ratio}"
+        );
+        match formulation {
+            Formulation::Full => assert!(small > 2.0, "locked: {small:e}"),
+            Formulation::MeanDilatation => assert!(small < 0.02, "free: {small:e}"),
+        }
+    }
 }
 
 /// **Uniform strain is unchanged by the mean dilatation**, so the four moduli stay exact.
