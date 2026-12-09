@@ -46,7 +46,7 @@
 //! linear [`Elastic`] one with an error of second order in the strain, and `σ(RF) = R σ(F) Rᵀ`
 //! for any rotation `R`, which is what makes it a material and not a description of one frame.
 
-use glam::DMat3;
+use glam::{DMat3, DVec3};
 use pantometry_core::math;
 use pantometry_units::Pressure;
 
@@ -76,12 +76,7 @@ impl NeoHookean {
     /// The stored energy per **reference** volume, `W = ½μ(tr C − 3) − μ ln J + ½λ(ln J)²`, in
     /// joules per cubic metre. `None` where `F` is not a deformation.
     pub fn energy(&self, f: DMat3) -> Option<Pressure> {
-        let j = volume_ratio(f)?;
-        let ln_j = math::ln(j);
-        let trace_c =
-            f.x_axis.length_squared() + f.y_axis.length_squared() + f.z_axis.length_squared();
-        let w = 0.5 * self.mu * (trace_c - 3.0) - self.mu * ln_j + 0.5 * self.lambda * ln_j * ln_j;
-        Some(Pressure::from_si(w))
+        self.at(f).map(|point| Pressure::from_si(point.w))
     }
 
     /// The **first Piola–Kirchhoff** stress `P = μ(F − F⁻ᵀ) + λ ln J F⁻ᵀ`, in pascals: force in
@@ -89,11 +84,143 @@ impl NeoHookean {
     /// rather than a [`Stress`]; `P N dA` is the force on a face whose normal was `N` before it
     /// moved. `None` where `F` is not a deformation.
     pub fn first_piola(&self, f: DMat3) -> Option<DMat3> {
-        let j = volume_ratio(f)?;
-        let f_inv_t = f.inverse().transpose();
-        Some((f - f_inv_t) * self.mu + f_inv_t * (self.lambda * math::ln(j)))
+        self.at(f).map(|point| point.p)
     }
 
+    fn at(&self, f: DMat3) -> Option<Point> {
+        let h = f - DMat3::IDENTITY;
+        self.at_gradient(h, norm(abs(h)))
+    }
+
+    /// `W`, `P` and the **size of the terms** each is a sum of, from the displacement gradient
+    /// `H = F − I` and the size of the terms `H` was summed from: what an element asks of each of
+    /// its points, and what the two methods above are.
+    ///
+    /// **From `H`, not from `F`.** Near `F = I`, `F − F⁻ᵀ` is a difference of two numbers of size
+    /// one that leaves a number of size `|H|`, and `ln J` the logarithm of a number one plus a
+    /// little: written that way, `P` at `|H| = 1e-9` was off by `8.1e-8` of itself, a cantilever
+    /// under a tip load of `1e-13 E` bent `5%` away from small strain, and one under `1e-14 E`
+    /// settled at its start with no displacement at all, measured. Here
+    /// `F − F⁻ᵀ = H + F⁻ᵀHᵀ`, `J − 1 = tr H + I₂(H) + det H` and `ln J = ln(1 + (J − 1))` taken
+    /// so the small argument survives, so every term is as small as the strain it carries.
+    ///
+    /// The sizes are what rounding in each is a few ulps of — the terms of each sum, and also what
+    /// `H`'s own rounding moves `P` by: `h_size` is the size of the terms an element sums `H`
+    /// from, `Σ|uₙ||∇Nₙ|`, which for a body turned far from where it was built is much larger than
+    /// `|H|`, and which `λ` reads through `J − 1` with nothing to shrink it as `ν → ½`.
+    pub(crate) fn at_gradient(&self, h: DMat3, h_size: f64) -> Option<Point> {
+        let m = measure(h)?;
+        let f = DMat3::IDENTITY + h;
+        let f_inv_t = f.inverse().transpose();
+        let (mu, lambda) = (self.mu, self.lambda);
+        let trace = h.x_axis.x + h.y_axis.y + h.z_axis.z;
+        let hh = h.x_axis.length_squared() + h.y_axis.length_squared() + h.z_axis.length_squared();
+        // `½μ(tr C − 3)` with `tr C = 3 + 2 tr H + |H|²`.
+        let w = mu * trace + 0.5 * mu * hh - mu * m.ln_j + 0.5 * lambda * m.ln_j * m.ln_j;
+        let p = (h + f_inv_t * h.transpose()) * mu + f_inv_t * (lambda * m.ln_j);
+        let ln_j = m.ln_j.abs();
+        let inv = norm(f_inv_t);
+        // `|∂P/∂H|`, bounded by its two parts, times the size of `H`'s terms. The `λ` part is how
+        // the rounding of `J − 1` reaches `P`: `δ ln J = tr(F⁻¹ δH)`.
+        let moved = (mu * (1.0 + inv * inv) + lambda * inv * inv * (1.0 + ln_j)) * h_size;
+        let ones = DMat3::from_cols(DVec3::ONE, DVec3::ONE, DVec3::ONE);
+        Some(Point {
+            w,
+            w_size: mu * trace.abs()
+                + 0.5 * mu * hh
+                + mu * ln_j
+                + 0.5 * lambda * ln_j * ln_j
+                + norm(p) * h_size,
+            p,
+            p_size: (abs(h) + abs(f_inv_t) * abs(h).transpose()) * mu
+                + abs(f_inv_t) * (lambda * ln_j)
+                + ones * moved,
+        })
+    }
+}
+
+/// Every entry made positive.
+fn abs(m: DMat3) -> DMat3 {
+    DMat3::from_cols(m.x_axis.abs(), m.y_axis.abs(), m.z_axis.abs())
+}
+
+/// The Frobenius norm.
+fn norm(m: DMat3) -> f64 {
+    (m.x_axis.length_squared() + m.y_axis.length_squared() + m.z_axis.length_squared()).sqrt()
+}
+
+/// `J − 1`, `J` and `ln J` of `F = I + H`, each without the `1` it is close to.
+struct Measure {
+    j: f64,
+    j_less_one: f64,
+    ln_j: f64,
+}
+
+/// `J − 1 = tr H + I₂(H) + det H` — the expansion of `det(I + H)` — and `ln J` from it. `None`
+/// where `I + H` is not a deformation: an entry not finite, `J ≤ 0`, or `J` itself not finite —
+/// entries of `10¹¹⁰` are finite and their determinant is not. Written so a NaN anywhere fails it.
+fn measure(h: DMat3) -> Option<Measure> {
+    let (a, b, c) = (h.x_axis, h.y_axis, h.z_axis);
+    // `hᵢⱼ` is column `j`, row `i`: `a` is column 0.
+    let trace = a.x + b.y + c.z;
+    let minors = [
+        a.x * b.y,
+        -b.x * a.y,
+        a.x * c.z,
+        -c.x * a.z,
+        b.y * c.z,
+        -c.y * b.z,
+    ];
+    let det = h.determinant();
+    let j_less_one = trace + minors.iter().sum::<f64>() + det;
+    let j = 1.0 + j_less_one;
+    // `J > 0` is false for NaN.
+    let deforms = h.is_finite() && j > 0.0 && j.is_finite();
+    deforms.then(|| Measure {
+        j,
+        j_less_one,
+        ln_j: ln_one_plus(j_less_one),
+    })
+}
+
+/// `ln(1 + x)` for `x > −1`, to a few ulps of itself however small `x` is: `y = 1 + x` rounds,
+/// and `ln y · x / (y − 1)` divides the rounding back out (Goldberg 1991, Theorem 4). `y − 1` is
+/// exact where it matters, by Sterbenz.
+fn ln_one_plus(x: f64) -> f64 {
+    let y = 1.0 + x;
+    if y == 1.0 {
+        x
+    } else {
+        math::ln(y) * (x / (y - 1.0))
+    }
+}
+
+/// `J − 1` of `F = I + H`, without the `1`; `None` where `I + H` is not a deformation.
+pub(crate) fn volume_change(h: DMat3) -> Option<f64> {
+    measure(h).map(|m| m.j_less_one)
+}
+
+/// What a material point answers to a deformation gradient, with what its rounding is relative to.
+///
+/// `W` and `P` are each a sum of terms that cancel: a body that has only turned has `W` at
+/// rounding while `½μ tr C = 3μ/2`, and near `F = I` the stress `μ(F − F⁻ᵀ)` is a difference of
+/// two terms of size `μ`. A comparison of two energies, or a residual of forces, is honest only
+/// against a few ulps of the terms, not of the sum: against `|W|`, a turned body's energies
+/// differed by "more than rounding" at every step and a relaxation read that as instability,
+/// measured.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Point {
+    /// The stored energy per reference volume, J/m³.
+    pub(crate) w: f64,
+    /// The terms of `w`, each taken positive, and what `H`'s rounding moves `w` by.
+    pub(crate) w_size: f64,
+    /// The first Piola–Kirchhoff stress, Pa.
+    pub(crate) p: DMat3,
+    /// Entry by entry, the terms of `p` each taken positive, and what `H`'s rounding moves `p` by.
+    pub(crate) p_size: DMat3,
+}
+
+impl NeoHookean {
     /// The **Cauchy** stress `σ = (μ(B − I) + λ ln J I) / J`, `B = F Fᵀ`: force per unit of
     /// **deformed** area, tension positive — the stress a gauge on the deformed body would read, and
     /// what [`Stress::von_mises`] is meant to be asked of. `None` where `F` is not a deformation.
@@ -101,31 +228,26 @@ impl NeoHookean {
     /// Computed from `B` directly rather than as `P Fᵀ / J`, so that a rigid rotation, where `B = I`
     /// to rounding, reads a stress of rounding and not of a product's cancellation.
     pub fn cauchy(&self, f: DMat3) -> Option<Stress> {
-        let j = volume_ratio(f)?;
-        let b = f * f.transpose();
-        let volumetric = self.lambda * math::ln(j);
-        let over_j = 1.0 / j;
+        self.cauchy_gradient(f - DMat3::IDENTITY)
+    }
+
+    /// [`cauchy`](NeoHookean::cauchy) from `H = F − I`, with `B − I = H + Hᵀ + HHᵀ` and `ln J`
+    /// as [`at_gradient`](NeoHookean::at_gradient) takes them, so a small strain is not read
+    /// through numbers of size one.
+    pub(crate) fn cauchy_gradient(&self, h: DMat3) -> Option<Stress> {
+        let m = measure(h)?;
+        let b = h + h.transpose() + h * h.transpose();
+        let volumetric = self.lambda * m.ln_j;
+        let over_j = 1.0 / m.j;
         let p = |v: f64| Pressure::from_si(v * over_j);
         Some(Stress {
-            xx: p(self.mu * (b.x_axis.x - 1.0) + volumetric),
-            yy: p(self.mu * (b.y_axis.y - 1.0) + volumetric),
-            zz: p(self.mu * (b.z_axis.z - 1.0) + volumetric),
+            xx: p(self.mu * b.x_axis.x + volumetric),
+            yy: p(self.mu * b.y_axis.y + volumetric),
+            zz: p(self.mu * b.z_axis.z + volumetric),
             yz: p(self.mu * b.z_axis.y),
             zx: p(self.mu * b.x_axis.z),
             xy: p(self.mu * b.y_axis.x),
         })
-    }
-}
-
-/// `J = det F` where `F` is a deformation: every entry finite, `J > 0`, and `J` itself finite —
-/// entries of `10¹¹⁰` are finite and their determinant is not. Written so a NaN anywhere fails it —
-/// `J > 0` is false for NaN.
-fn volume_ratio(f: DMat3) -> Option<f64> {
-    let j = f.determinant();
-    if f.is_finite() && j > 0.0 && j.is_finite() {
-        Some(j)
-    } else {
-        None
     }
 }
 
@@ -325,6 +447,88 @@ mod tests {
                 "halving h to {h:e} divided the gap by {ratio}"
             );
             previous = now;
+        }
+    }
+
+    /// **A strain of `1e-12` is read as one**: from `H`, `P`, `σ` and `W` at `H = hG` are the
+    /// linear material's to `O(h)` of themselves, down to `h = 1e-12`. Read through `F = I + H`,
+    /// `P` was off by `8.1e-8` of itself already at `h = 1e-9`, twenty times the bound below —
+    /// `μ(F − F⁻ᵀ)` loses `|H|` to rounding of numbers of size one — and a cantilever under a load
+    /// of `1e-14 E` settled at its start with no displacement, measured.
+    #[test]
+    fn a_tiny_strain_is_read_to_its_own_precision() {
+        let nh = NeoHookean::new(material());
+        let (lambda, mu) = material().lame();
+        let g = DMat3::from_cols(
+            DVec3::new(0.7, -0.2, 0.4),
+            DVec3::new(0.5, -0.3, 0.1),
+            DVec3::new(-0.6, 0.2, 0.9),
+        );
+        for h in [1.0e-6, 1.0e-9, 1.0e-12] {
+            let hg = g * h;
+            let e = (hg + hg.transpose()) * 0.5;
+            let tr = e.x_axis.x + e.y_axis.y + e.z_axis.z;
+            let linear = e * (2.0 * mu) + DMat3::IDENTITY * (lambda * tr);
+            let size = norm(abs(linear));
+            let point = nh.at_gradient(hg, norm(abs(hg))).unwrap();
+            // The next order is `|H|` of the first, `|G| < 2` here; rounding is ulps.
+            let bound = 4.0 * h * size;
+            let gap = norm(point.p - linear);
+            assert!(gap <= bound, "P at h = {h:e}: {gap:e} against {bound:e}");
+            let s = nh.cauchy_gradient(hg).unwrap();
+            let s = DMat3::from_cols(
+                DVec3::new(s.xx.to_si(), s.xy.to_si(), s.zx.to_si()),
+                DVec3::new(s.xy.to_si(), s.yy.to_si(), s.yz.to_si()),
+                DVec3::new(s.zx.to_si(), s.yz.to_si(), s.zz.to_si()),
+            );
+            let gap = norm(s - linear);
+            assert!(gap <= bound, "σ at h = {h:e}: {gap:e} against {bound:e}");
+            let ee =
+                e.x_axis.length_squared() + e.y_axis.length_squared() + e.z_axis.length_squared();
+            let w = 0.5 * lambda * tr * tr + mu * ee;
+            // `W` still sums `μ tr H − μ ln J`, terms of size `μ|H|` that cancel to `O(|H|²)`; it is
+            // read only against its own size, which says so.
+            let gap = (point.w - w).abs();
+            let bound = 4.0 * h * w + 16.0 * f64::EPSILON * point.w_size;
+            assert!(gap <= bound, "W at h = {h:e}: {gap:e} against {bound:e}");
+            let j = volume_change(hg).unwrap();
+            let trace = hg.x_axis.x + hg.y_axis.y + hg.z_axis.z;
+            assert!(
+                (j - trace).abs() <= 4.0 * h * trace.abs(),
+                "J − 1 at h = {h:e}"
+            );
+        }
+    }
+
+    /// **A size is at least what it is the size of**: `w_size ≥ |W|` and every entry of `p_size`
+    /// at least that of `|P|`, pressed, stretched, sheared and turned, down to `J = 0.001` — the
+    /// terms of a sum bound the sum. A size read with its sign went negative where `ln J < 0`,
+    /// and a relaxation then read every stop of a squeezed body as unstable, measured.
+    #[test]
+    fn a_size_bounds_what_it_sizes() {
+        for nu in [0.3, 0.499] {
+            let m = Elastic::new(Pressure::from_si(2.0e8), nu, Density::from_si(1100.0)).unwrap();
+            let nh = NeoHookean::new(m);
+            let turn = DMat3::from_axis_angle(DVec3::new(1.0, -2.0, 0.5).normalize(), 2.9);
+            for f in [
+                DMat3::from_diagonal(DVec3::new(0.1, 0.1, 0.1)),
+                DMat3::from_diagonal(DVec3::new(0.01, 1.0, 0.1)),
+                DMat3::from_diagonal(DVec3::new(3.0, 0.5, 1.2)),
+                DMat3::from_cols(DVec3::X, DVec3::new(2.0, 1.0, 0.0), DVec3::Z),
+                turn,
+                turn * DMat3::from_diagonal(DVec3::new(0.05, 0.4, 1.0)),
+            ] {
+                let h = f - DMat3::IDENTITY;
+                let point = nh.at_gradient(h, norm(abs(h))).unwrap();
+                assert!(point.w_size >= point.w.abs(), "W at {f}: {point:?}");
+                for (p, s) in [
+                    (point.p.x_axis, point.p_size.x_axis),
+                    (point.p.y_axis, point.p_size.y_axis),
+                    (point.p.z_axis, point.p_size.z_axis),
+                ] {
+                    assert!(s.cmpge(p.abs()).all(), "P at {f}: {point:?}");
+                }
+            }
         }
     }
 

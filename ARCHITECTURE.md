@@ -785,9 +785,10 @@ than either speed alone, because `E` and `ρ` cancel out of it algebraically *an
 a shape so the mesh error cancels out of it numerically. Each speed on its own is second order:
 0.161%, 0.040%, 0.010% over 16, 32 and 64 elements.
 
-Finite strain was absent and was a genuine *new* thing rather than a missing half. It is arriving as
-`NeoHookean` at one material point first, with a body to follow solved by **dynamic relaxation** —
-explicit dynamics with damping, the way `Waves` already marches — rather than by Newton iteration,
+Finite strain was absent and was a genuine *new* thing rather than a missing half. It arrived as
+`NeoHookean` at one material point first, and then as a body — `Block` with `Kinematics::Finite` —
+solved by **dynamic relaxation**: explicit dynamics with kinetic damping, the way `Waves` already
+marches, rather than by Newton iteration,
 which this workspace's no-implicit-solvers rule would have had to bend for. The worry about its closed
 forms stands and shaped the tests: a neo-Hookean bar's uniaxial extension is an answer that depends on
 which material model was chosen, which is the closest this workspace gets to the thing it wrote down as

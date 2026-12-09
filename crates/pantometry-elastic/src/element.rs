@@ -154,6 +154,43 @@ pub(crate) fn strain_rows(h: f64, formulation: Formulation) -> Box<[[[f64; DOF];
             mean_div[3 * n + axis] = if c[axis] == 0 { -0.25 / h } else { 0.25 / h };
         }
     }
+    for (point, grad) in shape_gradients(h).iter().enumerate() {
+        let b = &mut out[point];
+        for (n, g) in grad.iter().enumerate() {
+            let (dx, dy, dz) = (g[0], g[1], g[2]);
+            let (cx, cy, cz) = (3 * n, 3 * n + 1, 3 * n + 2);
+            b[0][cx] = dx;
+            b[1][cy] = dy;
+            b[2][cz] = dz;
+            b[3][cy] = dz;
+            b[3][cz] = dy;
+            b[4][cx] = dz;
+            b[4][cz] = dx;
+            b[5][cx] = dy;
+            b[5][cy] = dx;
+        }
+        if formulation == Formulation::MeanDilatation {
+            // `B̄ = B + ⅓·m·(div̄ − div)`: each normal row gives up a third of this point's
+            // divergence and takes a third of the element's mean. The trace becomes the
+            // mean; the deviator is untouched, because `m` has none.
+            for j in 0..DOF {
+                let shift = (mean_div[j] - (b[0][j] + b[1][j] + b[2][j])) / 3.0;
+                b[0][j] += shift;
+                b[1][j] += shift;
+                b[2][j] += shift;
+            }
+        }
+    }
+    out
+}
+
+/// The gradient in space of each node's shape function at each of an element's eight Gauss
+/// points: `[point][node] = ∂N/∂X`, the points in the order [`strain_rows`] gives them.
+///
+/// The one place an element's geometry is written. The strain rows are these rearranged, and the
+/// large-deformation force reads them directly, so the two cannot disagree about where a point is.
+pub(crate) fn shape_gradients(h: f64) -> [[[f64; 3]; 8]; 8] {
+    let mut out = [[[0.0f64; 3]; 8]; 8];
     // 2×2×2 Gauss. The points are at ±1/√3 in the reference cube and each carries unit weight.
     let g = 1.0 / 3.0f64.sqrt();
     // The reference cube spans ±1, so a derivative in it is `2/h` of one in space.
@@ -163,8 +200,6 @@ pub(crate) fn strain_rows(h: f64, formulation: Formulation) -> Box<[[[f64; DOF];
     for gz in [-g, g] {
         for gy in [-g, g] {
             for gx in [-g, g] {
-                // Shape-function gradients in space, one row of three per node.
-                let mut grad = [[0.0f64; 3]; 8];
                 for (n, c) in CORNERS.iter().enumerate() {
                     let s = [
                         if c[0] == 0 { -1.0 } else { 1.0 },
@@ -176,43 +211,96 @@ pub(crate) fn strain_rows(h: f64, formulation: Formulation) -> Box<[[[f64; DOF];
                         0.5 * (1.0 + s[1] * gy),
                         0.5 * (1.0 + s[2] * gz),
                     );
-                    grad[n] = [
+                    out[point][n] = [
                         0.5 * s[0] * fy * fz * scale,
                         fx * 0.5 * s[1] * fz * scale,
                         fx * fy * 0.5 * s[2] * scale,
                     ];
-                }
-
-                let b = &mut out[point];
-                for (n, g) in grad.iter().enumerate() {
-                    let (dx, dy, dz) = (g[0], g[1], g[2]);
-                    let (cx, cy, cz) = (3 * n, 3 * n + 1, 3 * n + 2);
-                    b[0][cx] = dx;
-                    b[1][cy] = dy;
-                    b[2][cz] = dz;
-                    b[3][cy] = dz;
-                    b[3][cz] = dy;
-                    b[4][cx] = dz;
-                    b[4][cz] = dx;
-                    b[5][cx] = dy;
-                    b[5][cy] = dx;
-                }
-                if formulation == Formulation::MeanDilatation {
-                    // `B̄ = B + ⅓·m·(div̄ − div)`: each normal row gives up a third of this point's
-                    // divergence and takes a third of the element's mean. The trace becomes the
-                    // mean; the deviator is untouched, because `m` has none.
-                    for j in 0..DOF {
-                        let shift = (mean_div[j] - (b[0][j] + b[1][j] + b[2][j])) / 3.0;
-                        b[0][j] += shift;
-                        b[1][j] += shift;
-                        b[2][j] += shift;
-                    }
                 }
                 point += 1;
             }
         }
     }
     out
+}
+
+/// One element's **large-deformation** internal force and stored energy, for the 24
+/// displacements `ue` in [`stiffness`]'s order: at each Gauss point `F = I + Σ uₙ ⊗ ∇Nₙ`, and
+///
+/// ```text
+///   fₙ = Σ_points  P(F) ∇Nₙ · w        W = Σ_points  W(F) · w        w = (h/2)³
+/// ```
+///
+/// — the total-Lagrangian element: everything is integrated over the element as it was built, and
+/// `P` carries the force to where the material went. `None` if any point's `F` is not a
+/// deformation, which is a piece of the element turned inside out.
+///
+/// `f` is the derivative of `W` by construction, and `W` is unchanged by turning the element as a
+/// whole, so the forces of any deformation sum to zero and their moment about any point of the
+/// deformed element is zero. Those hold for every material and are what the tests lead with.
+///
+/// Beside each, the size of the terms it sums — what its rounding is a few ulps of; see
+/// `finite::Point`.
+pub(crate) fn finite_force(
+    gradients: &[[[f64; 3]; 8]; 8],
+    weight: f64,
+    material: &crate::NeoHookean,
+    ue: &[f64; DOF],
+) -> Option<FiniteForce> {
+    let mut out = FiniteForce {
+        force: [0.0; DOF],
+        force_size: [0.0; DOF],
+        energy: 0.0,
+        energy_size: 0.0,
+    };
+    for grad in gradients {
+        let (h, h_size) = displacement_gradient(grad, ue);
+        let point = material.at_gradient(h, h_size)?;
+        out.energy += point.w * weight;
+        out.energy_size += point.w_size * weight;
+        for (n, g) in grad.iter().enumerate() {
+            let g = glam::DVec3::from_array(*g);
+            let t = point.p * g * weight;
+            let s = point.p_size * g.abs() * weight;
+            for (a, (v, z)) in [(t.x, s.x), (t.y, s.y), (t.z, s.z)].into_iter().enumerate() {
+                out.force[3 * n + a] += v;
+                out.force_size[3 * n + a] += z;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// One element's large-deformation force and energy, each beside the size of the terms it sums.
+pub(crate) struct FiniteForce {
+    /// The internal force on each of the 24 degrees of freedom.
+    pub(crate) force: [f64; DOF],
+    /// `Σ |P| |∇N| w` on each, with `|P|` the size of `P`'s terms: what the force's rounding is a
+    /// few ulps of.
+    pub(crate) force_size: [f64; DOF],
+    /// The stored energy, J.
+    pub(crate) energy: f64,
+    /// The terms of the energy, each taken positive.
+    pub(crate) energy_size: f64,
+}
+
+/// `H = F − I = Σ uₙ ⊗ ∇Nₙ` at one Gauss point, from that point's shape-function gradients and
+/// the element's 24 displacements — without the `I`, which a small strain would be read through
+/// — and the size of the terms it sums, `|Σ |uₙ| ⊗ |∇Nₙ||`: a body turned far from where it was
+/// built has displacements much larger than the cell, and `H` carries their rounding.
+pub(crate) fn displacement_gradient(grad: &[[f64; 3]; 8], ue: &[f64; DOF]) -> (glam::DMat3, f64) {
+    use glam::DVec3;
+    let mut cols = [DVec3::ZERO; 3];
+    let mut sizes = [DVec3::ZERO; 3];
+    for (n, g) in grad.iter().enumerate() {
+        let u = DVec3::new(ue[3 * n], ue[3 * n + 1], ue[3 * n + 2]);
+        for (j, (col, size)) in cols.iter_mut().zip(&mut sizes).enumerate() {
+            *col += u * g[j];
+            *size += u.abs() * g[j].abs();
+        }
+    }
+    let size = sizes.iter().map(|s| s.length_squared()).sum::<f64>().sqrt();
+    (glam::DMat3::from_cols(cols[0], cols[1], cols[2]), size)
 }
 
 /// `D·ε` for an isotropic material: a strain in Voigt order with engineering shear, to the stress
@@ -350,6 +438,246 @@ mod tests {
                 "{formulation:?}: the first deforming mode is not nearly free: {:.3e}",
                 ev[6]
             );
+        }
+    }
+
+    mod finite {
+        use super::super::*;
+        use crate::{Elastic, NeoHookean};
+        use glam::{DMat3, DVec3};
+        use pantometry_units::{Density, Pressure};
+
+        const H: f64 = 2.0e-3;
+
+        fn material() -> Elastic {
+            Elastic::new(Pressure::from_si(2.0e8), 0.3, Density::from_si(1100.0)).unwrap()
+        }
+
+        /// The displacements that carry each corner `X` to `to(X)`.
+        fn moved(to: impl Fn(DVec3) -> DVec3) -> [f64; DOF] {
+            let mut ue = [0.0; DOF];
+            for (n, c) in CORNERS.iter().enumerate() {
+                let x = DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64) * H;
+                let u = to(x) - x;
+                ue[3 * n..3 * n + 3].copy_from_slice(&u.to_array());
+            }
+            ue
+        }
+
+        fn force(ue: &[f64; DOF]) -> ([f64; DOF], f64) {
+            let nh = NeoHookean::new(material());
+            let out = finite_force(&shape_gradients(H), point_weight(H), &nh, ue).unwrap();
+            (out.force, out.energy)
+        }
+
+        /// The size a force on a node is measured against: the stiffer modulus over a face's
+        /// quarter.
+        fn force_scale() -> f64 {
+            let (lambda, mu) = material().lame();
+            (2.0 * mu + 3.0 * lambda) * H * H / 4.0
+        }
+
+        /// A general deformation that is not affine: stretch, shear, a turn, and a bulge that a
+        /// trilinear element can only partly follow.
+        fn bent(x: DVec3) -> DVec3 {
+            let r = DMat3::from_axis_angle(DVec3::new(1.0, 2.0, -0.5).normalize(), 0.7);
+            let s = DVec3::new(
+                1.3 * x.x + 0.2 * x.y,
+                0.9 * x.y - 0.1 * x.z,
+                1.1 * x.z + 0.3 * x.x,
+            );
+            r * s
+                + DVec3::new(
+                    0.2 * x.y * x.z / H,
+                    -0.15 * x.x * x.z / H,
+                    0.1 * x.x * x.y / H,
+                )
+                + DVec3::new(1.0e-3, -2.0e-3, 5.0e-4)
+        }
+
+        /// **A rigid motion costs nothing and pushes on nothing**, at any angle — the property the
+        /// small-strain stiffness does not have: `K u` of the same displacements is asserted large.
+        #[test]
+        fn a_turned_element_has_no_force() {
+            let k = stiffness(
+                H,
+                material().lame().0,
+                material().lame().1,
+                Formulation::Full,
+            );
+            for (axis, angle) in [
+                (DVec3::Z, 0.5 * std::f64::consts::PI),
+                (DVec3::new(1.0, -2.0, 0.5).normalize(), 2.9),
+            ] {
+                let r = DMat3::from_axis_angle(axis, angle);
+                let ue = moved(|x| r * x + DVec3::new(3.0e-3, -1.0e-3, 2.0e-3));
+                let (f, w) = force(&ue);
+                let worst = f.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                println!(
+                    "turned by {angle}: worst force {:.3e} of the scale",
+                    worst / force_scale()
+                );
+                // Measured at 0.4 and 1.0 eps of the scale.
+                assert!(
+                    worst <= 8.0 * f64::EPSILON * force_scale(),
+                    "force {worst:e}"
+                );
+                assert!(
+                    w.abs() <= 8.0 * f64::EPSILON * force_scale() * H,
+                    "energy {w:e}"
+                );
+                let linear = (0..DOF)
+                    .map(|i| (0..DOF).map(|j| k[i * DOF + j] * ue[j]).sum::<f64>().abs())
+                    .fold(0.0f64, f64::max);
+                assert!(
+                    linear > 1.0e-2 * force_scale(),
+                    "K u must notice the turn: {linear:e}"
+                );
+            }
+        }
+
+        /// **An affine deformation is its closed form**: every point has the same `F`, so each
+        /// node carries `P` times the area vector `∫∇N dV = (±1, ±1, ±1) h²/4` it faces — the
+        /// eigenstrain load's geometry — and the element stores `W(F) h³`.
+        #[test]
+        fn an_affine_element_carries_its_stress_to_its_corners() {
+            let f0 = DMat3::from_cols(
+                DVec3::new(1.4, 0.1, -0.2),
+                DVec3::new(0.3, 0.8, 0.1),
+                DVec3::new(-0.1, 0.2, 1.2),
+            );
+            let nh = NeoHookean::new(material());
+            let p = nh.first_piola(f0).unwrap();
+            let (f, w) = force(&moved(|x| f0 * x));
+            let area = eigen_load(H);
+            let scale = force_scale() * 4.0;
+            for n in 0..8 {
+                let a = DVec3::new(area[3 * n], area[3 * n + 1], area[3 * n + 2]);
+                let want = p * a;
+                for i in 0..3 {
+                    let gap = (f[3 * n + i] - want[i]).abs();
+                    assert!(gap <= 64.0 * f64::EPSILON * scale, "node {n}, {i}: {gap:e}");
+                }
+            }
+            let want = nh.energy(f0).unwrap().to_si() * H * H * H;
+            assert!(
+                (w - want).abs() <= 64.0 * f64::EPSILON * scale * H,
+                "{w:e} against {want:e}"
+            );
+        }
+
+        /// **The forces of any deformation balance, and so do their moments about the element as
+        /// it now stands** — Newton's third law and its turning half, from the energy's indifference
+        /// to where the element is and which way it faces. Not true of `K u` past small rotation.
+        #[test]
+        fn an_element_cannot_push_or_turn_itself() {
+            let ue = moved(bent);
+            let (f, _) = force(&ue);
+            let (mut total, mut moment) = (DVec3::ZERO, DVec3::ZERO);
+            let mut size = 0.0f64;
+            for (n, c) in CORNERS.iter().enumerate() {
+                let x = DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64) * H
+                    + DVec3::new(ue[3 * n], ue[3 * n + 1], ue[3 * n + 2]);
+                let fn_ = DVec3::new(f[3 * n], f[3 * n + 1], f[3 * n + 2]);
+                total += fn_;
+                moment += x.cross(fn_);
+                size = size.max(fn_.length());
+            }
+            println!(
+                "net force {:.3e}, net moment {:.3e} of the largest force {size:.3e}",
+                total.length() / size,
+                moment.length() / (size * H)
+            );
+            // Sums of eight forces of about `size` each: measured at 1.9 and 2.7 eps.
+            assert!(
+                total.length() <= 16.0 * f64::EPSILON * size,
+                "net force {total}"
+            );
+            assert!(
+                moment.length() <= 16.0 * f64::EPSILON * size * H,
+                "net moment {moment}"
+            );
+        }
+
+        /// **The force is the derivative of the stored energy**, every one of the 24, by central
+        /// differences extrapolated past their `δ²` term and held to their rounding.
+        #[test]
+        fn the_element_force_is_the_derivative_of_its_energy() {
+            let ue = moved(bent);
+            let (f, w) = force(&ue);
+            let energy = |v: [f64; DOF]| force(&v).1;
+            let delta = 1.0e-3 * H;
+            let central = |i: usize, d: f64| {
+                let (mut up, mut down) = (ue, ue);
+                up[i] += d;
+                down[i] -= d;
+                (energy(up) - energy(down)) / (2.0 * d)
+            };
+            // What is left is rounding: each energy carries a few ulps of the terms it sums —
+            // `½μ tr C + μ|ln J| + ½λ(ln J)²` at every point, times its weight — and the
+            // difference divides that by `δ`.
+            let (lambda, mu) = material().lame();
+            let mut terms = 0.0;
+            for grad in shape_gradients(H) {
+                let mut cols = [DVec3::X, DVec3::Y, DVec3::Z];
+                for (n, g) in grad.iter().enumerate() {
+                    let u = DVec3::new(ue[3 * n], ue[3 * n + 1], ue[3 * n + 2]);
+                    for (j, col) in cols.iter_mut().enumerate() {
+                        *col += u * g[j];
+                    }
+                }
+                let fm = DMat3::from_cols(cols[0], cols[1], cols[2]);
+                let ln_j = fm.determinant().ln();
+                let trace_c = cols.iter().map(|c| c.length_squared()).sum::<f64>();
+                terms += (0.5 * mu * trace_c + mu * ln_j.abs() + 0.5 * lambda * ln_j * ln_j)
+                    * point_weight(H);
+            }
+            let bound = 8.0 * f64::EPSILON * terms / delta;
+            let (mut plain, mut extrapolated) = (0.0f64, 0.0f64);
+            for (i, f_i) in f.iter().enumerate() {
+                let (coarse, fine) = (central(i, delta), central(i, 0.5 * delta));
+                plain = plain.max((coarse - f_i).abs());
+                let gap = ((4.0 * fine - coarse) / 3.0 - f_i).abs();
+                extrapolated = extrapolated.max(gap);
+                assert!(gap <= bound, "dof {i}: {gap:.3e} N against {bound:.3e} N");
+            }
+            println!(
+                "plain {plain:.3e} N, extrapolated {extrapolated:.3e} N, bound {bound:.3e} N, \
+                 energy {w:.3e} J"
+            );
+            assert!(
+                plain > 1.0e3 * bound,
+                "plain gap {plain:e} against {bound:e}"
+            );
+        }
+
+        /// **Small displacement is the linear element**: `f(εu) − K εu` is `O(ε²)`, so halving
+        /// `ε` quarters it.
+        #[test]
+        fn a_small_displacement_is_the_linear_element() {
+            let (lambda, mu) = material().lame();
+            let k = stiffness(H, lambda, mu, Formulation::Full);
+            let shape = moved(bent);
+            let gap = |eps: f64| {
+                let ue = shape.map(|v| v * eps);
+                let (f, _) = force(&ue);
+                (0..DOF)
+                    .map(|i| {
+                        let ku: f64 = (0..DOF).map(|j| k[i * DOF + j] * ue[j]).sum();
+                        (f[i] - ku).abs()
+                    })
+                    .fold(0.0f64, f64::max)
+            };
+            let mut previous = gap(1.0e-3);
+            for step in 1..=4 {
+                let now = gap(1.0e-3 / f64::from(1u32 << step));
+                let ratio = previous / now;
+                println!("halving {step}: ratio {ratio:.5}");
+                // The third-order term moves it by about 1e-3 at the first halving and half that
+                // at each after.
+                assert!((ratio - 4.0).abs() < 0.01, "ratio {ratio}");
+                previous = now;
+            }
         }
     }
 

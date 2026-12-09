@@ -10,8 +10,15 @@ use crate::element::{
 };
 use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
+mod large;
+pub use large::Kinematics;
+
 /// Conjugate gradients gets this many iterations per degree of freedom before it gives up.
 const ITERATION_BUDGET: usize = 3;
+
+/// Dynamic relaxation gets this many steps per degree of freedom before a large-deformation solve
+/// gives up. See [`Block::set_kinematics`].
+const RELAXATION_BUDGET: usize = 200;
 
 /// How many elastic solves a plastic one may take before it is refused. See
 /// [`Block::set_yield`] for what sets the count and why it can be large.
@@ -132,6 +139,8 @@ pub struct Block {
     kes: Vec<Vec<f64>>,
     /// How each element integrates its volume change. See [`Formulation`].
     formulation: Formulation,
+    /// What each element reads its strain as. See [`Kinematics`].
+    kinematics: Kinematics,
     /// Displacement, three per node.
     u: Vec<f64>,
     /// Whether each degree of freedom is held.
@@ -253,6 +262,7 @@ impl Block {
             which: vec![0; counts.0 * counts.1 * counts.2],
             kes: vec![stiffness(dx, lambda, mu, Formulation::Full)],
             formulation: Formulation::Full,
+            kinematics: Kinematics::Small,
             u: vec![0.0; n],
             held: vec![false; n],
             value: vec![0.0; n],
@@ -358,7 +368,8 @@ impl Block {
 
     /// Let every element of `material` flow plastically past `yielding`'s strength. `false`, and
     /// nothing changed, for a material the block is not made of — see
-    /// [`materials`](Block::materials).
+    /// [`materials`](Block::materials) — or on a block whose
+    /// [kinematics](Block::set_kinematics) are finite.
     ///
     /// After this, [`solve`](Block::solve) is nonlinear: a load past yield answers with a plastic
     /// strain at each of the element's eight Gauss points, the return of [`Yield::respond`]
@@ -399,6 +410,10 @@ impl Block {
         let Some(index) = self.materials.iter().position(|m| *m == material) else {
             return false;
         };
+        // Plastic flow here is a small-strain split of the strain; see `set_kinematics`.
+        if self.is_finite() {
+            return false;
+        }
         self.yields[index] = Some(yielding);
         if self.plastic.is_empty() {
             self.plastic = vec![[PlasticStrain::default(); 8]; self.which.len()];
@@ -453,10 +468,16 @@ impl Block {
     ///
     /// The elements of a creeping material use [`Formulation::MeanDilatation`], for the reason
     /// `set_yield` gives: creep keeps volume.
+    ///
+    /// `false` too on a block whose [kinematics](Block::set_kinematics) are finite: creep here is a
+    /// small-strain split of the strain.
     pub fn set_creep(&mut self, material: Elastic, creep: Creep) -> bool {
         let Some(index) = self.materials.iter().position(|m| *m == material) else {
             return false;
         };
+        if self.is_finite() {
+            return false;
+        }
         self.creeps[index] = Some(creep);
         if self.crept.is_empty() {
             self.crept = vec![[PlasticStrain::default(); 8]; self.which.len()];
@@ -827,7 +848,16 @@ impl Block {
         // never applied. Reading `self.load` alone made an unresisted expansion — which pushes on
         // nothing — report 1.1e5 N of reaction, and gave a uniaxially held bar the right magnitude
         // with the wrong sign.
-        let ku = self.apply(&self.u);
+        //
+        // A finite body's internal force is its own — no eigenstrain, no flow, both refused — and
+        // its nodes are where they went, which is what a moment is taken about. An element turned
+        // inside out has no force at all, and every reaction is NaN rather than a smaller one.
+        let finite = self.is_finite().then(|| self.finite_internal(&self.u));
+        let ku = match &finite {
+            Some(Some(internal)) => internal.force.clone(),
+            Some(None) => vec![f64::NAN; self.u.len()],
+            None => self.apply(&self.u),
+        };
         let eigen = self.eigen_load();
         // And a plastic strain is a stress-free strain like any other: the internal force is
         // `Ku` less both loads. Only for a body that has flowed, so one that has not keeps its bits.
@@ -846,7 +876,13 @@ impl Block {
                         }
                     }
                 }
-                (DVec3::new(i as f64, j as f64, k as f64) * self.dx, r)
+                let at = DVec3::new(i as f64, j as f64, k as f64) * self.dx;
+                let at = if finite.is_some() {
+                    at + DVec3::new(self.u[3 * n], self.u[3 * n + 1], self.u[3 * n + 2])
+                } else {
+                    at
+                };
+                (at, r)
             })
             .collect()
     }
@@ -1077,7 +1113,15 @@ impl Block {
     }
 
     /// The fractional change in volume, to first order: the sum of the three normal strains.
+    ///
+    /// For a block whose [kinematics](Block::set_kinematics) are finite, the change itself,
+    /// `∫J dV / V − 1` over every Gauss point: a first-order sum reads a bar stretched to 1.6 that
+    /// draws in to 0.86 as 0.32 bigger where it is 0.19, and a block turned a quarter turn as 2
+    /// smaller. NaN if an element is turned inside out.
     pub fn volumetric_strain(&self) -> f64 {
+        if self.is_finite() {
+            return self.finite_volume_change();
+        }
         (0..3).map(|a| self.mean_strain(a)).sum()
     }
 
@@ -1096,12 +1140,19 @@ impl Block {
     /// the element linearly: the mean is the stress at the element's centre and the surface sees
     /// more. Where a stress gradient matters, it takes elements through the gradient — the same
     /// statement [`Block`]'s docs make about bending stiffness, and for the same reason.
+    ///
+    /// For a block whose [kinematics](Block::set_kinematics) are finite, the Cauchy stress of its
+    /// eight Gauss points averaged over the element as it now stands, `Σ σJ / Σ J`; `None` too for
+    /// an element turned inside out.
     pub fn stress_at(&self, e_x: usize, e_y: usize, e_z: usize) -> Option<Stress> {
         let (ex, ey, ez) = self.counts;
         if e_x >= ex || e_y >= ey || e_z >= ez {
             return None;
         }
         let e = e_x + ex * (e_y + ey * e_z);
+        if self.is_finite() {
+            return self.finite_stress(e);
+        }
         // `∫∂N/∂x dV / V` is `±1/(4h)` on each axis, the sign by which side of the element the node
         // is on — `element::eigen_load` divided by the volume, written out here so the division is
         // one number and not three.
@@ -1476,7 +1527,17 @@ impl Block {
     ///
     /// The **elastic** energy: what the body would give back if every load came off. Plastic
     /// work is not in it — that went to heat, and [`plastic_work`](Block::plastic_work) has it.
+    ///
+    /// For a block whose [kinematics](Block::set_kinematics) are finite, `∫W dV` of its
+    /// [`NeoHookean`](crate::NeoHookean) elements over the body as built; NaN if an element is
+    /// turned inside out.
     pub fn strain_energy(&self) -> Energy {
+        if self.is_finite() {
+            return Energy::from_si(
+                self.finite_internal(&self.u)
+                    .map_or(f64::NAN, |internal| internal.energy),
+            );
+        }
         let without_flow = self.energy_without_flow();
         let Some(fp) = self.plastic_load(&self.plastic, &self.crept) else {
             return Energy::from_si(without_flow);
@@ -1578,7 +1639,13 @@ impl Block {
     /// the load did not, and part of the work is not stored at all. What holds instead is
     /// [`work_in`](Block::work_in) `=` [`strain_energy`](Block::strain_energy) `+`
     /// [`plastic_work`](Block::plastic_work), which this does not read.
+    ///
+    /// Nor about a body whose [kinematics](Block::set_kinematics) are finite, which is not linear:
+    /// NaN there, so a comparison that asks whether it is small fails rather than passes.
     pub fn energy_balance(&self) -> f64 {
+        if self.is_finite() {
+            return f64::NAN;
+        }
         let (u, w) = (self.strain_energy().to_si(), self.work_done().to_si());
         if w.abs() <= 0.0 {
             0.0
@@ -1593,6 +1660,13 @@ impl Block {
     }
 
     /// The relative residual the last solve reached.
+    ///
+    /// For a block whose [kinematics](Block::set_kinematics) are finite, the out-of-balance force
+    /// over the larger of the loads, the internal force, and what rounding leaves of the stresses
+    /// inside the elements over the tolerance asked for — so that it is within the tolerance
+    /// exactly when the solve [converged](Block::converged), whether at the tolerance or at
+    /// rounding. A body moved by its holds alone, turned and unstressed, has nothing else to be
+    /// read against.
     pub fn residual(&self) -> f64 {
         self.residual
     }
@@ -1610,9 +1684,23 @@ impl Block {
     ///
     /// Returns whether it converged. `false` means the answer is shaped like an answer and is not
     /// one, which is why [`Domain::step`] refuses on it.
+    ///
+    /// A block whose [kinematics](Block::set_kinematics) are finite is solved by dynamic relaxation
+    /// instead, with a budget of 200 steps per degree of freedom: each step is
+    /// one evaluation of the internal force, and many more of them are needed than of `K·x`.
     pub fn solve(&mut self, tolerance: f64) -> bool {
-        let budget = ITERATION_BUDGET * self.u.len() + 64;
-        self.solve_within(tolerance, budget)
+        self.solve_within(tolerance, self.budget())
+    }
+
+    /// The iterations a solve gets: conjugate gradients' per degree of freedom, or dynamic
+    /// relaxation's for a finite body. One place, so `solve` and `advance` cannot disagree.
+    fn budget(&self) -> usize {
+        let per = if self.is_finite() {
+            RELAXATION_BUDGET
+        } else {
+            ITERATION_BUDGET
+        };
+        per * self.u.len() + 64
     }
 
     /// Solve, spending at most `max_iterations`.
@@ -1639,8 +1727,7 @@ impl Block {
         if dt > 0.0 && self.can_creep() && self.temperature.is_empty() {
             return false;
         }
-        let budget = ITERATION_BUDGET * self.u.len() + 64;
-        self.solve_over(tolerance, budget, dt)
+        self.solve_over(tolerance, self.budget(), dt)
     }
 
     /// A solve at the end of a step of `dt`, which nothing but creep reads.
@@ -1656,7 +1743,9 @@ impl Block {
         // a bar stretched past yield and released report no work taken in at all, where its grip
         // had done `σy·εp + H·εp²/2` per unit volume.
         let before = self.strain_energy().to_si() + self.dissipated + self.creep_work;
-        let outcome = if self.can_flow() || self.can_creep() {
+        let outcome = if self.is_finite() {
+            self.solve_finite(tolerance, max_iterations)
+        } else if self.can_flow() || self.can_creep() {
             self.solve_plastic(tolerance, max_iterations, dt)
         } else {
             self.iterations = 1;

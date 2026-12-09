@@ -56,12 +56,14 @@
 //!
 //! # What is deliberately not here
 //!
-//! A [`Block`] is small strain, which is the regime the closed forms above live in: no large
-//! rotation, no contact, no fracture. **Large deformation** is [`NeoHookean`] at one material
-//! point — the compressible neo-Hookean solid from the same `λ` and `μ`, right at any rotation and
-//! checked against rigid rotation, uniaxial strain, equal stretch and simple shear — and not yet a
-//! body. A [`Block`] is linear unless one of its materials is given a yield
-//! strength: [`Block::stress_at`] and [`Block::peak_von_mises`] say where a linear solve has asked
+//! A [`Block`] is small strain by default, which is the regime the closed forms above live in. No
+//! contact, no fracture. **Large deformation** is [`NeoHookean`] at one material point — the
+//! compressible neo-Hookean solid from the same `λ` and `μ`, right at any rotation and checked
+//! against rigid rotation, uniaxial strain, equal stretch and simple shear — and a body of it is
+//! [`Block::set_kinematics`] with [`Kinematics::Finite`]: total Lagrangian, solved by dynamic
+//! relaxation, checked against a held block stretched and pressed, a free bar that draws in, and a
+//! quarter turn that stresses nothing. A small-strain [`Block`] is linear unless one of its
+//! materials is given a yield strength: [`Block::stress_at`] and [`Block::peak_von_mises`] say where a linear solve has asked
 //! an element for more than a yield strength allows — the von Mises stress is what a ductile
 //! metal's yield is compared with — but saying so changes nothing about the answer.
 //!
@@ -109,7 +111,7 @@ mod plastic;
 mod stress;
 mod waves;
 
-pub use block::{Block, Face};
+pub use block::{Block, Face, Kinematics};
 pub use creep::Creep;
 pub use element::Formulation;
 pub use fatigue::EnergyLife;

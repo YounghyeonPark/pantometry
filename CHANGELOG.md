@@ -23,6 +23,45 @@ protects nothing.
 
 ### Added
 
+- **`Block::set_kinematics(Kinematics::Finite)`: a body of `NeoHookean`.** A block read strain
+  as small, so one whose boundary is turned a quarter turn read a peak von Mises stress above
+  `0.1μ` where it carries none. Finite kinematics make every element the neo-Hookean solid of
+  its material at `F = I + ∇u`, integrated over the body as built, and `solve` a **dynamic
+  relaxation** — explicit dynamics with kinetic damping, chosen over Newton, which would have
+  been the workspace's first implicit solver. Masses from the small-strain `|K|`'s row sums,
+  stable at a unit step by Gershgorin with a factor of two; the motion stopped at each peak of
+  its kinetic energy, with the masses doubled wherever `W − f·u` did not fall between two
+  stops; and each solve ramps from its own state to its loads and holds, halving wherever an
+  element turns inside out. `stress_at` is the Cauchy stress over the element as it stands,
+  `strain_energy` is `∫W`, a reaction is the internal force the holds balance and its moment
+  is taken where the nodes went, `volumetric_strain` is `∫J − 1`, and `energy_balance` —
+  Clapeyron's, a linear body's — is NaN. A yield strength, creep, the mean dilatation and a
+  stress-free strain are refused by name, both ways round. Checked against uniaxial strain to
+  1.5, 0.6 and 0.66668 (every element's stress within `1.1e-10`, the grip's `P₁₁A₀`, `WV`,
+  `J − 1` and the roller's moment `−(a − 1)(L/2)R_z`), a bar of 32 elements pressed to 0.6, a
+  free bar stretched to 1.6 whose side stretch is the root of `μ(t² − 1) + λ ln(at²)`, a
+  quarter turn of every surface node (stress `1.4e-13μ`), a turn of 179° that arrives and one
+  of 180° that is refused — a held motion is followed in a straight line of displacement, and
+  halfway to 180° every element is flat — and a cantilever whose gap to small strain halves
+  with its load. **Found while writing it:** a body moved by its holds alone settles to
+  forces of rounding, and read a relative residual of 0.97 against them; and its stops read
+  `W` rising at every peak, because the slack was a few ulps of `|W|` and `W` was rounding of
+  terms of `3μ/2` a unit volume — it is now the size of those terms. **Found in review:** the
+  first fix read the residual against the out-of-balance force each step started from, and a
+  press to 0.66668 stopped `1.5e-5` from its closed form at a tolerance of `1e-10`; it now
+  settles within the tolerance of the loads and the internal force, or within one ulp of a
+  bound on the terms the internal force sums, where the out-of-balance force stops falling at
+  0.004–0.036 of them across turned cubes, turned bars and loaded cantilevers. That needed the
+  stress read from `H = F − I`, not `F`: `μ(F − F⁻ᵀ)` loses `|H|` to rounding of numbers of size
+  one, and a cantilever under `1e-13 E` bent `5%` away from small strain, and under `1e-14 E`
+  settled at its start with no displacement — now `F − F⁻ᵀ = H + F⁻ᵀHᵀ`, `J − 1` is expanded
+  in `H` and `ln J = ln(1 + (J − 1))` keeps its small argument, and the two tips agree to
+  `3.9e-10`. The bound also carries what `H`'s own rounding moves `P` by, which `λ` reads at
+  `ν → ½` and a body turned far carries in its displacements: without it a rubber at
+  `ν = 0.499` turned 179° was refused. And twenty halvings were counted along the whole path,
+  which refused bars of 32 and 48 elements pressed to 0.6; what is refused now is one step of
+  `2⁻²⁰` of the way.
+
 - **`NeoHookean`: large deformation at one material point.** Everything `pantometry-elastic`
   solved read strain as `½(∇u + ∇uᵀ)`, which a rigid rotation by 90° reads as a 100%
   compression in two directions of a body that has not been strained. The compressible
