@@ -785,10 +785,16 @@ than either speed alone, because `E` and `ρ` cancel out of it algebraically *an
 a shape so the mesh error cancels out of it numerically. Each speed on its own is second order:
 0.161%, 0.040%, 0.010% over 16, 32 and 64 elements.
 
-Finite strain remains absent and is now a genuine *new* thing rather than a missing half. It needs
-Newton iteration, and more importantly its closed forms are weak — a neo-Hookean bar's uniaxial
-extension is an answer that depends on which material model was chosen, which is the closest this
-workspace gets to the thing it wrote down as verifying nothing.
+Finite strain was absent and was a genuine *new* thing rather than a missing half. It is arriving as
+`NeoHookean` at one material point first, with a body to follow solved by **dynamic relaxation** —
+explicit dynamics with damping, the way `Waves` already marches — rather than by Newton iteration,
+which this workspace's no-implicit-solvers rule would have had to bend for. The worry about its closed
+forms stands and shaped the tests: a neo-Hookean bar's uniaxial extension is an answer that depends on
+which material model was chosen, which is the closest this workspace gets to the thing it wrote down as
+verifying nothing. So the checks lead with what holds for **any** material — a rigid rotation stores
+nothing at any angle, a turned body carries the turned stress, the stress is the energy's derivative,
+small strain is the linear material to second order — and the model's own closed forms check only its
+algebra.
 
 **Single-phase** was the second of the three, and `Solid3D` accounts for latent heat now — in **two
 phases** as of the release after, where the liquid has its own conductivity and specific heat and the

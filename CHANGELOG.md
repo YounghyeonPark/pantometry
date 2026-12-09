@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **`NeoHookean`: large deformation at one material point.** Everything `pantometry-elastic`
+  solved read strain as `½(∇u + ∇uᵀ)`, which a rigid rotation by 90° reads as a 100%
+  compression in two directions of a body that has not been strained. The compressible
+  neo-Hookean solid (Bonet & Wood §6.4.3), from the same `λ` and `μ` as an `Elastic`, gives
+  the stored energy, the first Piola–Kirchhoff and the Cauchy stress of a deformation gradient.
+  Checked against rigid rotation (zero at four angles, where the linear strain of the same `F`
+  stresses it at O(μ)), uniaxial strain, equal stretch and simple shear — whose `σxx = μγ²`, the
+  Poynting stress, no linear material has — and the linear material at small strain, the gap
+  quartering with each of four halvings. `P` is held to `∂W/∂F` entry by entry, by central
+  differences extrapolated past their `δ²` term, at 2.5e-5 Pa against a rounding bound of
+  3.8e-4: the first version took the worst plain gap over the nine entries, 61.6 Pa from one
+  entry's truncation, and `P` off by 0.1 Pa in another passed it. An `F` with entries of `1e110`
+  is finite and its determinant is not; it was answered with NaN and is now refused with the
+  inverted, the flattened and the non-finite. Not yet a body: that is a `Block` solved by
+  dynamic relaxation, next.
+
 - **`Solid3D::set_dissipation`: a running block's watts can change.** `dissipating` was a
   builder, so a die could not be switched on or off once a block was stepping, and a power
   cycle had no way to be written. The setter is the builder's rules — the spread, the void
