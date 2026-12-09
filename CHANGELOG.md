@@ -23,6 +23,20 @@ protects nothing.
 
 ### Added
 
+- **A scene's structure states its kinematics and its formulation.** `"kinematics": "finite"`
+  makes it the neo-Hookean body, and `"formulation": "mean-dilatation"` gives it B-bar small
+  and F-bar finite; neither could be said in a file before. A finite structure refuses
+  `follows` and `plastic` by name, and `creep` and `fatigue` through the `follows` each needs;
+  a finite solve that runs out
+  of steps no longer says it met a load past what the body can carry: a rubber bar on rollers
+  pulled at ten times its modulus is carried 29 times its length, and at twenty-five it runs out
+  of its steps. `pressed` on a finite body is a dead load, per drawn area along the drawn
+  normal, and measured, that is a difference a person needs told: the same bar pressed at half
+  its modulus shortens to the closed form's 0.671, and at two and a half it comes to rest
+  turned half a turn through its own rollers and stretched 7.27 times, the load carried as a
+  pull. That bar carries 33.1 MPa against the 10 MPa its rubber is stated to yield at, and
+  nothing said so: `World::past_yield` read only a structure that followed a block, which a
+  finite one cannot. It reads every structure now, and that one at 3.308.
 - **A finite body takes the mean dilatation, as F-bar.** A finite body locked as a small one
   does and had no cure: `Formulation::MeanDilatation` on it was refused. Pure bending at
   `ν = 0.499` on four elements a side stored `3.627` times the closed form's energy under

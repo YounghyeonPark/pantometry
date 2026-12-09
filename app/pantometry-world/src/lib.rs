@@ -1747,6 +1747,14 @@ pub enum DomainSpec {
         /// Absent, no life is read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fatigue: Option<FatigueSpec>,
+        /// How this body reads its strain: `"small"`, which absent is, or `"finite"`. See
+        /// [`KinematicsSpec`].
+        #[serde(default, skip_serializing_if = "KinematicsSpec::is_small")]
+        kinematics: KinematicsSpec,
+        /// How each element integrates its volume change: `"full"`, which absent is, or
+        /// `"mean-dilatation"`. See [`FormulationSpec`].
+        #[serde(default, skip_serializing_if = "FormulationSpec::is_full")]
+        formulation: FormulationSpec,
     },
     /// Incompressible flow on a staggered grid — `pantometry-fluid`'s `Channel`.
     ///
@@ -3578,6 +3586,8 @@ impl DomainSpec {
                 plastic,
                 creep,
                 fatigue,
+                kinematics,
+                formulation,
             } => {
                 if cells.contains(&0) {
                     return Err(format!("{name}: a structure needs at least one element"));
@@ -3613,6 +3623,12 @@ impl DomainSpec {
                     Length::mm(*cell_mm),
                     elastic_of(&base, name)?,
                 );
+                // Before `fill`, which builds each new material's element under the block's
+                // formulation as it then is; `set_formulation` rebuilds every one, so the order is
+                // cost and not meaning.
+                if *formulation == FormulationSpec::MeanDilatation {
+                    body.set_formulation(pantometry::elastic::Formulation::MeanDilatation);
+                }
                 // Expansion coefficients per element, kept beside the body because `Elastic` has
                 // no place for one — an elastic domain that carried a thermal coefficient would be
                 // a domain that knew about temperature.
@@ -3887,6 +3903,37 @@ impl DomainSpec {
                         ));
                     }
                     _ => {}
+                }
+                if *kinematics == KinematicsSpec::Finite {
+                    // `follows` by this format's own words: its strain arrives after the build, at
+                    // `close_expansion`, so the body cannot refuse it here, and would refuse only
+                    // its first solve.
+                    if let Some(block) = follows {
+                        return Err(format!(
+                            "{name}: kinematics \"finite\" and follows {block:?}: a temperature \
+                             reaches a structure as a stress-free strain, an additive split of the \
+                             strain, which a finite body cannot carry yet"
+                        ));
+                    }
+                    if !body.set_kinematics(pantometry::elastic::Kinematics::Finite) {
+                        // Each of the library's names beside the key that gave it, so a name the
+                        // library adds later is still said, in its words.
+                        let carried: Vec<String> = body
+                            .small_strain_only()
+                            .into_iter()
+                            .map(|what| match what {
+                                "a yield strength" => format!("{what} (`plastic`)"),
+                                "creep" => format!("{what} (`creep`)"),
+                                "a stress-free strain" => format!("{what} (`follows`)"),
+                                other => other.to_string(),
+                            })
+                            .collect();
+                        return Err(format!(
+                            "{name}: kinematics \"finite\" cannot carry {}: each is an additive \
+                             split of the strain, a small-strain statement",
+                            carried.join(" or ")
+                        ));
+                    }
                 }
                 if follows.is_some() && alpha.iter().all(|a| *a == 0.0) {
                     log.notes.push(format!(
@@ -4892,6 +4939,91 @@ pub enum Hold {
     Roller,
 }
 
+/// How a [`DomainSpec::Structure`] reads its strain.
+///
+/// ```json
+/// "kinematics": "finite"
+/// ```
+///
+/// `"small"` is `ε = ½(∇u + ∇uᵀ)` and Hooke's law, the linear body every structure was before
+/// this key: right while every displacement gradient is small, and wrong past that in a way the
+/// answer does not show — a rigid turn reads as a strain. `"finite"` is `pantometry-elastic`'s
+/// [`Kinematics::Finite`](pantometry::elastic::Kinematics::Finite): `F = I + ∇u` and the
+/// compressible neo-Hookean solid of each element's material, right at any turn and any stretch an
+/// element survives, solved by dynamic relaxation rather than conjugate gradients, and so slower.
+///
+/// # What a finite body cannot carry yet
+///
+/// `plastic`, `creep`, and a temperature through `follows` are each an additive split of the
+/// strain, a small-strain statement, and a finite body needs its own. Each is **refused by name**
+/// rather than mixed in: `follows` by its own key, `plastic` by the library's words with the key
+/// beside them. `creep` and `fatigue` each need `follows`, so the refusal a person sees for either
+/// is `follows`'s.
+///
+/// # A pressure on a finite body is a dead load
+///
+/// `pressed` is a force per unit of the face's **drawn** area, along its **drawn** normal: the
+/// nominal stress. It does not turn with the face, and its total does not grow or shrink with the
+/// face's area. A face that stays square to it and does not change its area — a bar on rollers
+/// pressed along its length — carries the same load either way. Any other face is carrying a
+/// load that does not follow it.
+///
+/// And a dead load can be carried in a way a pressure cannot. Measured on a rubber bar on three
+/// rollers (`tests/a_structure_stretched_far.rs`): pressed along its length at half its modulus,
+/// it shortens to the closed form's 0.671 of its length; at two and a half times its modulus, it
+/// is found turned half a turn through its own supports and stretched 7.27 times, the same load
+/// now a pull. Both are equilibria of what was stated. The solve goes the whole way at once
+/// rather than along the load, so nothing says which one it finds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KinematicsSpec {
+    /// The linear body.
+    #[default]
+    Small,
+    /// The neo-Hookean body, at any turn and stretch.
+    Finite,
+}
+
+impl KinematicsSpec {
+    /// Whether this is the small-strain body, which a scene need not state.
+    pub fn is_small(&self) -> bool {
+        *self == KinematicsSpec::Small
+    }
+}
+
+/// How each element of a [`DomainSpec::Structure`] integrates its volume change.
+///
+/// ```json
+/// "formulation": "mean-dilatation"
+/// ```
+///
+/// `"full"` integrates it at every Gauss point, and near incompressibility, a Poisson's ratio
+/// approaching ½, that **locks**: the element cannot bend without changing volume somewhere, so it
+/// barely bends. `"mean-dilatation"` takes each element's volume change as its mean and its shape
+/// change point by point. Small, that is the B-bar element, and finite it is F-bar.
+/// `pantometry-elastic` measured pure bending at `ν = 0.499` on four elements a side: 3.627 times
+/// the closed form's energy under `"full"`, 1.0121 times under `"mean-dilatation"`. A uniform
+/// strain reads the same under either.
+///
+/// A material that `plastic` or `creep` names takes the mean dilatation whatever this says,
+/// because flow keeps volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FormulationSpec {
+    /// Every Gauss point's own volume change.
+    #[default]
+    Full,
+    /// Each element's mean volume change.
+    MeanDilatation,
+}
+
+impl FormulationSpec {
+    /// Whether this is the full integration, which a scene need not state.
+    pub fn is_full(&self) -> bool {
+        *self == FormulationSpec::Full
+    }
+}
+
 /// A face of a structure that is held, and how.
 ///
 /// ```json
@@ -5169,6 +5301,9 @@ impl std::fmt::Display for Fatigue {
 /// Positive presses **into** the body and negative pulls on it, which is the sign convention of
 /// pressure everywhere else and the opposite of the stress convention — stated because getting it
 /// backwards produces a perfectly well-behaved answer to the other question.
+///
+/// On a body whose [`kinematics`](KinematicsSpec) are finite it is a dead load, per unit of the
+/// face's drawn area and along its drawn normal: see [`KinematicsSpec`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PressedSpec {
@@ -6230,6 +6365,50 @@ impl World {
                 }
             }
         }
+        // **The stress at which each element of every structure stops coming back**, resolved
+        // the way the body's materials were. `f64::INFINITY` for a material that does not say
+        // what its yield is, which is a material this can make no claim about rather than one
+        // that never yields.
+        //
+        // Every structure, and not only one that follows a block, which is what this was: a body
+        // loaded only by `pressed` was never read against its yield at all, and a finite body,
+        // which cannot follow one, never could be. Measured on the rubber bar of
+        // `a_structure_stretched_far`, stated to yield at 10 MPa and pressed at 5: it comes to
+        // rest stretched 7.27 times, carrying 33.1 MPa, and nothing said so.
+        for spec in &scene.domains {
+            let DomainSpec::Structure {
+                name,
+                cells,
+                material,
+                regions,
+                ..
+            } = spec
+            else {
+                continue;
+            };
+            let yields = |s: &Substance| {
+                s.mechanical
+                    .map(|m| m.yield_strength.to_si())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(f64::INFINITY)
+            };
+            let base = palette.get(name, material.as_deref().unwrap_or("aluminium"))?;
+            let mut limit = vec![yields(&base); cells[0] * cells[1] * cells[2]];
+            for (n, r) in regions.iter().enumerate() {
+                let substance = palette.get(&format!("{name}/regions[{n}]"), &r.material)?;
+                for k in 0..cells[2] {
+                    for j in 0..cells[1] {
+                        for i in 0..cells[0] {
+                            let p = [i, j, k];
+                            if (0..3).all(|a| p[a] >= r.from[a] && p[a] < r.to[a]) {
+                                limit[i + cells[0] * (j + cells[1] * k)] = yields(&substance);
+                            }
+                        }
+                    }
+                }
+            }
+            yield_strength.insert(name.clone(), limit);
+        }
         // **What a structure that follows a block needs, checked here rather than at the first
         // step.** A build-time refusal names the file; a step-time one names a number.
         for spec in &scene.domains {
@@ -6289,16 +6468,6 @@ impl World {
                 base.thermal.map_or(0.0, |t| t.expansion.to_si());
                 counts.0 * counts.1 * counts.2
             ];
-            // And the stress at which each element **stops coming back**, resolved the same way.
-            // `f64::INFINITY` for a material that does not say what its yield is, which is a
-            // material this can make no claim about rather than one that never yields.
-            let yields = |s: &Substance| {
-                s.mechanical
-                    .map(|m| m.yield_strength.to_si())
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                    .unwrap_or(f64::INFINITY)
-            };
-            let mut limit = vec![yields(&base); counts.0 * counts.1 * counts.2];
             for (n, r) in regions.iter().enumerate() {
                 let site = format!("{name}/regions[{n}]");
                 let substance = palette.get(&site, &r.material)?;
@@ -6309,14 +6478,12 @@ impl World {
                             let p = [i, j, k];
                             if (0..3).all(|a| p[a] >= r.from[a] && p[a] < r.to[a]) {
                                 alpha[i + counts.0 * (j + counts.1 * k)] = e;
-                                limit[i + counts.0 * (j + counts.1 * k)] = yields(&substance);
                             }
                         }
                     }
                 }
             }
             expansion.insert(name.clone(), alpha);
-            yield_strength.insert(name.clone(), limit);
             // The elements a fatigue life is read over, by the material each is written as:
             // the body's, then every region in order, a later one over an earlier.
             if let Some(f) = asked {
@@ -7003,6 +7170,38 @@ impl World {
                 continue;
             };
             if !body.solve(1e-10) {
+                // **The body's own reason, where it gives one.** A finite body refused because an
+                // element turned inside out, or a step toward the loads would not settle, says
+                // so, and how far toward them it got; the words below would have called that "a
+                // load past what the body can carry". No scene has been found that reaches it: a
+                // still hold turns nothing, and dead loads on one, four and eight elements, on
+                // rollers or a clamp, pressed along and across from 1 to 10⁴ MPa at `ν` 0.3 and
+                // 0.499, each converged or ran out of steps, measured. So this is the library's
+                // contract, kept, and not a measured path.
+                let why = body.refusal().unwrap_or_else(|| {
+                    Violation::at(name.clone(), "equilibrium residual", body.residual())
+                });
+                if why.quantity != "equilibrium residual" {
+                    return Err(why);
+                }
+                // **A finite body that runs out of steps has not met its limit.** A neo-Hookean
+                // bar pulled carries any load, further stretched; measured, the rubber bar of
+                // `a_structure_stretched_far` reaches 29 times its length at 20 MPa and, at
+                // 50 MPa, runs out of its relaxation steps at a residual of 0.053.
+                if body.kinematics() == pantometry::elastic::Kinematics::Finite {
+                    return Err(Violation::at(
+                        name.clone(),
+                        format!(
+                            "equilibrium not reached in {} steps of dynamic relaxation, the \
+                             budget a finite body's solve has, which is not a limit of the \
+                             body's, as a load past a flowing body's limit is: a neo-Hookean bar \
+                             pulled carries any load, stretched further; the residual it \
+                             stopped at",
+                            body.iterations()
+                        ),
+                        body.residual(),
+                    ));
+                }
                 return Err(Violation::at(
                     name.clone(),
                     format!(
@@ -7163,6 +7362,11 @@ impl World {
     /// convex, so a mean of stresses each on or inside its own yield surface is inside the mean
     /// surface, and over one there is a return that failed rather than a load. A scene whose every
     /// yielding material flows reads at most one, to rounding; scene 25's reads `0.99995`.
+    ///
+    /// A body of finite [`kinematics`](KinematicsSpec) is read the same way, its Cauchy stress
+    /// against the strength stated, and over one is the same statement: a material the model has
+    /// no flow for, carried past where it would have flowed, since a finite body takes no
+    /// `plastic`.
     ///
     /// # It was the free strain, and that was a bound
     ///

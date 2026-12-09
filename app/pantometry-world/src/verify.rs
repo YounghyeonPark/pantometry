@@ -1548,6 +1548,8 @@ impl DomainSpec {
             plastic,
             creep,
             fatigue,
+            kinematics,
+            formulation,
         } = self
         else {
             return self.clone();
@@ -1575,6 +1577,10 @@ impl DomainSpec {
             // A material and a period, neither of which is a grid: the same layer is read over
             // twice the elements per side, each an eighth of the volume.
             fatigue: fatigue.clone(),
+            // How each element reads its strain and its volume change: what an element is, at
+            // any size.
+            kinematics: *kinematics,
+            formulation: *formulation,
         }
     }
 
