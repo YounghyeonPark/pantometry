@@ -198,6 +198,9 @@ pub struct Block {
     iterations: usize,
     residual: f64,
     converged: bool,
+    /// Why the last finite solve stopped short, and how far toward its loads it had got, when it
+    /// was not the budget. See [`Block::refusal`].
+    stopped: Option<(f64, large::Stop)>,
     saved: Option<Box<Saved>>,
 }
 
@@ -281,6 +284,7 @@ impl Block {
             iterations: 0,
             residual: f64::INFINITY,
             converged: false,
+            stopped: None,
             saved: None,
         }
     }
@@ -703,8 +707,7 @@ impl Block {
             // The solution is for the old assembly and is not the solution for this one. Marking it
             // unconverged rather than leaving a stale displacement field is the difference between a
             // caller getting an error and a caller getting the previous answer.
-            self.residual = f64::INFINITY;
-            self.converged = false;
+            self.invalidate();
         }
         changed
     }
@@ -1072,9 +1075,13 @@ impl Block {
         self.invalidate();
     }
 
+    /// The last solve is for loads, holds or a body that are no longer these: not converged, no
+    /// residual, and no reason it stopped — [`refusal`](Block::refusal) says only "equilibrium
+    /// residual", of nothing solved, rather than why a solve of something else was refused.
     fn invalidate(&mut self) {
         self.converged = false;
         self.residual = f64::INFINITY;
+        self.stopped = None;
     }
 
     /// Displacement at one node.
@@ -1671,6 +1678,48 @@ impl Block {
         self.residual
     }
 
+    /// Why the last solve did not converge, by name, or `None` if it did; for a block never solved,
+    /// or changed since, "equilibrium residual" at an infinite residual. A call refused before it
+    /// solved — [`advance`](Block::advance) given a negative step — is not a solve and changes
+    /// nothing here. [`Domain::step`] returns this, and it is here so that a caller who solves for
+    /// itself says the same thing in the same words. The first that applies:
+    ///
+    /// - for a block whose [kinematics](Block::set_kinematics) are finite, what it carries that
+    ///   only a small-strain body can — a [`Formulation::MeanDilatation`] or a
+    ///   [stress-free strain](Block::stress_free_strain) set after — named by
+    ///   [`small_strain_only`](Block::small_strain_only);
+    /// - for a finite block, a step of `2⁻²⁰` of the way toward the loads that was still too long:
+    ///   its holds alone turned an element inside out, or the run from there would not settle
+    ///   however heavily the body was slowed — an element turned inside out on the way, or the
+    ///   energy rose. The detail is how far along **this solve's** way the body got, `0` to `1`,
+    ///   from where it started — which, after a solve that stopped short, is where that one left it;
+    /// - "equilibrium residual", the [`residual`](Block::residual) the solve stopped at: the
+    ///   steps ran out, or the residual stopped being a number.
+    ///
+    /// The second used to be the third, and read as a solve that had nearly converged: a cube
+    /// turned 180° by its boundary was refused at a residual of `4.9e-9`, measured, where what had
+    /// happened is that it would not settle `0.49994` of the way there — flat, which is what the
+    /// straight line in displacement makes of a half turn at its middle.
+    pub fn refusal(&self) -> Option<Violation> {
+        (!self.converged).then(|| self.refused())
+    }
+
+    /// [`refusal`](Block::refusal)'s words, whether or not the last solve converged.
+    fn refused(&self) -> Violation {
+        let carried = self.small_strain_only();
+        if self.is_finite() && !carried.is_empty() {
+            return Violation::at(
+                self.name.clone(),
+                format!("{} on a body of finite kinematics", carried.join(" and ")),
+                f64::NAN,
+            );
+        }
+        if let Some((reached, why)) = self.stopped {
+            return Violation::at(self.name.clone(), why.words(), reached);
+        }
+        Violation::at(self.name.clone(), "equilibrium residual", self.residual)
+    }
+
     /// How many degrees of freedom are free to move.
     pub fn free_dofs(&self) -> usize {
         self.held.iter().filter(|h| !**h).count()
@@ -1743,6 +1792,7 @@ impl Block {
         // a bar stretched past yield and released report no work taken in at all, where its grip
         // had done `σy·εp + H·εp²/2` per unit volume.
         let before = self.strain_energy().to_si() + self.dissipated + self.creep_work;
+        self.stopped = None;
         let outcome = if self.is_finite() {
             self.solve_finite(tolerance, max_iterations)
         } else if self.can_flow() || self.can_creep() {
@@ -1990,11 +2040,7 @@ impl Domain for Block {
             if self.solve(1e-10) {
                 return Ok(());
             }
-            return Err(Violation::at(
-                self.name.clone(),
-                "equilibrium residual",
-                self.residual,
-            ));
+            return Err(self.refused());
         }
         let seconds = dt.to_si();
         if !(seconds >= 0.0 && seconds.is_finite()) {
@@ -2010,11 +2056,7 @@ impl Domain for Block {
         if self.advance(dt, 1e-10) {
             return Ok(());
         }
-        Err(Violation::at(
-            self.name.clone(),
-            "equilibrium residual",
-            self.residual,
-        ))
+        Err(self.refused())
     }
 
     /// The strain energy the body is holding, less what was put into it from outside.

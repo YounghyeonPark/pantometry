@@ -9,6 +9,7 @@
 //!
 //! Every expected number is derived in the comment above it from `E` and `ν` alone.
 
+use pantometry_core::{Domain, Exchange, Violation};
 use pantometry_elastic::{Block, Creep, Elastic, Face, Formulation, Kinematics, Yield};
 use pantometry_units::{Density, Length, LengthVec, Pressure, Time};
 
@@ -338,6 +339,18 @@ fn a_turn_is_reached_to_179_degrees_and_refused_at_180() {
             b.residual(),
             b.iterations()
         );
+        if !solved {
+            // Refused as flat halfway, which is what `refusal` says this is: measured `2⁻¹⁴`
+            // short of it, held within `2⁻¹²`.
+            let v = b.refusal().expect("refused");
+            assert!(
+                v.quantity
+                    .starts_with("a step toward the loads would not settle")
+                    && v.before < 0.5
+                    && 0.5 - v.before <= 1.0 / 4096.0,
+                "ν {nu}, {degrees}°: {v}"
+            );
+        }
         if solved {
             let worst = uniform(&b, &format!("ν {nu}, {degrees}°"), [0.0; 6], mu, 1e-8);
             println!(
@@ -391,27 +404,46 @@ fn a_small_load_is_the_linear_body() {
 
 /// **What a finite body cannot carry is refused by name**, both ways round: `set_kinematics`
 /// refuses a block that yields, creeps, uses the mean dilatation or carries a stress-free strain,
-/// and a finite block refuses a yield strength or creep — and a solve after a mean dilatation or
-/// a stress-free strain set later is refused rather than answered with a mix.
+/// and `small_strain_only` says which; a finite block refuses a yield strength or creep; and a
+/// solve after a mean dilatation or a stress-free strain set later is refused rather than answered
+/// with a mix, and its refusal — `refusal`'s, and `Domain::step`'s — names what it carries. That
+/// used to be "equilibrium residual (NaN)".
 #[test]
 fn what_only_small_strain_can_carry_is_refused() {
     let steel = rubberlike();
     let yielding = Yield::new(Pressure::from_si(1.0e6), Pressure::from_si(0.0)).unwrap();
+    let plain = Block::new("b", (2, 2, 2), Length::from_si(CELL), steel);
+    assert!(plain.small_strain_only().is_empty(), "a plain block");
 
     let mut b = Block::new("b", (2, 2, 2), Length::from_si(CELL), steel);
     assert!(b.set_yield(steel, yielding));
     assert!(!b.set_kinematics(Kinematics::Finite), "a yield strength");
     assert_eq!(b.kinematics(), Kinematics::Small);
+    assert_eq!(b.small_strain_only(), ["a yield strength"]);
 
     let creeping = Creep::new(1.0e-10, 3.0, 5.0e4).unwrap();
     let mut b = Block::new("b", (2, 2, 2), Length::from_si(CELL), steel);
     assert!(b.set_creep(steel, creeping));
     assert!(!b.set_kinematics(Kinematics::Finite), "creep");
     assert_eq!(b.kinematics(), Kinematics::Small);
+    // Creep takes the mean dilatation for its own elements, not the block's formulation.
+    assert_eq!(b.small_strain_only(), ["creep"]);
 
     let mut b = Block::new("b", (2, 2, 2), Length::from_si(CELL), steel);
     b.set_formulation(Formulation::MeanDilatation);
     assert!(!b.set_kinematics(Kinematics::Finite), "the mean dilatation");
+    assert_eq!(b.small_strain_only(), ["the mean dilatation"]);
+    // A small-strain body that carries it and is refused is refused for its residual, as it
+    // always was: what only small strain carries is no reason a small body stops.
+    b.clamp(Face::XLow);
+    b.pull(Face::XHigh, Pressure::from_si(1.0e5));
+    assert!(!b.solve_within(TOL, 1), "one iteration");
+    let v = b.refusal().expect("refused");
+    assert_eq!(
+        v.quantity, "equilibrium residual",
+        "small, mean dilatation: {v}"
+    );
+    assert!(v.before.is_finite(), "small, mean dilatation: {v}");
 
     let mut b = Block::new("b", (2, 2, 2), Length::from_si(CELL), steel);
     b.stress_free_strain(|_, _, _| 1.0e-3);
@@ -419,6 +451,7 @@ fn what_only_small_strain_can_carry_is_refused() {
         !b.set_kinematics(Kinematics::Finite),
         "a stress-free strain"
     );
+    assert_eq!(b.small_strain_only(), ["a stress-free strain"]);
 
     let mut b = finite((2, 2, 2));
     assert!(
@@ -432,11 +465,125 @@ fn what_only_small_strain_can_carry_is_refused() {
     b.set_formulation(Formulation::MeanDilatation);
     assert!(!b.solve(TOL), "a mean dilatation set after");
     assert!(b.residual().is_nan());
-    b.set_formulation(Formulation::Full);
+    refused_as(
+        &mut b,
+        "the mean dilatation on a body of finite kinematics",
+        f64::NAN,
+    );
     b.stress_free_strain(|_, _, _| 1.0e-3);
+    refused_as(
+        &mut b,
+        "the mean dilatation and a stress-free strain on a body of finite kinematics",
+        f64::NAN,
+    );
+    b.set_formulation(Formulation::Full);
     assert!(!b.solve(TOL), "a stress-free strain set after");
+    refused_as(
+        &mut b,
+        "a stress-free strain on a body of finite kinematics",
+        f64::NAN,
+    );
     b.stress_free_strain(|_, _, _| 0.0);
     assert!(b.solve(TOL), "and with both gone, it solves");
+    assert!(
+        b.refusal().is_none(),
+        "and is not refused: {:?}",
+        b.refusal()
+    );
+}
+
+/// That `b`'s last solve is refused as `quantity` with `detail` — NaN for NaN — and that a
+/// `Domain::step`, which solves again, is refused in the same words.
+fn refused_as(b: &mut Block, quantity: &str, detail: f64) {
+    let same = |v: &Violation, how: &str| {
+        assert_eq!(v.quantity, quantity, "{how}: {v}");
+        assert_eq!(v.site, "block", "{how}: {v}");
+        assert!(
+            v.before.to_bits() == detail.to_bits() || v.before == detail,
+            "{how}: {v}, not {detail}"
+        );
+    };
+    let last = b.refusal().expect("the last solve was refused");
+    same(&last, "refusal");
+    let stepped = b
+        .step(Time::from_si(0.0), Time::from_si(1.0), &mut Exchange::new())
+        .expect_err("and so is a step");
+    same(&stepped, "step");
+}
+
+/// **A load the body cannot be moved toward is refused for that, with how far it got**, not as a
+/// residual: that was the only words a finite solve had, and a refused one read as nearly
+/// converged. A cube one element on a side held to its mirror image, `x → −x`, is flat halfway
+/// along the straight line in displacement and inside out past it; every node is held, so a step
+/// is refused only because the holds turned an element inside out, and the body gets to within
+/// the shortest step, `2⁻²⁰`, of halfway. Its residual is zero — no node is free to be out of
+/// balance — and the old words said "equilibrium residual (0)" of a body that never got there. Two
+/// elements on a side have a free node, and the run gives out first: that is refused as a run that
+/// would not settle, as close to halfway.
+///
+/// How far is along **that solve's** way: a step after the refusal solves again from where the
+/// last one stopped, and says how far along its own way it got.
+#[test]
+fn a_load_the_body_cannot_reach_is_refused_with_how_far_it_got() {
+    let inside_out = "the holds turned an element inside out however short the step toward the \
+                      loads; how far toward them this solve got";
+    let unsettled = "a step toward the loads would not settle however short or slowly taken; \
+                     how far toward them this solve got";
+    for (n, quantity) in [(1, inside_out), (2, unsettled)] {
+        let mut b = finite((n, n, n));
+        b.prescribe_boundary(|x| LengthVec::from_si(DVec3::new(-2.0 * x.to_si().x, 0.0, 0.0)));
+        assert!(!b.solve(TOL), "{n} a side: a mirror image solved");
+        let v = b.refusal().expect("refused");
+        assert_eq!(v.quantity, quantity, "{n} a side: {v}");
+        let reached = v.before;
+        let shortest = 1.0 / (1u32 << 20) as f64;
+        if n == 1 {
+            // Exactly: every step is dyadic, everything short of halfway settles, and halfway is
+            // flat, which has no energy — so the last step taken ends one shortest step short.
+            assert_eq!(reached, 0.5 - shortest, "{n} a side");
+            assert_eq!(b.residual(), 0.0, "every node held");
+            // Again, by a step, from `t₀ = ½ − s` with `s = 2⁻²⁰`: its own way is the rest, so
+            // `t = t₀ + τ(½ + s)`, flat at `τ = s/(½ + s)` — above `s`, below `2s`. The one step
+            // it can take is the shortest, exactly.
+            let v = b
+                .step(Time::from_si(0.0), Time::from_si(1.0), &mut Exchange::new())
+                .expect_err("a step is refused too");
+            assert_eq!(v.quantity, quantity, "{n} a side, stepped: {v}");
+            assert_eq!(v.before, shortest, "{n} a side, stepped: {v}");
+        } else {
+            // Where a run gives out is the run's; measured 13 shortest steps short. Within 2⁻¹⁴
+            // of the way is halfway, and nowhere else a mirror could stop it.
+            assert!(
+                reached < 0.5 && 0.5 - reached <= 64.0 * shortest,
+                "{n} a side: got {reached} of the way"
+            );
+            // Solved again with nothing changed and three steps to do it in: that solve ran out
+            // of them, and says so rather than why the one before stopped.
+            assert!(!b.solve_within(TOL, 3), "{n} a side: again in three steps");
+            let v = b.refusal().expect("refused");
+            assert_eq!(v.quantity, "equilibrium residual", "{n} a side, again: {v}");
+        }
+        // What a solve stopped for is that solve's. A body sent back to where it was built has
+        // not been solved there, and says only that — not why the solve of the mirror stopped.
+        b.prescribe_boundary(|_| LengthVec::from_si(DVec3::ZERO));
+        let v = b.refusal().expect("not solved");
+        assert_eq!(
+            v.quantity, "equilibrium residual",
+            "{n} a side, unsolved: {v}"
+        );
+        assert_eq!(v.before, f64::INFINITY, "{n} a side, unsolved: {v}");
+        // And with three steps to get there, it ran out of them and says so. Two a side, whose
+        // free node needs the steps; one a side is held everywhere and needs none.
+        if n == 1 {
+            continue;
+        }
+        assert!(!b.solve_within(TOL, 3), "{n} a side: back in three steps");
+        let v = b.refusal().expect("refused");
+        assert_eq!(v.quantity, "equilibrium residual", "{n} a side, back: {v}");
+        assert!(v.before.is_finite(), "{n} a side, back: ran out, {v}");
+        assert!(b.solve(TOL), "{n} a side: and back");
+        assert!(b.refusal().is_none(), "{n} a side: {:?}", b.refusal());
+    }
 }
 
 /// **A solve goes from the state it finds**, which is what `Domain::step` does every step after

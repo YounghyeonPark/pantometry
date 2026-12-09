@@ -23,6 +23,15 @@ protects nothing.
 
 ### Added
 
+- **`Block::refusal`: why a solve did not converge, by name.** A refused finite solve read as
+  one that had nearly converged: `Domain::step` had only "equilibrium residual", and a cube turned
+  180° by its boundary was refused at `4.9e-9`, one held to its mirror image at `0`, and one given
+  a mean dilatation after `Kinematics::Finite` at `NaN`. Now the refusal says what the body
+  carries that only small strain can, or that an element turned inside out — or a run would not
+  settle — however short the step toward the loads, with how far toward them it got; and the
+  residual only where the steps ran out. `Domain::step` returns it, and
+  `Block::small_strain_only` is the list `set_kinematics` refuses for.
+
 - **A finite cantilever is checked against the elastica, and its load's work against its
   energy.** The checks of finite kinematics were all of uniform states, which a trilinear
   element reproduces exactly, and a cantilever whose gap to small strain halved with its load —

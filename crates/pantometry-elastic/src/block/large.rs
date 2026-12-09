@@ -109,8 +109,11 @@ impl Block {
     /// [`set_yield`](Block::set_yield) and [`set_creep`](Block::set_creep) are refused; the
     /// two that cannot be — a formulation or a stress-free strain set later — make the next solve
     /// refused rather than answered with a mix.
+    ///
+    /// Why it was refused is [`small_strain_only`](Block::small_strain_only), by name, and a solve
+    /// refused for one is [`refusal`](Block::refusal)'s first case.
     pub fn set_kinematics(&mut self, kinematics: Kinematics) -> bool {
-        if kinematics == Kinematics::Finite && !self.small_only().is_empty() {
+        if kinematics == Kinematics::Finite && !self.small_strain_only().is_empty() {
             return false;
         }
         if kinematics != self.kinematics {
@@ -120,8 +123,11 @@ impl Block {
         true
     }
 
-    /// What this block carries that only a small-strain body can, by name; empty for none.
-    pub(super) fn small_only(&self) -> Vec<&'static str> {
+    /// What this block carries that only a small-strain body can, each by name — "a yield
+    /// strength", "creep", "the mean dilatation", "a stress-free strain" — in that order, and empty
+    /// for none. What [`set_kinematics`](Block::set_kinematics) refuses
+    /// [`Kinematics::Finite`] for, asked of any block.
+    pub fn small_strain_only(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.can_flow() {
             out.push("a yield strength");
@@ -240,7 +246,7 @@ impl Block {
     /// has, in steps that halve where they must. See the module notes.
     pub(super) fn solve_finite(&mut self, tolerance: f64, max_iterations: usize) -> bool {
         self.iterations = 0;
-        if !self.small_only().is_empty() {
+        if !self.small_strain_only().is_empty() {
             self.converged = false;
             self.residual = f64::NAN;
             return false;
@@ -288,12 +294,15 @@ impl Block {
                 // What is refused is a step of `2⁻²⁰` of the way, not twenty halvings: counted,
                 // they add up along a long path whose every step settled, and a bar of 32
                 // elements held and pressed to 0.6 was refused that way, and one of 24 was not.
-                Relaxed::Inverted if step > SMALLEST_STEP => {
+                Relaxed::Stopped(_) if step > SMALLEST_STEP => {
                     step *= 0.5;
                 }
-                Relaxed::Inverted | Relaxed::OutOfBudget => {
+                outcome => {
                     // The last state that settled is kept: shaped like an answer, and
                     // `converged` false says it is not one.
+                    if let Relaxed::Stopped(why) = outcome {
+                        self.stopped = Some((done, why));
+                    }
                     self.u = x;
                     self.converged = false;
                     return false;
@@ -366,7 +375,7 @@ impl Block {
         let mut scale_of_mass = 1.0;
         let mut doublings = 0;
         let Some(first) = self.finite_internal(&start) else {
-            return Relaxed::Inverted;
+            return Relaxed::Stopped(Stop::InsideOut);
         };
         // The last stop: where the run goes back to if it turns out unstable.
         let mut stop_potential = potential(&first, &start).0;
@@ -418,9 +427,11 @@ impl Block {
             if unstable {
                 doublings += 1;
                 if doublings > DOUBLINGS {
-                    // An element turned inside out however slowly the body is moved: the step
-                    // toward the loads is too long, and the caller halves it.
-                    return Relaxed::Inverted;
+                    // An element turned inside out however slowly the body is moved, or the run
+                    // never stopped climbing: the step toward the loads is too long, and the
+                    // caller halves it. Which of the two is not told apart: only the last
+                    // doubling's would be known, and a run that did both would be named for one.
+                    return Relaxed::Stopped(Stop::Unsettled);
                 }
                 scale_of_mass *= 2.0;
                 (x, at) = stop.clone();
@@ -452,9 +463,35 @@ pub(super) struct Internal {
 enum Relaxed {
     /// In balance, at this displacement.
     Settled(Vec<f64>),
-    /// An element turned inside out, or the run would not settle however heavy the masses: the
-    /// step toward the loads was too long.
-    Inverted,
+    /// The step toward the loads was too long, for this reason.
+    Stopped(Stop),
     /// The iteration budget ran out, or the residual is not a number.
     OutOfBudget,
+}
+
+/// Why a step toward the loads was too long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    /// The holds alone, moved along the step with every free node where it was, turned an element
+    /// inside out: nothing the free nodes do can undo that.
+    InsideOut,
+    /// The run from the step's start would not settle however heavy the masses were made: an
+    /// element turned inside out on the way, or the potential rose between two stops.
+    Unsettled,
+}
+
+impl Stop {
+    /// What [`Block::refusal`] says of a solve that stopped for this reason.
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Stop::InsideOut => {
+                "the holds turned an element inside out however short the step toward the \
+                 loads; how far toward them this solve got"
+            }
+            Stop::Unsettled => {
+                "a step toward the loads would not settle however short or slowly taken; \
+                 how far toward them this solve got"
+            }
+        }
+    }
 }
