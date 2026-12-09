@@ -2,7 +2,7 @@
 //!
 //! [`templates::ENTRIES`] is the starting point for one entry of each list a domain can hold, and
 //! like [`templates::TEMPLATES`] it is a table kept by hand. So it is held against two things that
-//! are not: the lists the thirty-six shipped scenes use, and the format's own build.
+//! are not: the lists the thirty-seven shipped scenes use, and the format's own build.
 //!
 //! # Not under `wasm32`
 //!

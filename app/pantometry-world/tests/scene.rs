@@ -4088,6 +4088,101 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     );
                 }
             }
+            "37-the-same-module-switched-on-and-off.json" => {
+                // Scene 25's module and its solder, switched on and off: 45 W for 30 s and none
+                // for 30, three times, and the structure's `fatigue` key reading the creep work
+                // every 60 s cycle does in the solder layer. **The number the whole chain from
+                // heat to stress exists for is a life**, and this is the scene that reads one.
+                let fatigue = world.fatigue();
+                assert_eq!(fatigue.len(), 1, "{name}: one structure reads a life");
+                let f = &fatigue[0];
+                println!("  {name}:\n{f}");
+                // All 64 elements of the one solder layer, and every cycle the run completes.
+                assert_eq!(
+                    (f.elements, f.cycles.len()),
+                    (64, 3),
+                    "{name}: (elements, cycles) read"
+                );
+                // **The life is Syed's at the last cycle's work, written out**: `N = 1/(0.0019
+                // ΔW)` with `ΔW` in MJ/m³, so the law's coefficient cannot drift unseen behind
+                // the call that applies it. The law is applied as `exp(−k ln(CΔW))`, whose `ln`
+                // carries `ε |ln N|` absolutely and `exp` turns that relative; four roundings
+                // more for the product, the division and the two constants.
+                let last = f.cycles[2];
+                let syed = 1.0 / (0.0019 * last.creep * 1e-6);
+                let life = f.life().expect("three cycles of creep give a life");
+                assert!(
+                    (life - syed).abs() <= (syed.ln().abs() + 4.0) * f64::EPSILON * syed,
+                    "{name}: a life of {life} where Syed's law gives {syed}"
+                );
+                // **The first cycle is not the others.** The solder starts strained from its
+                // 217 C reflow and the first warming relaxes that, so the first cycle's work
+                // is above the second's; after it the cycle repeats itself. Measured: 0.11143,
+                // 0.10667 and 0.10662 MJ/m³, the third 0.048% from the second, a life of 4936.
+                // The bound, 0.1%, is a claim that the cycle has settled rather than an error
+                // traced to an effect: the window's own error, 1.6% on the third cycle when it
+                // is halved, is nearly the same in consecutive cycles and cancels here — at half
+                // the window this reads 0.046%.
+                let [one, two, three] = [f.cycles[0], f.cycles[1], f.cycles[2]];
+                // **What the cycles read is the work the body booked.** Only the solder creeps,
+                // so the three cycles' means over its 64 elements of 1.5 mm, put back over that
+                // volume, are the body's whole creep work — which `Block::creep_work` keeps by
+                // its own sum, step by step over every point, and not through the key. A cycle
+                // over the wrong volume or the wrong span reads a wrong `ΔW` and Syed's law above
+                // would not notice; this does. The bound is the two sums' orders: 288 windows of
+                // 512 creeping points, each sum `n ε` of its total at most. Measured 5.9e-16 apart.
+                let body = world
+                    .simulation()
+                    .domain_as::<pantometry::elastic::Block>("stress")
+                    .expect("the structure is a block");
+                let volume = 64.0 * 1.5e-3 * 1.5e-3 * 1.5e-3;
+                let read = (one.creep + two.creep + three.creep) * volume;
+                let booked = body.creep_work().to_si();
+                println!(
+                    "  {name}: cycles read {read:e} J of creep work, the body booked {booked:e}, \
+                     {:e} apart",
+                    (read - booked).abs() / booked
+                );
+                assert!(
+                    (read - booked).abs() <= 2.0 * 288.0 * 512.0 * f64::EPSILON * booked,
+                    "{name}: the cycles read {read} J of creep work and the body booked {booked}"
+                );
+                assert!(
+                    one.creep > two.creep && two.creep > 0.0,
+                    "{name}: the first cycle {} J/m3 and the second {}",
+                    one.creep,
+                    two.creep
+                );
+                let unsettled = f.unsettled().expect("three cycles");
+                assert!(
+                    unsettled < 1e-3,
+                    "{name}: the last cycle still moved {unsettled:e} from the one before"
+                );
+                // **And the law is a creep law because the work is creep.** The plastic work
+                // the same elements do in a cycle is reported beside it and not counted; it is
+                // honest to leave it out only while it is negligible, so that is asserted.
+                // Measured 1.3e-6 MJ/m³ a cycle after the first, 1e-5 of the creep, and exactly
+                // zero at half the window: the flow is the window's.
+                for (c, cycle) in [one, two, three].iter().enumerate() {
+                    assert!(
+                        cycle.plastic.abs() < 1e-3 * cycle.creep,
+                        "{name}: cycle {c} did {} J/m3 plastic against {} creep",
+                        cycle.plastic,
+                        cycle.creep
+                    );
+                    // **The worst element is the joint's free corner**, the one farthest from
+                    // the three rollers, where the solder's shear has nowhere to go: 0.183 MJ/m³
+                    // after the first cycle, 1.7x the mean. A worst element read from the wrong
+                    // place, or not kept, moves off it.
+                    assert!(
+                        cycle.worst > cycle.creep && cycle.worst_at == [7, 7, 5],
+                        "{name}: cycle {c}'s worst element {:?} did {} against a mean of {}",
+                        cycle.worst_at,
+                        cycle.worst,
+                        cycle.creep
+                    );
+                }
+            }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
         }
 
@@ -4148,7 +4243,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
         }
     }
 
-    // **Pinned, both ways.** Seven bodies across five scenes, and every one of them is a lump for
+    // **Pinned, both ways.** Eight bodies across six scenes, and every one of them is a lump for
     // a reason worth reading rather than a defect to clear.
     //
     // Three are **melting**: the temperature is the melting point everywhere that is mushy, and
@@ -4167,11 +4262,17 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // `P·L/(8kA)` = 53.6 mK along its length even if every watt left at the ends. It measures
     // 0.585 mK.
     //
-    // An eighth arriving means a scene lost its gradient, and one leaving means a scene gained
-    // one — both worth a failure rather than a quieter list. `pantometry verify` exits 1 on all
-    // five, which is the state this pin makes visible rather than the state it approves.
+    // One is the module of `37-the-same-module-switched-on-and-off`, and it is a lump **only at
+    // the instant the run stops**: its last 30 s are switched off, and a stack 12 mm thick behind
+    // a 3000 W/m²K film settles to 1.07 K across it against the 132 K the run covered. Its answer
+    // is not that frame but the creep work of the three cycles before it, which the frames do not
+    // carry. Scene 25 is the same module stopped while it is switched on, and is not here.
     //
-    // **It was seven and then six and then five scenes.** `19-a-coating-stops-the-heat` left when
+    // A ninth arriving means a scene lost its gradient, and one leaving means a scene gained
+    // one — both worth a failure rather than a quieter list. `pantometry verify` exits 1 on all
+    // six, which is the state this pin makes visible rather than the state it approves.
+    //
+    // **It was seven and then six and then five scenes, and is six again.** `19-a-coating-stops-the-heat` left when
     // its pulse stopped being a single cell, and `29-a-designed-bracket-becomes-cells` when a face
     // could be cooled only where it is bolted — each visible here as a line removed rather than as
     // a claim, which is what a pin is for.
@@ -4181,7 +4282,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **89** labels the thirty-six scenes emit, so a new one fails here and has to be decided
+    // **89** labels the thirty-seven scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -4387,6 +4488,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "23-a-part-radiating-to-its-lid.json/housing body 2",
             "30-two-phases-crossing-at-a-clearance.json/busbars body 1",
             "30-two-phases-crossing-at-a-clearance.json/busbars body 2",
+            "37-the-same-module-switched-on-and-off.json/module",
         ],
         "the set of scenes whose grid is not carrying the answer has changed"
     );

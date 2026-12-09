@@ -75,6 +75,21 @@ protects nothing.
   totals: creep work over a body all of the material, over two elements no axis maps onto
   themselves, plastic beside it in a bar that flows, and the element that did the most.
 
+- **Scene 37, `37-the-same-module-switched-on-and-off`: a life read off a scene.** Scene 25's
+  module, 45 W for 30 s and none for 30, three times, with the structure's `fatigue` key on
+  its solder. The creep work a cycle does over the solder layer reads 0.11143, 0.10667 and
+  0.10662 MJ/m³, the third 0.048% from the second, and Syed's law gives **4936 cycles**. The
+  plastic work beside it is 1e-5 of the creep after the first cycle, and exactly zero at half
+  the 0.625 s window: the flow is the window's. The window is the error that matters —
+  halving it moves the third cycle 1.6% and a quarter moves it 0.75% further, a ratio of 2.13
+  against a first-order scheme's 2 — so the scene's `ΔW` is 3.2% above its limit and its
+  life 3.1% short, which the
+  scene's README says. `tests/scene.rs` holds the life to Syed's law written out, the first
+  cycle above the second, the third settled to 0.1%, the plastic below 1e-3 of the creep, the
+  worst element at the joint's free corner, and the cycles' work over the layer's volume to
+  the body's own creep work. The module is a lump at the instant it stops, switched off for
+  its last 30 s, and joins the scenes whose grid is not carrying the answer.
+
 - **`EnergyLife`: a fatigue life from the inelastic work a cycle does.** `N_f = (CΔW)^(−k)`,
   the form of the energy-based laws solder joints are rated by, with `EnergyLife::syed_snagcu`
   Syed's SnAgCu constant, `0.0019` per MPa and `k = 1` (ECTC 2004, traced to three sources that

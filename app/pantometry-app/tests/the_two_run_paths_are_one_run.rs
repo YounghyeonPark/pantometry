@@ -8,8 +8,8 @@
 //! What the gap hid: `run_streaming` computed its own step as `duration_s / frames`, ignoring
 //! [`Scene::window_s`](pantometry_world::Scene::window_s). That key exists precisely so the step
 //! can be shorter than a frame, so any scene using it for what it is for ran one experiment in the
-//! CLI and a different one in the editor. No shipped scene did — thirty-four of the thirty-six have `steps == frames`, and the thirty-second and thirty-fourth state `window_s` for what it is for
-//! — which is why nothing said.
+//! CLI and a different one in the editor. No shipped scene did when it was found — the thirty-second and thirty-fourth stated `window_s` for
+//! what it is for — which is why nothing said.
 
 #![cfg(not(target_family = "wasm"))]
 

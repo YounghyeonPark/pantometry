@@ -1466,7 +1466,7 @@ impl App {
 
 /// A plain PPM, because a picture nothing can open is not evidence and an encoder is a dependency.
 /// A thumbnail's size. Wide enough to tell a room's standing wave from a block's hot core in a
-/// grid of thirty-one, small enough that thirty-one of them are under two hundred kilobytes.
+/// grid of thirty-two, small enough that thirty-two of them are under two hundred kilobytes.
 pub const THUMB: (u32, u32) = (240, 156);
 
 /// Trim the background around what was drawn, then pad back to `THUMB`'s aspect.

@@ -36,7 +36,7 @@ AREA = {
     "01": "rooms", "02": "rooms", "03": "rooms", "16": "rooms",
     "05": "optics", "10": "optics", "19": "optics",
     "11": "motors", "12": "motors", "13": "motors",
-    "17": "power", "24": "power", "25": "power", "30": "power",
+    "17": "power", "24": "power", "25": "power", "30": "power", "37": "power",
     "04": "heat", "15": "heat", "20": "heat", "21": "heat", "22": "heat", "23": "heat", "29": "heat",
     "35": "heat", "36": "heat",
     "18": "flow", "26": "flow",
@@ -67,7 +67,7 @@ AREAS = [
     ("everything", "All of it at once", "five domains, four crates, one clock and one audit"),
 ]
 
-HEADER = r"""//! The thirty-six shipped scenes, offered as starting points.
+HEADER = r"""//! The thirty-seven shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -89,9 +89,11 @@ HEADER = r"""//! The thirty-six shipped scenes, offered as starting points.
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 30 318 bytes for all thirty-six, measured 2026-12-05;
-//! it said 29 462 for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for
-//! thirty-three, which was 27 318.
+//! there is no disk to read a scene off. 34 720 bytes for all thirty-seven as committed, measured
+//! 2026-12-09 with `git ls-tree -l` — a working copy can hold more, since git may check a scene
+//! out with CRLF, and one here held 35 062. It said 30 318 for thirty-six, where the commit that
+//! wrote it holds 29 777; 29 462 for thirty-five, 28 758 for thirty-four, and
+//! twenty-seven kilobytes for thirty-three, which was 27 318.
 
 /// One scene, offered as a starting point.
 pub struct Preset {
@@ -262,8 +264,8 @@ def strings(value):
 
 def main():
     # `--rust-only` writes `presets.rs` from the tiles already committed, for a change to the
-    # table that is not a change to any picture. Rendering all thirty-one again for it would
-    # put thirty-one PNGs in a diff about something else.
+    # table that is not a change to any picture. Rendering all thirty-two again for it would
+    # put thirty-two PNGs in a diff about something else.
     if "--rust-only" in sys.argv[1:]:
         rows = rust(set(p.stem for p in THUMBS.glob("*.png")))
         print("%d presets written from the committed tiles" % len(rows))

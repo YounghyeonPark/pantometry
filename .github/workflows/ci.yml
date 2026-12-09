@@ -225,10 +225,10 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-      # The whole suite, which includes the **thirty-four** scenes and their closed-form checks.
+      # The whole suite, which includes the **thirty-seven** scenes and their closed-form checks.
       # Those used to run in the library's `test` job; they moved with `pantometry-world` and this
-      # is where they are held now. That count said twenty-eight, then thirty, then thirty-two, as
-      # scenes arrived.
+      # is where they are held now. That count said twenty-eight, then thirty, then thirty-two,
+      # then thirty-four, as scenes arrived.
       #
       # **This was the long job, and its wall time says little about any one change.** Twelve runs
       # measured 38 to 78 minutes on the same kind of runner, and a first version of this comment

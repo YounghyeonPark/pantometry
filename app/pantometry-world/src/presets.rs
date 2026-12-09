@@ -1,4 +1,4 @@
-//! The thirty-six shipped scenes, offered as starting points.
+//! The thirty-seven shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,9 +20,11 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 30 318 bytes for all thirty-six, measured 2026-12-05;
-//! it said 29 462 for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for
-//! thirty-three, which was 27 318.
+//! there is no disk to read a scene off. 34 720 bytes for all thirty-seven as committed, measured
+//! 2026-12-09 with `git ls-tree -l` — a working copy can hold more, since git may check a scene
+//! out with CRLF, and one here held 35 062. It said 30 318 for thirty-six, where the commit that
+//! wrote it holds 29 777; 29 462 for thirty-five, 28 758 for thirty-four, and
+//! twenty-seven kilobytes for thirty-three, which was 27 318.
 
 /// One scene, offered as a starting point.
 pub struct Preset {
@@ -125,7 +127,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 13;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 36] = [
+pub const PRESETS: [Preset; 37] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -449,5 +451,14 @@ pub const PRESETS: [Preset; 36] = [
         files: &[("parts/l-bracket.stl", include_bytes!("../scenes/parts/l-bracket.stl"))],
         json: include_str!("../scenes/36-the-same-bracket-cut-along-its-surface.json"),
         thumb: Some(include_bytes!("../thumbnails/36-the-same-bracket-cut-along-its-surface.png")),
+    },
+    Preset {
+        file: "37-the-same-module-switched-on-and-off.json",
+        area: "power",
+        title: "the same power module switched on and off, and the life its solder has",
+        kinds: &["block", "structure"],
+        files: &[],
+        json: include_str!("../scenes/37-the-same-module-switched-on-and-off.json"),
+        thumb: Some(include_bytes!("../thumbnails/37-the-same-module-switched-on-and-off.png")),
     },
 ];
