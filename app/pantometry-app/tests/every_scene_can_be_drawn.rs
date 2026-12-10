@@ -125,7 +125,7 @@ fn every_shipped_scene_puts_something_on_the_canvas() {
         blank.is_empty(),
         "these scenes rendered an empty canvas: {blank:?}"
     );
-    // **Pinned, in both directions.** Thirty-two of the thirty-seven draw; five carry no panel at
+    // **Pinned, in both directions.** Thirty-three of the thirty-eight draw; five carry no panel at
     // all, and every one of them is a graph rather than a place — a `network`, two `winding`s and
     // two compartment models, which report readings and not positions. A sixth arriving means
     // either a scene lost its geometry or a domain stopped reporting one, and both are worth a
@@ -150,7 +150,7 @@ fn every_shipped_scene_puts_something_on_the_canvas() {
     // **Every scene landed in exactly one bucket.** The guard here was `drawn > 0 || skipped > 0`,
     // written against "a run in which every scene skipped would report nothing and pass" — and
     // `|| skipped > 0` admits precisely that run, which is CI's: `ci.yml` says the runner has no
-    // adapter, so all 32 drawable scenes skip and this passes on the second term. A disjunction
+    // adapter, so all 33 drawable scenes skip and this passes on the second term. A disjunction
     // cannot be false in the environment it was written to protect.
     //
     // Arithmetic instead. A scene that fell out of the walk — a `continue` added above, a bucket
@@ -162,12 +162,12 @@ fn every_shipped_scene_puts_something_on_the_canvas() {
         drawn + skipped + empty.len() + blank.len()
     );
     // And which machine this is, said rather than left to be inferred from a fold in a log. There
-    // is no middle: an adapter renders all 32 or there is none and all 32 skip. A run that drew 24
+    // is no middle: an adapter renders all 33 or there is none and all 33 skip. A run that drew 24
     // is a renderer that started refusing scenes, and under the old guard it was just a smaller
     // number.
     assert!(
-        (drawn == 32 && skipped == 0) || (drawn == 0 && skipped == 32),
-        "{drawn} drew and {skipped} skipped — with an adapter all 32 draw, without one all 32 skip"
+        (drawn == 33 && skipped == 0) || (drawn == 0 && skipped == 33),
+        "{drawn} drew and {skipped} skipped — with an adapter all 33 draw, without one all 33 skip"
     );
 }
 

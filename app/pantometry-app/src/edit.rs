@@ -375,7 +375,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         app.picking = ticked.is_empty() && !custom;
         app.choosing = Some(ticked.into_iter().collect());
         // The tiles only exist once an area is expanded, and a frame built from nothing has all
-        // eleven shut. Without this the one screen carrying pictures is the one screen this hook
+        // fourteen shut. Without this the one screen carrying pictures is the one screen this hook
         // cannot see, which is the position the whole editor was in.
         app.area = open;
     }
@@ -1711,7 +1711,7 @@ impl App {
         // The chooser, which is the second half of the start screen rather than a window over
         // it: there is still nothing open, and the way back is a button on it.
         //
-        // **Two screens.** New project offers the thirty-seven shipped scenes by what they are a
+        // **Two screens.** New project offers the thirty-eight shipped scenes by what they are a
         // simulation of; `Custom…` opens the list of kinds. The first screen asked the kind
         // question directly and answered it in the format's vocabulary — `bar`, `block`, `hall` —
         // which is right for a file and wrong for somebody deciding what to make.

@@ -1,9 +1,9 @@
 # Scenes
 
-Thirty-seven worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — thirty-three of them
+Thirty-eight worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — thirty-seven of them
 one question at a time, and one that is actually a world. The count above this line used to read
 "twenty-seven of them ... and one", which is twenty-eight and was never the number of files in this
-directory; **twenty-one** state a single kind of domain and thirteen state more, so no split of them
+directory; **twenty-four** state a single kind of domain and fourteen state more, so no split of them
 into "one physics" and "a world" was ever going to be a count of anything. Nothing here is Rust: the
 physics, the resolution, the coupling and the run length are all in the file, and the same
 binary runs all of them.
@@ -20,7 +20,7 @@ pointing at a node the scene defines. It reports a parse failure as `file:line:c
 keys that were expected, which is what an editor puts a squiggle under. CI runs it over every
 scene, because it would otherwise be the one entry point nothing exercises.
 
-Every file carries a `format` number, and **absence means 1** — which is what all thirty-seven here
+Every file carries a `format` number, and **absence means 1** — which is what all thirty-eight here
 are: nothing has yet changed what an existing key means. A version this build cannot read is refused
 rather than half-run: `deny_unknown_fields` catches a key that was *added*, but not one whose
 meaning changed, and that is what the number is for.
@@ -37,7 +37,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 | `out.gltf` | The last frame as **surfaces** — a field's boundary, a body's sphere, with normals — for Blender, three.js or any glTF reader |
 | `out.usda` | The **whole run** as USD: geometry, colour and every domain's scalars, animated on a timeline, for usdview, Omniverse, Houdini or Maya |
 
-`.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-seven scenes have
+`.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-eight scenes have
 a domain with no field and no bodies, and for several the scalar *is* the result: `13` is about a
 winding whose resistance follows its own temperature, and it drew nothing at all. As a table it
 shows the feedback directly — 12.46 W at 25 °C rising to 16.01 W at 99 °C, with the resistance
@@ -66,7 +66,7 @@ simulation could not draw it. `pantometry_view::{html, svg, readings_csv, to_jso
 `pantometry_scene::capture` produces, and everything the table above describes is available to any
 program without going near a scene file.
 
-`.gltf` is the one that leaves this workspace. **Twenty-eight** of the thirty-seven scenes have geometry
+`.gltf` is the one that leaves this workspace. **Twenty-nine** of the thirty-eight scenes have geometry
 to export — bodies, ray paths, a 3D field as its cell centres — and the other **nine** are
 **refused with a reason** rather than written as an empty scene: a 1D or 2D field is a graph, not
 something to put in a 3D viewer, and the message says which panel and why.
@@ -316,6 +316,19 @@ may consume it.
 `07` needs that lump. Without a consumer the contact publishes heat that arrives nowhere and
 the kernel refuses the step, which is correct and is worth seeing once.
 
+## Stretch — `pantometry-elastic` past small strain
+
+| Scene | What it shows |
+| --- | --- |
+| `38-a-rubber-strip-pulled-far` | A **rubber strip** 24 × 6 × 2 mm, E 2 MPa and ν 0.499, on rollers at its three low faces and pulled along its length by a dead load of **1 MPa**, half its modulus — with `"kinematics": "finite"` and `"formulation": "mean-dilatation"`, **the first scene whose body is not small-strain**. Hooke's law, which every structure was until that key, says the strip grows by half; the neo-Hookean solid the library integrates says **0.806**, and the strip reaches it. `tests/scene.rs` solves the closed form of uniaxial stress by bisection, `μ(t² − 1) + λ ln(a t²) = 0` for the side and `μ(a² − t²)/a` for the load, and holds six readings to it within `1e-8`: the three strains, the volume change, **8.9e-4** where the first-order sum of the strains would say 0.295, the true stress 1.804 MPa, the load over the area it has drawn in to, and the strain energy. The worst, the energy, measured `1.7e-9` off. Every element carries the same state, so the grid is not what is read and refining it moves nothing: `pantometry verify` is clean |
+
+`38`'s load is **dead**: per area as drawn, along the normal as drawn, however the strip moves.
+Pulling, that is the load a weight hung on the strip makes. Pressing, it is not what a press does,
+and `a_structure_stretched_far` holds what follows: a rubber bar pressed at 2.5 times its modulus
+is found turned half a turn through its own rollers and stretched 7.27 times, the load carried as
+a pull — an equilibrium of what was stated, which the solve reaches because it does not follow the
+load from zero. The `kinematics` key on the structure says so where it is documented.
+
 ## Matter — `pantometry-molecular`
 
 | Scene | What it shows |
@@ -529,7 +542,7 @@ it is not an error estimate; `--deep`'s measured order is what tells the two apa
 ## Every one of them is run by CI
 
 A scene in this repository is a claim, and one that parses and then produces nonsense is worse
-than none at all. `tests/scene.rs` runs all thirty-seven on every commit and asserts one number each —
+than none at all. `tests/scene.rs` runs all thirty-eight on every commit and asserts one number each —
 chosen to be a property of the physics rather than of the file, so it would change if the
 library broke and not merely if the scene were edited. Adding a scene without a claim fails
 the test rather than passing quietly. CI also runs the real binary on the real files, which is

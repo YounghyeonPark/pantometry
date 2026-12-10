@@ -1,4 +1,4 @@
-//! The thirty-seven shipped scenes, offered as starting points.
+//! The thirty-eight shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,11 +20,12 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 34 720 bytes for all thirty-seven as committed, measured
-//! 2026-12-09 with `git ls-tree -l` — a working copy can hold more, since git may check a scene
-//! out with CRLF, and one here held 35 062. It said 30 318 for thirty-six, where the commit that
-//! wrote it holds 29 777; 29 462 for thirty-five, 28 758 for thirty-four, and
-//! twenty-seven kilobytes for thirty-three, which was 27 318.
+//! there is no disk to read a scene off. 35 524 bytes for all thirty-eight as committed, measured
+//! 2026-12-10 with `git ls-tree -l` and the new scene's 804 — a working copy can hold more, since
+//! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 34 720
+//! for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
+//! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
+//! 27 318.
 
 /// One scene, offered as a starting point.
 pub struct Preset {
@@ -69,6 +70,11 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
         "power",
         "Power electronics",
         "a busbar, a power module, and what cold does to its solder",
+    ),
+    (
+        "mechanics",
+        "Bodies pulled far",
+        "rubber at finite strain, past where Hooke's law holds",
     ),
     (
         "motors",
@@ -124,10 +130,10 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 ];
 
 /// How many areas there are.
-pub const AREA_COUNT: usize = 13;
+pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 37] = [
+pub const PRESETS: [Preset; 38] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -460,5 +466,14 @@ pub const PRESETS: [Preset; 37] = [
         files: &[],
         json: include_str!("../scenes/37-the-same-module-switched-on-and-off.json"),
         thumb: Some(include_bytes!("../thumbnails/37-the-same-module-switched-on-and-off.png")),
+    },
+    Preset {
+        file: "38-a-rubber-strip-pulled-far.json",
+        area: "mechanics",
+        title: "a rubber strip pulled to 1.81 times its length, where Hooke's law says 1.5",
+        kinds: &["structure"],
+        files: &[],
+        json: include_str!("../scenes/38-a-rubber-strip-pulled-far.json"),
+        thumb: Some(include_bytes!("../thumbnails/38-a-rubber-strip-pulled-far.png")),
     },
 ];

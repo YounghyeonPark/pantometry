@@ -807,7 +807,7 @@ fn the_two_command_rows_are_both_there_and_are_not_the_same_row() {
 /// **The screen with the pictures on it, at every width and in every area.**
 ///
 /// This is the screen a person lands on, and it is the one the dump could not reach: the tiles
-/// only exist once an area is expanded, so a frame built from nothing has all eleven shut and
+/// only exist once an area is expanded, so a frame built from nothing has all fourteen shut and
 /// shows nothing to measure. `--open <n>` expands one, and this walks all of them.
 ///
 /// Both defects it was written after were invisible in a dump of the shut screen and obvious in
@@ -858,8 +858,9 @@ fn every_area_of_the_start_screen_lays_out_at_every_width() {
             // first three of an area's seven are laid out, which is the screen working.
             //
             // **And the last area is below the fold.** Since egui 0.37's taller rows, `All of it
-            // at once` — the thirteenth, under twelve shut ones — puts its one tile's caption at
-            // y≈900 under a `Back` row at 892, and the scroll area does not lay it out. That is
+            // at once` — the fourteenth, under thirteen shut ones since scene 38's area — puts its
+            // one tile's caption below a `Back` row, at y≈900 under one at 892 when it was the
+            // thirteenth, and the scroll area does not lay it out. That is
             // the column scrolling, as at 500; so a frame tall enough to reach it is asked, and
             // only for whether something was drawn. The geometry below is still this frame's.
             let key = pantometry_world::presets::AREAS[a].0;

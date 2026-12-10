@@ -1,0 +1,33 @@
+{
+  "title": "a rubber strip pulled to 1.81 times its length, where Hooke's law says 1.5",
+  "duration_s": 1.0,
+  "frames": 1,
+  "materials": {
+    "rubber": {
+      "name": "a soft rubber",
+      "density": 1100.0,
+      "mechanical": {
+        "youngs_modulus": 2000000.0,
+        "poisson_ratio": 0.499,
+        "yield_strength": 15000000.0
+      }
+    }
+  },
+  "domains": [
+    {
+      "kind": "structure",
+      "name": "strip",
+      "cells": [12, 3, 1],
+      "cell_mm": 2.0,
+      "material": "rubber",
+      "held": [
+        { "face": "x-min", "as": "roller" },
+        { "face": "y-min", "as": "roller" },
+        { "face": "z-min", "as": "roller" }
+      ],
+      "pressed": [{ "face": "x-max", "mpa": -1.0 }],
+      "kinematics": "finite",
+      "formulation": "mean-dilatation"
+    }
+  ]
+}

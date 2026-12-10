@@ -4183,6 +4183,157 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     );
                 }
             }
+            // A rubber strip on three rollers, pulled along its length by a dead load of 1 MPa,
+            // half its modulus, and read as the neo-Hookean solid at the stretch it reaches. The
+            // first scene whose body is not small-strain: Hooke's law, which every structure was
+            // until the `kinematics` key, says this strip is 1.5 times as long, and that is a
+            // number the rubber does not reach.
+            //
+            // **Held to the closed form of uniaxial stress** in the compressible neo-Hookean solid
+            // the library integrates, `W = ½μ(tr C − 3) − μ ln J + ½λ(ln J)²`, solved here by
+            // bisection on the two scalar equations it is — the same form
+            // `a_structure_stretched_far` holds the keys to, at this scene's ν 0.499:
+            //
+            // ```text
+            //   F = diag(a, t, t),  J = a t²
+            //   σyy = 0:   μ(t² − 1) + λ ln J = 0                  t for a given a
+            //   P₁₁ = μ(a² − t²)/a                                 the load per drawn area
+            //   σxx = P₁₁ a / J = P₁₁ / t²                         the true stress, its von Mises
+            // ```
+            //
+            // A uniform state, so every element carries it and the grid is not what is read: the
+            // resolution sweep moves none of these by more than the solve's own stopping point.
+            "38-a-rubber-strip-pulled-far.json" => {
+                let body = world
+                    .simulation()
+                    .domain_as::<pantometry::elastic::Block>("strip")
+                    .expect("the strip is a block");
+                assert_eq!(
+                    body.kinematics(),
+                    pantometry::elastic::Kinematics::Finite,
+                    "{name}: the strip is read at finite strain"
+                );
+                // **As stated, not as used**: a uniform stretch reads alike under either
+                // formulation, since every element's mean volume change is its own, so nothing
+                // below could see the key dropped. `a_structure_stretched_far` holds each key to
+                // the body it builds; the F-bar element itself is held in `pantometry-elastic`.
+                assert_eq!(
+                    body.formulation(),
+                    pantometry::elastic::Formulation::MeanDilatation,
+                    "{name}: the strip is read under the mean dilatation"
+                );
+                // **And the solve settled**, which the tolerance below is traced to: no refusal,
+                // and the residual at the `1e-10` the structure is solved to.
+                assert!(
+                    body.refusal().is_none(),
+                    "{name}: the solve was refused: {:?}",
+                    body.refusal()
+                );
+                let reading = |label: &str| {
+                    last.readings
+                        .iter()
+                        .find(|r| r.domain == "strip" && r.label == label)
+                        .unwrap_or_else(|| panic!("{name}: no {label} reading"))
+                        .value
+                };
+                let (e, nu, pull) = (2.0e6f64, 0.499f64, 1.0e6f64);
+                let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+                let mu = e / (2.0 * (1.0 + nu));
+                // The root of `f` between `lo` and `hi`, `f` rising through it.
+                let bisect = |f: &dyn Fn(f64) -> f64, mut lo: f64, mut hi: f64| {
+                    assert!(f(lo) < 0.0 && f(hi) > 0.0, "{name}: no root between");
+                    for _ in 0..200 {
+                        let mid = 0.5 * (lo + hi);
+                        if f(mid) > 0.0 {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    0.5 * (lo + hi)
+                };
+                let side = |a: f64| {
+                    bisect(
+                        &|t: f64| mu * (t * t - 1.0) + lambda * (a * t * t).ln(),
+                        1e-6,
+                        10.0,
+                    )
+                };
+                let a = bisect(
+                    &|a: f64| {
+                        let t = side(a);
+                        mu * (a * a - t * t) / a - pull
+                    },
+                    1.0,
+                    10.0,
+                );
+                let t = side(a);
+                let j = a * t * t;
+                let w = 0.5 * mu * (a * a + 2.0 * t * t - 3.0) - mu * j.ln()
+                    + 0.5 * lambda * j.ln() * j.ln();
+                let volume = 24e-3 * 6e-3 * 2e-3;
+                let close = |label: &str, want: f64, scale: f64, rel: f64| {
+                    let got = reading(label);
+                    let off = (got - want).abs() / scale;
+                    println!("  {name}: {label} {got:.12} against {want:.12}, off {off:.2e}");
+                    assert!(
+                        off <= rel,
+                        "{name}: {label} {got} against the closed form's {want}, off {off:e}"
+                    );
+                };
+                // **The tolerance is the solve's.** It stops at a relative residual of `1e-10`,
+                // and at ν 0.499 the bulk modulus is 500 times the shear, so the stretch the
+                // strip is left at is off by some multiple of that: measured, at most `9.4e-10`
+                // of each strain, `5.6e-10` of the volume change, `1.5e-10` of the stress and
+                // `1.7e-9` of the energy, which is first order in what the solve left, since the
+                // load does the rest of the work. `1e-8` is six times the worst; Hooke's 0.5
+                // for the first is 38% off.
+                let rel = 1e-8;
+                let residual = reading("residual");
+                assert!(
+                    residual <= 1e-10,
+                    "{name}: the solve stopped at a residual of {residual:e}"
+                );
+                // **The energy reached a second way, which never writes `W`**: along uniaxial
+                // stress the side carries nothing, so `dW/da = P₁₁` and `W(a) = ∫₁ᵃ P₁₁ ds`, by
+                // Simpson's rule over 1000 intervals on the same bisection. A `W` above that
+                // disagreed with the load it was written beside would part from this. Measured,
+                // Simpson's rule is `7.8e-14` of `W` off it here and `4.8e-15` at 2000 intervals,
+                // the sixteen of a fourth-order rule, and the two are held to `1e-10`: a bulk
+                // term written `½λ(J − 1)²` parts them by `2.6e-7`, a missing `−μ ln J` by `1.3e-3`.
+                let load = |s: f64| {
+                    let ts = side(s);
+                    mu * (s * s - ts * ts) / s
+                };
+                let n = 1000;
+                let h = (a - 1.0) / n as f64;
+                let work = (0..=n)
+                    .map(|i| {
+                        let weight = if i == 0 || i == n {
+                            1.0
+                        } else if i % 2 == 1 {
+                            4.0
+                        } else {
+                            2.0
+                        };
+                        weight * load(1.0 + i as f64 * h)
+                    })
+                    .sum::<f64>()
+                    * h
+                    / 3.0;
+                println!("  {name}: W {w:.15e}, the work integral {work:.15e}");
+                assert!(
+                    (work - w).abs() <= 1e-10 * w,
+                    "{name}: W {w} against the work its own load does, {work}"
+                );
+                close("strain x", a - 1.0, a - 1.0, rel);
+                close("strain y", t - 1.0, 1.0 - t, rel);
+                close("strain z", t - 1.0, 1.0 - t, rel);
+                close("volume change", j - 1.0, j - 1.0, rel);
+                close("peak von Mises", pull / (t * t), pull / (t * t), rel);
+                close("strain energy", w * volume, w * volume, rel);
+                close("strain energy", work * volume, work * volume, rel);
+            }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
         }
 
@@ -4282,7 +4433,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **89** labels the thirty-seven scenes emit, so a new one fails here and has to be decided
+    // **89** labels the thirty-eight scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -4296,7 +4447,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // iterate — under a heading that says "what moved is discretisation". It also measured the
     // residual "converging" at order **-0.77**, in a column beside four real ones.
     //
-    // The five are a residual (17, 25), a divergence a projection removes (26), a `div B` a Yee
+    // The five are a residual (17, 25, 38), a divergence a projection removes (26), a `div B` a Yee
     // grid preserves (27), a wavefunction norm (28), and a cell Reynolds number (26). Each has a
     // value the solver holds it at, so what it reads says nothing about the answer. The near
     // misses are worth naming: `invariant` (27) is the *energy* an FDTD scheme conserves — a
@@ -4334,6 +4485,8 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "resonator/div B",
             "stress/plastic iterations",
             "stress/residual",
+            // Scene 38's strip: the same `Block`, so the same residual, under another name.
+            "strip/residual",
         ],
         "a domain started or stopped reporting a solver diagnostic"
     );

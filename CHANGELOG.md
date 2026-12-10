@@ -23,6 +23,18 @@ protects nothing.
 
 ### Added
 
+- **Scene 38, a rubber strip pulled far: the first shipped scene whose body is not small-strain.**
+  `38-a-rubber-strip-pulled-far` is a strip of rubber, E 2 MPa and ν 0.499, pulled by a dead load
+  of half its modulus under `"kinematics": "finite"` and `"formulation": "mean-dilatation"`. It
+  reaches 1.806 times its length where Hooke's law says 1.5, and `tests/scene.rs` holds the three
+  strains, the volume change (8.9e-4, where the first-order sum reads 0.295), the true stress and
+  the strain energy to the closed form of uniaxial stress in the compressible neo-Hookean solid
+  within 1e-8, the worst measured at 1.7e-9, and the energy as well to the work the load does
+  along the way, `∫P da`, which never writes the stored energy. It is offered under a new area, *Bodies pulled far*,
+  the fourteenth. Its arrival added `strip/residual` to the pinned solver diagnostics, thirteen
+  pairs to fourteen, and moved every count of the scenes, thirty-seven to thirty-eight; the tiles
+  33, 31 of them distinct pictures.
+
 - **A scene's structure states its kinematics and its formulation.** `"kinematics": "finite"`
   makes it the neo-Hookean body, and `"formulation": "mean-dilatation"` gives it B-bar small
   and F-bar finite; neither could be said in a file before. A finite structure refuses

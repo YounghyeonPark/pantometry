@@ -86,7 +86,7 @@ here. `CLAUDE.md` says both gates, not one, and CI has a job for each.
 | | |
 | --- | --- |
 | `pantometry-app` | the binary. `main.rs` dispatches; `cli.rs`, `view.rs` and `edit.rs` are what used to be three `main`s |
-| `pantometry-world` | the scene format, the `World` builder, the verify battery, and the thirty-seven scenes |
+| `pantometry-world` | the scene format, the `World` builder, the verify battery, and the thirty-eight scenes |
 | `pantometry-gpu` | `Solid3D`'s stencil as a compute shader, with the CPU domain as the reference. Its own README |
 | `viewer-core` | reads a run **file** and turns it into something a renderer can draw. No GPU, no window |
 | `editor-core` | the GUI-free half of the editor: check, place, run, verify, and the geometry the viewport draws |
