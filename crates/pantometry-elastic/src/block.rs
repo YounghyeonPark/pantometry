@@ -2143,7 +2143,17 @@ impl Domain for Block {
         if peak != 0.0 || self.can_flow() || self.can_creep() || self.crack.is_some() {
             out.push(Reading::new(&self.name, "work in", self.received, "J"));
         }
-        // A cracked body says how far it has grown and what that released.
+        // A cracked body says how far it has grown and what that released, and what its front
+        // would release now — where that is the quantity a toughness is compared with, which
+        // `energy_release_rate` says when it is not.
+        if let Some(g) = self.energy_release_rate() {
+            out.push(Reading::new(
+                &self.name,
+                "energy release rate",
+                g.to_si(),
+                "J/m²",
+            ));
+        }
         if let Some(length) = self.crack_length() {
             out.push(Reading::new(
                 &self.name,

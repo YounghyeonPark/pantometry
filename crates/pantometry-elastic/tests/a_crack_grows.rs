@@ -362,6 +362,13 @@ fn growth_is_refused_what_it_cannot_read_and_kept_with_the_books() {
         0.0,
         "an unsolved cell's release booked"
     );
+    // And it reads no `G`: a closing force from a field that is not an equilibrium is not one.
+    assert!(
+        !b.readings()
+            .iter()
+            .any(|r| r.label == "energy release rate"),
+        "an unsolved body read a G"
+    );
 
     // A front at the last node it may stand at, with `G` still above the toughness, is severed
     // before it moves.
@@ -399,6 +406,10 @@ fn growth_is_refused_what_it_cannot_read_and_kept_with_the_books() {
         b.crack_length().expect("a crack").to_si()
     );
     assert_eq!(read("work in"), b.work_in().to_si());
+    assert_eq!(
+        read("energy release rate"),
+        b.energy_release_rate().expect("a G").to_si()
+    );
     balanced(&b, "the small strip");
     b.restore();
     assert_eq!(
@@ -454,5 +465,60 @@ fn a_strip_opened_by_its_own_shrinkage_releases_what_it_lost() {
         (now - put).abs() <= 1e-12 * held,
         "nothing outside did work, and the books say {:e} J was put in",
         now - put
+    );
+}
+
+#[test]
+fn a_crack_pushed_shut_reads_no_energy_release_rate() {
+    // The same strip, heated rather than cooled: the layer behind the front swells into the plane
+    // its other half lies across. Every load here is linear, so the closing force and the opening
+    // both change sign and their product does not: read as before, it is the cooled strip's `G`.
+    let strip = |strain: f64| {
+        let mut b = Block::new("strip", (24, 1, 4), Length::from_si(CELL), material(0.3));
+        b.roller(Face::YLow);
+        b.roller(Face::YHigh);
+        b.roller(Face::XHigh);
+        b.clamp(Face::ZHigh);
+        b.stress_free_strain(move |_, _, _| strain);
+        assert!(b.crack(Face::ZLow, Axis::X, 8));
+        assert!(b.solve(TOL), "{:?}", b.refusal());
+        b
+    };
+    let cooled = strip(-1.0e-5);
+    assert_eq!(cooled.crack_overlap(), None, "a crack pulled open overlaps");
+    let g = cooled.energy_release_rate().expect("a G").to_si();
+
+    let mut heated = strip(1.0e-5);
+    let through = heated.crack_overlap().expect("a crack pushed shut").to_si();
+    // The heated strip goes as far through the plane as the cooled one opens, at its widest: the
+    // field is the cooled one's reversed, and the solve from rest negates every iterate with its
+    // right-hand side, so bit for bit, measured. The low `z` face's outward normal is `−z`, so
+    // opening is `+z` there.
+    let widest = (0..8)
+        .flat_map(|i| (0..2).map(move |j| (i, j)))
+        .map(|(i, j)| cooled.displacement_at(i, j, 0).to_si().z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    println!("heated: {through:e} m through the plane; cooled open {widest:e} m at most");
+    assert!(
+        widest > 0.0 && through == widest,
+        "a heated strip went {through:e} m through the plane, where the cooled one opens {widest:e}"
+    );
+    assert_eq!(heated.energy_release_rate(), None, "a shut crack read a G");
+    assert!(
+        !heated
+            .readings()
+            .iter()
+            .any(|r| r.label == "energy release rate"),
+        "a shut crack read a G"
+    );
+    assert_eq!(
+        heated.grow_crack(toughness(0.5 * g), TOL),
+        None,
+        "a shut crack grew"
+    );
+    assert_eq!(heated.crack_length(), Some(Length::from_si(8.0 * CELL)));
+    assert_eq!(
+        Block::new("whole", (2, 1, 2), Length::from_si(CELL), material(0.3)).crack_overlap(),
+        None
     );
 }

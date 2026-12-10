@@ -23,6 +23,24 @@ protects nothing.
 
 ### Added
 
+- **A structure can carry a crack: the scene key `crack`, and a crack pushed shut is no longer
+  read as an open one.** `"crack": { "face", "toward", "length_mm", "toughness_j_per_m2" }` puts
+  `Block::crack` on a structure's symmetry plane, `length_mm` a whole number of cells so the grid
+  `verify` doubles has the same crack. The body reads its `energy release rate`, a new reading of
+  the library's `Block`; given a toughness, the crack grows by `Block::grow_crack` after every
+  solve, at the build and after every window. A run through the body, a solve that fails after a
+  cell, and a crack whose faces the solve moved through the plane each stop the run by name. Refused
+  by name: a hold on the crack's own face, a clamp at its mouth or on a side its front ends at,
+  `plastic`, `creep` and kinematics `"finite"`, and a length or toughness that is not one. The
+  library's `energy_release_rate` now reads nothing for a crack pushed shut, and the new
+  `Block::crack_overlap` says by how much: the closing force and the opening are each linear in the
+  load, so their product was not, and a bond heated past its cure read the same `G` as one cooled
+  below it — the same strip, heated, goes through the plane exactly, bit for bit, as far as the
+  cooled one opens. Checked in `tests/a_structure_cracks.rs` on an epoxy bond line cooled from its
+  cure, whose long crack reads `G_ss = hσ²/(λ + 2μ)` to 1.5e-8; a flaw past its toughness arrests
+  at the first node below it, releasing within 5.5e-4 of the `G` its front read over the cells it
+  crossed; and a bond cooled through its windows grows its crack in the window that reaches the
+  toughness and the ones after. 20 sabotages.
 - **A crack grown by Griffith's criterion: `Block::grow_crack`, returning the new `Growth`, and
   `Block::fracture_work`.** While the energy release rate at the front is at least a toughness
   `G_c`, the front moves a cell and the body is solved again; the answer says whether it

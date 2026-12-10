@@ -77,6 +77,39 @@ impl Block {
             .map(|c| Length::from_si(c.length as f64 * self.dx))
     }
 
+    /// How far the crack's faces have moved **through** the plane they open on, at the node behind
+    /// the front where that is most, or `None` for a body with no crack or whose cracked nodes all
+    /// lie on the plane or open away from it.
+    ///
+    /// The half body's cracked face is let go along its normal, and nothing stops it moving into
+    /// the other half: a layer heated between clamps, or a face pressed toward the plane, goes
+    /// through it. The two halves of the whole body would then overlap by twice this. A crack
+    /// that is shut presses its faces together, which this crack does not model, so
+    /// [`energy_release_rate`](Block::energy_release_rate) reads nothing for it. Read from the
+    /// last solve's displacement, converged or not; a displacement that is not a number is not
+    /// read as open, and is `Some` of a length that is not one either.
+    pub fn crack_overlap(&self) -> Option<Length> {
+        let c = self.crack?;
+        let axis = c.face.axis();
+        let along = c.toward.index();
+        let normal = c.face.normal();
+        let mut most = 0.0_f64;
+        for (i, j, k) in self.face_nodes(c.face) {
+            if [i, j, k][along] >= c.length {
+                continue;
+            }
+            // Opening is away from the plane, against the outward normal, as in
+            // `energy_release_rate`.
+            let opening = -self.u[3 * self.node(i, j, k) + axis] * normal[axis];
+            // `max` drops a NaN, which would read a field that is not a number as open.
+            if opening.is_nan() {
+                return Some(Length::from_si(f64::NAN));
+            }
+            most = most.max(-opening);
+        }
+        (most > 0.0).then(|| Length::from_si(most))
+    }
+
     /// The energy release rate at the crack's front, in joules per square metre of crack: what the
     /// **whole** body — both halves of the symmetric one this block is half of — would give up per
     /// unit area if the crack grew, averaged across the front.
@@ -107,6 +140,11 @@ impl Block {
     /// release rate of — one of finite [kinematics](Block::set_kinematics), or one that can
     /// [yield](Block::set_yield) or [creep](Block::set_creep), where the energy a crack releases
     /// is not the elastic energy alone and `G` is not the quantity a toughness is compared with.
+    ///
+    /// And `None` for a crack that is **shut**, whose faces the solve has moved through the plane:
+    /// see [`crack_overlap`](Block::crack_overlap). The closing force and the opening are each
+    /// linear in the load, so their product is not: a crack pushed shut reads the same `G` as one
+    /// pulled open by the same load reversed, where a shut crack in mode I releases nothing.
     pub fn energy_release_rate(&self) -> Option<EnergyReleaseRate> {
         let c = self.crack?;
         if !self.converged || self.is_finite() || self.can_flow() || self.can_creep() {
@@ -122,6 +160,9 @@ impl Block {
             if self.held[n] != bonded {
                 return None;
             }
+        }
+        if self.crack_overlap().is_some() {
+            return None;
         }
         let forces = self.support_forces(c.face);
         let mut released = 0.0;
@@ -171,7 +212,9 @@ impl Block {
     /// solved, cracked and elastic, at small strain, to start. A solve that does not converge after
     /// a cell of growth is [`Growth::Unsolved`]: the front has moved, the body is not
     /// [converged](Block::converged), and what that cell released is not booked — its solve's
-    /// change of strain energy is in `work_in`, as any solve's is.
+    /// change of strain energy is in `work_in`, as any solve's is. A crack that shuts as it grows
+    /// — its faces moved through the plane, see [`crack_overlap`](Block::crack_overlap) — releases
+    /// nothing, and is [`Growth::Arrested`] there; one shut before it moves is `None`.
     pub fn grow_crack(&mut self, toughness: EnergyReleaseRate, tolerance: f64) -> Option<Growth> {
         let toughness = toughness.to_si();
         if !(toughness > 0.0 && toughness.is_finite()) {
@@ -179,7 +222,13 @@ impl Block {
         }
         let mut cells = 0;
         loop {
-            let g = self.energy_release_rate()?.to_si();
+            let Some(g) = self.energy_release_rate() else {
+                // After a cell of growth the body is solved, cracked and elastic, with the holds
+                // this loop set, so a crack that has shut as it grew is the one that reads no `G`:
+                // it releases nothing, and the front stops. Before any, nothing has changed.
+                return (cells > 0).then_some(Growth::Arrested { cells });
+            };
+            let g = g.to_si();
             // A `G` that is not a number says neither, and is not read as below the toughness. A
             // converged body cannot read one; this is the comparison failing on NaN, not a case.
             if g.is_nan() {

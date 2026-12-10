@@ -1755,6 +1755,12 @@ pub enum DomainSpec {
         /// `"mean-dilatation"`. See [`FormulationSpec`].
         #[serde(default, skip_serializing_if = "FormulationSpec::is_full")]
         formulation: FormulationSpec,
+        /// A crack on one of the body's faces, and the toughness it grows against. See
+        /// [`CrackSpec`].
+        ///
+        /// Absent, the body is whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crack: Option<CrackSpec>,
     },
     /// Incompressible flow on a staggered grid — `pantometry-fluid`'s `Channel`.
     ///
@@ -3588,6 +3594,7 @@ impl DomainSpec {
                 fatigue,
                 kinematics,
                 formulation,
+                crack,
             } => {
                 if cells.contains(&0) {
                     return Err(format!("{name}: a structure needs at least one element"));
@@ -3692,6 +3699,21 @@ impl DomainSpec {
                         Hold::Clamp => body.clamp(face),
                         Hold::Roller => body.roller(face),
                     }
+                }
+                // After `held`, because a crack holds its own face, and before the check that
+                // something is held, because that hold counts.
+                if let Some(c) = crack {
+                    let mut carried = Vec::new();
+                    if !plastic.is_empty() {
+                        carried.push("`plastic`");
+                    }
+                    if !creep.is_empty() {
+                        carried.push("`creep`");
+                    }
+                    if *kinematics == KinematicsSpec::Finite {
+                        carried.push("kinematics \"finite\"");
+                    }
+                    crack_body(&mut body, c, name, *cell_mm, held, &carried)?;
                 }
                 if body.free_dofs()
                     == body.node_counts().0 * body.node_counts().1 * body.node_counts().2 * 3
@@ -5024,6 +5046,198 @@ impl FormulationSpec {
     }
 }
 
+/// A crack on a face of a [`DomainSpec::Structure`], and the toughness it grows against.
+///
+/// ```json
+/// "crack": { "face": "z-min", "toward": "x", "length_mm": 1.0, "toughness_j_per_m2": 70.0 }
+/// ```
+///
+/// `pantometry-elastic`'s [`Block::crack`](pantometry::elastic::Block::crack). The face is a
+/// **symmetry plane** — the body is half of one symmetric about it — and the crack opens on it in
+/// mode I: the face is held as a roller from the crack's front on and let go behind it. It runs
+/// along `toward` from the face's low end, `length_mm` long and straight across the body's width.
+/// Its front stands on a line of nodes, so the length is a whole number of cells. It is written in
+/// millimetres so that the doubled grid `verify` builds has the same crack.
+///
+/// The body reads the **energy release rate** at the front by crack closure. It is among the
+/// body's readings in joules per square metre of the whole symmetric body's crack: what that body
+/// would give up per unit area if the crack grew. Given `toughness_j_per_m2`, the material's
+/// critical rate `G_c`, the crack **grows by Griffith's criterion** after every solve, at the build
+/// and after every window: while `G ≥ G_c` its front moves a cell and the body is solved again.
+/// What the growth released is the `fracture work` reading, and the ledger keeps it beside the
+/// work the loads put in. Absent, the crack stays as it is drawn and is only read.
+///
+/// The front moves a whole cell at a time, so it stops at the first node where `G < G_c`, up to a
+/// cell past where a front free to stop anywhere would.
+///
+/// # What stops a run
+///
+/// A front that reaches the last node it may stand at with `G` still at least `G_c` has **run
+/// through the body**. The run stops there, by name, with the length the crack reached. Whatever
+/// came after it would be read on a body that the library still solves as whole, joined by its
+/// last bonded cell. A solve that does not converge after a cell of growth stops the run as any
+/// structure that cannot be solved does. And a crack whose faces the solve has moved **through**
+/// the plane — a layer heated between clamps, a face pressed toward it — stops the run with how
+/// far: a shut crack presses its faces together, which this crack does not model, and the closing
+/// force and the opening, each reversed, would read the open crack's `G`.
+///
+/// # What is refused
+///
+/// - a `held` entry on the crack's own face: the crack holds that face itself, and a clamp there
+///   would also hold the crack's faces in their own plane, which is not a free crack;
+/// - a clamp on a face the crack's face meets, other than the far end along `toward`: at the
+///   mouth it pins the crack shut, and on a side the front ends at it adds its own force to the
+///   one that holds the front. A roller holds only its own face's normal, and is the plane-strain
+///   support across the width;
+/// - `plastic`, `creep` and kinematics `"finite"`: such a body releases energy that is not its
+///   elastic energy alone, so its `G` is not the quantity a toughness is compared with;
+/// - `toward` the face's own normal; a length that is not a positive whole number of cells, or that
+///   puts the front at the body's far edge;
+/// - a toughness that is not positive and finite.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrackSpec {
+    /// The face it opens on, a symmetry plane of the whole body.
+    pub face: FaceSpec,
+    /// The axis it runs along, from the face's low end.
+    pub toward: AxisSpec,
+    /// How long it is, in millimetres: a whole number of the structure's cells.
+    pub length_mm: f64,
+    /// The critical energy release rate it grows against, J/m². Absent, it does not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toughness_j_per_m2: Option<f64>,
+}
+
+/// Put `c` on `body`, a structure `name` of `cell_mm` cells held by `held`, or say why it cannot
+/// be. `carried` names the keys this body states that a crack's energy release rate cannot be
+/// read beside.
+fn crack_body(
+    body: &mut pantometry::elastic::Block,
+    c: &CrackSpec,
+    name: &str,
+    cell_mm: f64,
+    held: &[HeldSpec],
+    carried: &[&str],
+) -> Result<(), String> {
+    let site = format!("{name}/crack");
+    if !carried.is_empty() {
+        return Err(format!(
+            "{site}: a crack grows by the elastic energy its body releases, and a body with {} \
+             releases energy it does not hold elastically as well, so its energy release rate is \
+             not the quantity a toughness is compared with",
+            carried.join(" or ")
+        ));
+    }
+    if let Some(h) = held.iter().find(|h| h.face == c.face) {
+        return Err(format!(
+            "{site}: {} is also held, as a {}, and the crack holds that face itself: a roller \
+             from its front on and nothing behind it. Leave it out of `held`",
+            c.face.spelled(),
+            match h.how {
+                Hold::Clamp => "clamp",
+                Hold::Roller => "roller",
+            }
+        ));
+    }
+    // NaN spelled out rather than folded into a negated comparison.
+    if c.length_mm.is_nan() || c.length_mm <= 0.0 || c.length_mm.is_infinite() {
+        return Err(format!(
+            "{site}: length_mm must be positive and finite, got {}",
+            c.length_mm
+        ));
+    }
+    if let Some(t) = c.toughness_j_per_m2 {
+        if t.is_nan() || t <= 0.0 || t.is_infinite() {
+            return Err(format!(
+                "{site}: toughness_j_per_m2 must be positive and finite, got {t}"
+            ));
+        }
+    }
+    let (normal, _) = c.face.normal();
+    let (along, _) = c.toward.split();
+    // A clamp on a face the crack's face meets holds the edge they share along the crack's normal
+    // too: at the mouth it pins the crack shut, and on a side the front ends at it adds its force
+    // to the one that holds the front, which `energy_release_rate` reads. Only the far end along
+    // the crack, which the front never reaches, may be clamped.
+    if let Some(h) = held.iter().find(|h| {
+        let (axis, high) = h.face.normal();
+        h.how == Hold::Clamp && axis != normal && !(axis == along && high)
+    }) {
+        let (axis, _) = h.face.normal();
+        let which = if axis == along {
+            "its mouth, shutting it there"
+        } else {
+            "a side its front ends at, which adds its own force to the one that holds the front"
+        };
+        return Err(format!(
+            "{site}: {} is clamped, and it meets the crack's face at {which}. A roller there \
+             holds only that face's own normal",
+            h.face.spelled()
+        ));
+    }
+    // A length typed in millimetres over a cell typed in millimetres is a few ulps from the whole
+    // number it means — 0.3 / 0.1 is 2.9999999999999996 — and a length a person means as another
+    // is a visible fraction of a cell, so a part in a billion tells the two apart. A length under
+    // half a cell rounds to none and fails here too, since nothing is within a part in a billion
+    // of zero.
+    let cells = c.length_mm / cell_mm;
+    let whole = cells.round();
+    if (cells - whole).abs() > 1e-9 * whole {
+        return Err(format!(
+            "{site}: a crack's front stands on a line of nodes, so its length is a whole number \
+             of cells, and {} mm is {cells} cells of {cell_mm} mm",
+            c.length_mm
+        ));
+    }
+    let axis = ["x", "y", "z"];
+    if along == normal {
+        return Err(format!(
+            "{site}: a crack on {} runs in that face, and {} is the face's normal",
+            c.face.spelled(),
+            axis[along]
+        ));
+    }
+    let face = match c.face {
+        FaceSpec::XMin => pantometry::elastic::Face::XLow,
+        FaceSpec::XMax => pantometry::elastic::Face::XHigh,
+        FaceSpec::YMin => pantometry::elastic::Face::YLow,
+        FaceSpec::YMax => pantometry::elastic::Face::YHigh,
+        FaceSpec::ZMin => pantometry::elastic::Face::ZLow,
+        FaceSpec::ZMax => pantometry::elastic::Face::ZHigh,
+    };
+    let toward = match c.toward {
+        AxisSpec::X => pantometry::elastic::Axis::X,
+        AxisSpec::Y => pantometry::elastic::Axis::Y,
+        AxisSpec::Z => pantometry::elastic::Axis::Z,
+    };
+    if !body.crack(face, toward, whole as usize) {
+        let (nx, ny, nz) = body.elements();
+        return Err(format!(
+            "{site}: {} mm is {whole} cells, which puts the front at or past the body's far edge \
+             along {}, {} cells away: a crack through it",
+            c.length_mm,
+            axis[along],
+            [nx, ny, nz][along]
+        ));
+    }
+    Ok(())
+}
+
+/// The run's refusal of a structure whose crack the last solve shut, its faces moved through the
+/// plane they open on, by how far. See [`CrackSpec`].
+fn shut(body: &pantometry::elastic::Block, name: &str) -> Result<(), Violation> {
+    match body.crack_overlap() {
+        Some(through) => Err(Violation::at(
+            name,
+            "crack shut: its faces moved through the plane it opens on, into the half of the \
+             body across it, which a crack pressed together does not do and this one does not \
+             model; the most a node went through, m",
+            through.to_si(),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A face of a structure that is held, and how.
 ///
 /// ```json
@@ -5768,7 +5982,8 @@ pub struct ContactSpec {
     pub to: Option<[usize; 2]>,
 }
 
-/// Which direction a [`ContactSpec`]'s faces are normal to.
+/// An axis of the grid: the direction a [`ContactSpec`]'s faces are normal to, or the one a
+/// [`CrackSpec`] runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum AxisSpec {
@@ -7156,16 +7371,19 @@ impl World {
     /// solves first at the old strain and refuses there, so an input that only the new strain
     /// fails to solve has not been found.
     pub(crate) fn resolve_structures(&mut self) -> Result<(), Violation> {
-        let names: Vec<String> = self
+        let names: Vec<(String, Option<f64>)> = self
             .scene
             .domains
             .iter()
             .filter_map(|d| match d {
-                DomainSpec::Structure { name, .. } => Some(name.clone()),
+                DomainSpec::Structure { name, crack, .. } => Some((
+                    name.clone(),
+                    crack.as_ref().and_then(|c| c.toughness_j_per_m2),
+                )),
                 _ => None,
             })
             .collect();
-        for name in names {
+        for (name, toughness) in names {
             let Some(body) = self.sim.domain_as_mut::<pantometry::elastic::Block>(&name) else {
                 continue;
             };
@@ -7211,6 +7429,53 @@ impl World {
                     ),
                     body.residual(),
                 ));
+            }
+            // **A crack grows on the field it is loaded by**, so after the solve and before the
+            // stress is read: what is read past yield is the grown body's. `CrackSpec` refused
+            // every body whose `G` is not the elastic one, so `None` is a body this format did
+            // not expect, and is said rather than read as an arrest.
+            //
+            // **A shut crack stops the run, grown or not.** Its faces have gone through the plane
+            // into the other half, which no body does, and it reads no `G` at all, so a crack
+            // given no toughness would otherwise lose its reading without a word. Before growth,
+            // and after it, where a crack that shut as it grew arrested there.
+            shut(body, &name)?;
+            if let Some(gc) = toughness {
+                use pantometry::elastic::Growth;
+                match body.grow_crack(pantometry::elastic::EnergyReleaseRate::from_si(gc), 1e-10) {
+                    Some(Growth::Arrested { .. }) => {}
+                    Some(Growth::Severed { .. }) => {
+                        let length = body.crack_length().map_or(f64::NAN, |l| l.to_si());
+                        return Err(Violation::at(
+                            name.clone(),
+                            "crack run through the body: its front reached the last node it can \
+                             stand at with the energy release rate still at the toughness, and \
+                             what follows would be read on a body solved as whole; the crack \
+                             length reached, m",
+                            length,
+                        ));
+                    }
+                    // The library's contract, kept, and not a measured path: the tolerance is the
+                    // one the solve above just met, and no scene has been found whose next cell
+                    // fails it.
+                    Some(Growth::Unsolved { .. }) => {
+                        return Err(Violation::at(
+                            name.clone(),
+                            "equilibrium not reached after the crack grew a cell; the residual \
+                             it stopped at",
+                            body.residual(),
+                        ));
+                    }
+                    None => {
+                        return Err(Violation::at(
+                            name.clone(),
+                            "energy release rate unreadable on a solved, cracked body, so its \
+                             crack cannot be grown; the crack length, m",
+                            body.crack_length().map_or(f64::NAN, |l| l.to_si()),
+                        ));
+                    }
+                }
+                shut(body, &name)?;
             }
             // **How far past its yield the linear model was asked to take each element**, read from
             // the stress the solve just produced. An element's von Mises stress against its own

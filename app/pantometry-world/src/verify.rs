@@ -1550,6 +1550,7 @@ impl DomainSpec {
             fatigue,
             kinematics,
             formulation,
+            crack,
         } = self
         else {
             return self.clone();
@@ -1581,6 +1582,10 @@ impl DomainSpec {
             // any size.
             kinematics: *kinematics,
             formulation: *formulation,
+            // Millimetres and a toughness, neither of which is a grid: the same crack, its front on
+            // a node of the finer grid because a length of whole cells is twice as many of half
+            // the size.
+            crack: crack.clone(),
         }
     }
 
