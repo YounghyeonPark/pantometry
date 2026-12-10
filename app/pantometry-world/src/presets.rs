@@ -1,4 +1,4 @@
-//! The thirty-eight shipped scenes, offered as starting points.
+//! The thirty-nine shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,10 +20,10 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 35 524 bytes for all thirty-eight as committed, measured
-//! 2026-12-10 with `git ls-tree -l` and the new scene's 804 — a working copy can hold more, since
-//! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 34 720
-//! for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
+//! there is no disk to read a scene off. 37 137 bytes for all thirty-nine as committed, measured
+//! 2026-12-10 with `git ls-tree -l` and the new scene's 1 613 — a working copy can hold more, since
+//! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
+//! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
 //! 27 318.
 
@@ -73,8 +73,8 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
     ),
     (
         "mechanics",
-        "Bodies pulled far",
-        "rubber at finite strain, past where Hooke's law holds",
+        "Stretched and cracked",
+        "rubber past where Hooke's law holds, and a bond line its cure cracks",
     ),
     (
         "motors",
@@ -133,7 +133,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 38] = [
+pub const PRESETS: [Preset; 39] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -475,5 +475,14 @@ pub const PRESETS: [Preset; 38] = [
         files: &[],
         json: include_str!("../scenes/38-a-rubber-strip-pulled-far.json"),
         thumb: Some(include_bytes!("../thumbnails/38-a-rubber-strip-pulled-far.png")),
+    },
+    Preset {
+        file: "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json",
+        area: "mechanics",
+        title: "an epoxy bond line cooled from its cure cracks from 1 to 5.5 mm, and one half its size holds",
+        kinds: &["block", "structure"],
+        files: &[],
+        json: include_str!("../scenes/39-a-thick-bond-line-cracks-and-a-thin-one-holds.json"),
+        thumb: Some(include_bytes!("../thumbnails/39-a-thick-bond-line-cracks-and-a-thin-one-holds.png")),
     },
 ];

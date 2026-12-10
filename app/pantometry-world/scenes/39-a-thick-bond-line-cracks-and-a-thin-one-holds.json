@@ -1,0 +1,35 @@
+{
+  "title": "an epoxy bond line cooled from its cure cracks from 1 to 5.5 mm, and one half its size holds",
+  "duration_s": 1.0,
+  "frames": 1,
+  "materials": {
+    "epoxy": {
+      "name": "a brittle epoxy",
+      "density": 1200.0,
+      "thermal": { "conductivity": 0.2, "specific_heat": 1100.0, "expansion": 3.0e-5,
+                   "emissivity": 0.9 },
+      "mechanical": { "youngs_modulus": 3.0e9, "poisson_ratio": 0.35,
+                      "yield_strength": 8.0e7 }
+    }
+  },
+  "domains": [
+    { "kind": "block", "name": "thin heat", "cells": [48, 1, 4], "cell_mm": 0.0625,
+      "initial_c": 20.0, "material": "epoxy" },
+    { "kind": "structure", "name": "thin", "cells": [48, 1, 4], "cell_mm": 0.0625,
+      "material": "epoxy",
+      "held": [{ "face": "y-min", "as": "roller" }, { "face": "y-max", "as": "roller" },
+               { "face": "z-max", "as": "clamp" }],
+      "follows": "thin heat", "reference_c": 120.0,
+      "crack": { "face": "z-min", "toward": "x", "length_mm": 0.5,
+                 "toughness_j_per_m2": 70.0 } },
+    { "kind": "block", "name": "thick heat", "cells": [48, 1, 4], "cell_mm": 0.125,
+      "initial_c": 20.0, "material": "epoxy" },
+    { "kind": "structure", "name": "thick", "cells": [48, 1, 4], "cell_mm": 0.125,
+      "material": "epoxy",
+      "held": [{ "face": "y-min", "as": "roller" }, { "face": "y-max", "as": "roller" },
+               { "face": "z-max", "as": "clamp" }],
+      "follows": "thick heat", "reference_c": 120.0,
+      "crack": { "face": "z-min", "toward": "x", "length_mm": 1.0,
+                 "toughness_j_per_m2": 70.0 } }
+  ]
+}

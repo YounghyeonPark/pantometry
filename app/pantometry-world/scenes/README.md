@@ -1,9 +1,9 @@
 # Scenes
 
-Thirty-eight worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — thirty-seven of them
+Thirty-nine worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — thirty-eight of them
 one question at a time, and one that is actually a world. The count above this line used to read
 "twenty-seven of them ... and one", which is twenty-eight and was never the number of files in this
-directory; **twenty-four** state a single kind of domain and fourteen state more, so no split of them
+directory; **twenty-four** state a single kind of domain and fifteen state more, so no split of them
 into "one physics" and "a world" was ever going to be a count of anything. Nothing here is Rust: the
 physics, the resolution, the coupling and the run length are all in the file, and the same
 binary runs all of them.
@@ -20,7 +20,7 @@ pointing at a node the scene defines. It reports a parse failure as `file:line:c
 keys that were expected, which is what an editor puts a squiggle under. CI runs it over every
 scene, because it would otherwise be the one entry point nothing exercises.
 
-Every file carries a `format` number, and **absence means 1** — which is what all thirty-eight here
+Every file carries a `format` number, and **absence means 1** — which is what all thirty-nine here
 are: nothing has yet changed what an existing key means. A version this build cannot read is refused
 rather than half-run: `deny_unknown_fields` catches a key that was *added*, but not one whose
 meaning changed, and that is what the number is for.
@@ -37,7 +37,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 | `out.gltf` | The last frame as **surfaces** — a field's boundary, a body's sphere, with normals — for Blender, three.js or any glTF reader |
 | `out.usda` | The **whole run** as USD: geometry, colour and every domain's scalars, animated on a timeline, for usdview, Omniverse, Houdini or Maya |
 
-`.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-eight scenes have
+`.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-nine scenes have
 a domain with no field and no bodies, and for several the scalar *is* the result: `13` is about a
 winding whose resistance follows its own temperature, and it drew nothing at all. As a table it
 shows the feedback directly — 12.46 W at 25 °C rising to 16.01 W at 99 °C, with the resistance
@@ -66,7 +66,7 @@ simulation could not draw it. `pantometry_view::{html, svg, readings_csv, to_jso
 `pantometry_scene::capture` produces, and everything the table above describes is available to any
 program without going near a scene file.
 
-`.gltf` is the one that leaves this workspace. **Twenty-nine** of the thirty-eight scenes have geometry
+`.gltf` is the one that leaves this workspace. **Thirty** of the thirty-nine scenes have geometry
 to export — bodies, ray paths, a 3D field as its cell centres — and the other **nine** are
 **refused with a reason** rather than written as an empty scene: a 1D or 2D field is a graph, not
 something to put in a 3D viewer, and the message says which panel and why.
@@ -329,6 +329,18 @@ is found turned half a turn through its own rollers and stretched 7.27 times, th
 a pull — an equilibrium of what was stated, which the solve reaches because it does not follow the
 load from zero. The `kinematics` key on the structure says so where it is documented.
 
+## Crack — `pantometry-elastic`'s fracture
+
+| Scene | What it shows |
+| --- | --- |
+| `39-a-thick-bond-line-cracks-and-a-thin-one-holds` | Two **epoxy bond lines**, E 3 GPa and ν 0.35, cooled 100 K from their cure between clamped adherends, each the half of its layer above the mid-plane with a flaw there, against one toughness of **70 J/m²**. The same grid, 48 × 4 elements in plane strain, at two sizes: 0.5 mm of half-layer and 0.25 mm. The `crack` key on a structure is what grows them. The thick line's flaw reads 84.5 J/m² and **runs from 1 mm to 5.5 mm** of its 6, stopping at 68.6 J/m² with 72.7 a cell back; the thin line reads 42.2 and **holds**. `tests/scene.rs` holds Rice's strip, `G_ss = hσ²/(λ + 2μ)` with `σ = (3λ + 2μ)αΔT`, as a bound: 93.5 J/m² for the thick line, over every length its front crossed, and 46.7 for the thin one, below the toughness. Twice the thin line's `G` is the thick one's, exactly, so every length the thick front crossed is one the thin line could not have grown through. Griffith at the arrest: `G` below the toughness at the front and not a cell back. And what the growth released, against the `½GΔa·b` the front read over the 36 cells it crossed, summed by trapezoids, within `1e-3`, where it measured 5.6e-4. The exact scaling is not a closed form for `G` — a body scaled by two is the same arithmetic scaled, and a wrong prefactor would scale with it — and the prefactor is held to `1e-5` by `a_structure_cracks`, whose long crack in the same bond reads `G_ss` |
+
+**Thickness is the whole of the difference.** The two lines carry the same stress, since the
+cooling, the material and the clamps are the same, and their flaws are the same number of depths
+long. The energy the stress stores grows with the layer, so `G` does, and the thinner line cannot
+gather the energy a crack in it would need. That is the reason a thin bond line outlasts a thick
+one of the same adhesive, which a stress check cannot say: the stress is the same in both.
+
 ## Matter — `pantometry-molecular`
 
 | Scene | What it shows |
@@ -542,7 +554,7 @@ it is not an error estimate; `--deep`'s measured order is what tells the two apa
 ## Every one of them is run by CI
 
 A scene in this repository is a claim, and one that parses and then produces nonsense is worse
-than none at all. `tests/scene.rs` runs all thirty-eight on every commit and asserts one number each —
+than none at all. `tests/scene.rs` runs all thirty-nine on every commit and asserts one number each —
 chosen to be a property of the physics rather than of the file, so it would change if the
 library broke and not merely if the scene were edited. Adding a scene without a claim fails
 the test rather than passing quietly. CI also runs the real binary on the real files, which is

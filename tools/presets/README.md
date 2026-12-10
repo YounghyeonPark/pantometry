@@ -4,8 +4,8 @@
 
 | what | where | why it exists |
 | --- | --- | --- |
-| `presets.rs` | `app/pantometry-world/src/` | the thirty-eight shipped scenes, grouped by what they are a simulation of, with each scene's text embedded |
-| 33 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 157 KiB in total and 4.8 KiB each, as `make.py` prints them — 160 591 bytes on 2026-12-10, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
+| `presets.rs` | `app/pantometry-world/src/` | the thirty-nine shipped scenes, grouped by what they are a simulation of, with each scene's text embedded |
+| 34 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 163 KiB in total and 4.8 KiB each, as `make.py` prints them — 166 692 bytes on 2026-12-10, with scene 39, 160 591 earlier that day, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
 
 ```sh
 cargo build --release --bin pantometry --manifest-path app/Cargo.toml
@@ -122,7 +122,7 @@ pixels of 37 440, which is not a margin. It is 170 now.
 
 ## One group of tiles is the same picture, and the group that was a real defect is gone
 
-33 tiles, **31 distinct images**: `20`, `21` and `22` draw one image between them and nothing else
+34 tiles, **32 distinct images**: `20`, `21` and `22` draw one image between them and nothing else
 collides.
 
 **This paragraph said three groups and twenty-four distinct, and both were stale.** Measured by

@@ -110,7 +110,7 @@ fn unit_of(key: &str) -> &'static str {
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 25] = [
+    const SUFFIXES: [(&str, &str); 26] = [
         ("_per_s2", "m/s²"),
         ("_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
@@ -124,6 +124,8 @@ fn unit_of(key: &str) -> &'static str {
         // A creep law's: a strain rate, and an energy per mole.
         ("_per_s", "1/s"),
         ("kj_per_mol", "kJ/mol"),
+        // A crack's toughness, an energy per area of crack.
+        ("j_per_m2", "J/m²"),
         ("_nm", "nm"),
         ("_um", "µm"),
         ("_mm", "mm"),
@@ -1070,8 +1072,8 @@ pub fn pose_of(text: &str, name: &str) -> [f64; 3] {
 /// # The first write that creates rather than replaces
 ///
 /// [`set_number`] and [`set_text`] replace the bytes of a value that already exists, which is
-/// every edit the inspector makes to a domain's own fields. A position is different: **thirty-seven
-/// of the thirty-eight shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
+/// every edit the inspector makes to a domain's own fields. A position is different: **thirty-eight
+/// of the thirty-nine shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
 /// placed two busbars — so moving anything usually means writing a key that is not in the file. Three levels of it can be missing, and each is handled where it
 /// is found: the `at_m` array, the domain's entry, or the whole `poses` object.
 ///

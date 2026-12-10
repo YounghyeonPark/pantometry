@@ -479,7 +479,12 @@ pub enum Order {
 /// converge" — measured before this function existed. Keyed on the unit string because the
 /// celsius convention is itself keyed there: `Reading::value`'s documentation states it, so
 /// this is reading a contract rather than guessing from a name.
-fn representation_scale(unit: &str, magnitude: f64) -> f64 {
+///
+/// Public for the reason [`connected_bodies`] is: `tests/scene.rs` pins which shipped bodies the
+/// battery calls a lump, and a run that barely moved is skipped there by this function rather
+/// than by a second copy of it. The pin skipped only a run that did not move at all, and read a
+/// uniform block whose summed `mean` sits off its `peak` by rounding as a lump this battery passes.
+pub fn representation_scale(unit: &str, magnitude: f64) -> f64 {
     if unit == "C" {
         magnitude.max(273.15)
     } else {

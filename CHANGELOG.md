@@ -23,6 +23,26 @@ protects nothing.
 
 ### Added
 
+- **Scene 39, two bond lines cooled from their cure: the thick one cracks and the thin one holds.**
+  `39-a-thick-bond-line-cracks-and-a-thin-one-holds` is the first shipped scene with a `crack`: two
+  epoxy bond lines, the same grid at two sizes, cooled 100 K between clamped adherends against one
+  toughness of 70 J/m². The thick line's flaw reads 84.5 J/m² and runs from 1 mm to 5.5 mm,
+  stopping at 68.6; the thin one reads 42.2 and holds. `tests/scene.rs` holds every length the
+  thick front crossed under Rice's strip, `G_ss = hσ²/(λ + 2μ)`; the thin line exactly the thick
+  one scaled, so its own `G_ss`, 46.7 J/m² and below the toughness, bounds it; Griffith at the
+  arrest; and the release against the `G` the front crossed, by trapezoids, within 1e-3 where it
+  measured 5.6e-4. The scaling is not a closed form for `G`, and the scene's arm says so. The
+  pinned lump walk skipped a run that did not move where `verify` skips one that barely moved, and
+  read the two uniform blocks under the bond lines as lumps the battery passes: it now asks
+  `verify::representation_scale`, public for it, and pins what it skips. The area *Bodies pulled
+  far* is *Stretched and cracked* now, with both scenes in it. The editor labelled a crack's
+  `toughness_j_per_m2` with no unit, on the settings form and a sweep's axis, since the key
+  arrived: `a_rate_is_labelled_as_a_rate` walks the shipped scenes, and none had a crack until
+  this one. It reads `J/m²` now. Its arrival added `thick/residual`
+  and `thin/residual` to the pinned solver diagnostics, fourteen pairs to sixteen, and three
+  answers, `crack length`, `energy release rate` and `fracture work`, 91 pairs to 94; and moved
+  every count of the scenes, thirty-eight to thirty-nine, the tiles 33 to 34 and 32 of them
+  distinct, the glTF numerator 29 to 30, and the scenes of more than one kind fourteen to fifteen.
 - **A structure can carry a crack: the scene key `crack`, and a crack pushed shut is no longer
   read as an open one.** `"crack": { "face", "toward", "length_mm", "toughness_j_per_m2" }` puts
   `Block::crack` on a structure's symmetry plane, `length_mm` a whole number of cells so the grid

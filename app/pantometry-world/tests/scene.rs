@@ -854,6 +854,9 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // Which shipped scenes solve a field on a grid and answer it as a lump, collected as the
     // walk goes and pinned below. See `verify::UNIFORM_FIELD` for the measurement and the corpus.
     let mut flat: Vec<String> = Vec::new();
+    // And which ones that walk skips as not having moved, pinned beside it: a skip with no count
+    // is how a heater that stopped heating would leave the walk without a word.
+    let mut still: Vec<String> = Vec::new();
     // Every `(label, unit)` any shipped scene reports, collected as the walk goes and pinned
     // below, and beside it which `(domain, label)` pairs the domains themselves called statements
     // about the solve. See `Domain::diagnostics`.
@@ -4334,6 +4337,254 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 close("strain energy", w * volume, w * volume, rel);
                 close("strain energy", work * volume, work * volume, rel);
             }
+            // Two bond lines of one epoxy, cooled 100 K from its cure between clamped adherends,
+            // each the half of its layer above the mid-plane with a 1 mm-scale flaw there: the
+            // same grid, 48 × 4 elements in plane strain, at two sizes, 0.125 mm and 0.0625 mm a
+            // cell. Both against one toughness, 70 J/m². The thick one cracks and the thin one
+            // holds, and **thickness is the whole of the difference**: the same cooling, the same
+            // stress, the same flaw in depths.
+            //
+            // Held here:
+            //
+            // ```text
+            //   G ≤ G_ss = h σ² / (λ + 2μ),  σ = (3λ + 2μ) α ΔT   Rice's strip, a bound short of it
+            //   G(front) < G_c ≤ G(front − 1 cell)                Griffith, where it arrested
+            //   released ≈ Σ ½ G Δa b                             the energy the front crossed
+            //   G(2·body, a) = 2·G(body, a)                       nothing in the cell's units is fixed
+            // ```
+            //
+            // The first is the long crack's `G` and an upper bound here, since a short flaw and a
+            // front near a free end both read less. Every length the thick front crossed is held
+            // under it, so by the last line so is every such length of the thin line, whose
+            // `G_ss`, 46.7 J/m², is below the toughness: **no crack in it can grow**, which is
+            // what holding means. The bound pins `G`'s prefactor only to some 10%, and the release
+            // to a tenth of a percent, against the energy the body lost rather than the closed
+            // form; the closed form holds it to `1e-5` in `a_structure_cracks`, whose long crack
+            // in the same bond reads `G_ss` through the same scene keys.
+            //
+            // The last line is **not** a closed form for `G`. Every term of the solve and of the
+            // crack closure carries the cell size to a power of its own, so a body scaled by two
+            // is the same arithmetic scaled, to the bit — and so would be a `G` with a wrong
+            // prefactor, read at the wrong node, or missing its `½`. What it catches is a length
+            // written into the code as a number: an absolute tolerance, a fixed penalty, a
+            // hard-coded size.
+            "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json" => {
+                let block = |n: &str| {
+                    world
+                        .simulation()
+                        .domain_as::<pantometry::elastic::Block>(n)
+                        .unwrap_or_else(|| panic!("{name}: {n} is a block"))
+                };
+                let (thick, thin) = (block("thick"), block("thin"));
+                for (n, b) in [("thick", thick), ("thin", thin)] {
+                    assert!(
+                        b.refusal().is_none(),
+                        "{name}: {n} was refused: {:?}",
+                        b.refusal()
+                    );
+                }
+                let reading = |domain: &str, label: &str| {
+                    last.readings
+                        .iter()
+                        .find(|r| r.domain == domain && r.label == label)
+                        .unwrap_or_else(|| panic!("{name}: no {label} reading on {domain}"))
+                        .value
+                };
+                // **Every constant from the scene's own text**, so an edit to the file is read
+                // here rather than checked against a copy of what it used to say.
+                let v: serde_json::Value = serde_json::from_str(&text).expect("the scene's JSON");
+                let number = |x: &serde_json::Value, what: &str| {
+                    x.as_f64()
+                        .unwrap_or_else(|| panic!("{name}: no number at {what}"))
+                };
+                let entry = |n: &str| {
+                    v["domains"]
+                        .as_array()
+                        .expect("domains")
+                        .iter()
+                        .find(|d| d["name"] == n)
+                        .unwrap_or_else(|| panic!("{name}: no domain {n}"))
+                        .clone()
+                };
+                let epoxy = &v["materials"]["epoxy"];
+                let e = number(&epoxy["mechanical"]["youngs_modulus"], "E");
+                let nu = number(&epoxy["mechanical"]["poisson_ratio"], "nu");
+                let alpha = number(&epoxy["thermal"]["expansion"], "alpha");
+                let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+                let mu = e / (2.0 * (1.0 + nu));
+                // One line's side of a cell in metres, its depth in cells, its flaw in cells,
+                // its toughness, and the stress its cooling leaves ahead of a long crack.
+                let line = |n: &str| {
+                    let s = entry(n);
+                    let heat = entry(s["follows"].as_str().expect("follows a block"));
+                    let cell_mm = number(&s["cell_mm"], "cell_mm");
+                    let cooled = number(&s["reference_c"], "reference_c")
+                        - number(&heat["initial_c"], "initial_c");
+                    let flaw = number(&s["crack"]["length_mm"], "length_mm") / cell_mm;
+                    assert_eq!(flaw, flaw.round(), "{name}: {n}'s flaw is not whole cells");
+                    (
+                        cell_mm * 1e-3,
+                        number(&s["cells"][2], "depth"),
+                        flaw as usize,
+                        number(&s["crack"]["toughness_j_per_m2"], "toughness"),
+                        (3.0 * lambda + 2.0 * mu) * alpha * cooled,
+                    )
+                };
+                let (big, big_depth, flaw, toughness, sigma) = line("thick");
+                let (small, small_depth, thin_flaw, thin_toughness, thin_sigma) = line("thin");
+                // The comparison is of two sizes of one thing: the same depth and flaw in
+                // cells, the same toughness and the same stress.
+                assert_eq!(
+                    (big_depth, flaw, toughness, sigma),
+                    (small_depth, thin_flaw, thin_toughness, thin_sigma),
+                    "{name}: the two lines differ in more than their size"
+                );
+                let steady = |cell_m: f64| big_depth * cell_m * sigma * sigma / (lambda + 2.0 * mu);
+                // `G` of a copy of `body` cracked `cells` long, solved as the scene solves it.
+                let g_at = |body: &pantometry::elastic::Block, cells: usize| {
+                    let mut b = body.clone();
+                    assert!(b.crack(
+                        pantometry::elastic::Face::ZLow,
+                        pantometry::elastic::Axis::X,
+                        cells
+                    ));
+                    assert!(b.solve(1e-10), "{name}: {:?}", b.refusal());
+                    b.energy_release_rate()
+                        .unwrap_or_else(|| panic!("{name}: no G at {cells} cells"))
+                        .to_si()
+                };
+                let cells = |b: &pantometry::elastic::Block, cell_m: f64| {
+                    let c = b.crack_length().expect("a crack").to_si() / cell_m;
+                    assert_eq!(c, c.round(), "{name}: a crack a fraction of a cell long");
+                    c as usize
+                };
+
+                // **The thin line holds**, and could not have done otherwise. The first assertion
+                // is of the file, not of the code: that it states a thin line below its toughness.
+                let held = reading("thin", "energy release rate");
+                println!(
+                    "  {name}: thin G {held:.4} J/m², its G_ss {:.4}, G_c {toughness}",
+                    steady(small)
+                );
+                assert!(
+                    steady(small) < toughness,
+                    "{name}: the thin line's G_ss {} reaches the toughness",
+                    steady(small)
+                );
+                assert!(
+                    held < steady(small),
+                    "{name}: the thin line reads {held} past its own G_ss {}",
+                    steady(small)
+                );
+                assert_eq!(
+                    cells(thin, small),
+                    flaw,
+                    "{name}: the thin line's crack moved"
+                );
+                assert_eq!(
+                    reading("thin", "fracture work"),
+                    0.0,
+                    "{name}: the thin line booked fracture work"
+                );
+
+                // **The thick line cracks**: its flaw past the toughness, its front stopped short
+                // of the far edge, and where Griffith says.
+                let front = cells(thick, big);
+                let g = reading("thick", "energy release rate");
+                assert_eq!(
+                    g,
+                    thick.energy_release_rate().expect("a G").to_si(),
+                    "{name}: the reading is not the body's G"
+                );
+                let started = g_at(thick, flaw);
+                let back = g_at(thick, front - 1);
+                println!(
+                    "  {name}: thick flaw G {started:.4}, ran {flaw} -> {front} cells, \
+                     G {back:.4} a cell back and {g:.4} at the front, G_ss {:.4}",
+                    steady(big)
+                );
+                assert!(
+                    started >= toughness,
+                    "{name}: the thick flaw reads {started}, short of {toughness}"
+                );
+                assert!(
+                    started < steady(big),
+                    "{name}: the thick flaw reads {started} past G_ss {}",
+                    steady(big)
+                );
+                assert!(
+                    flaw < front && front < 47,
+                    "{name}: the thick crack did not grow and stop: {front} cells"
+                );
+                assert!(g < toughness, "{name}: arrested at G {g} >= {toughness}");
+                assert!(
+                    back >= toughness,
+                    "{name}: a cell back G {back} < {toughness}: it should have stopped there"
+                );
+
+                // **The copies are the scene's bodies.** Every check above and below that reads a
+                // copy cracked again and solved from scratch rests on its `G` being the one the
+                // scene read off its own body, grown a cell at a time; so where the two meet,
+                // at the thick front and the thin flaw, they are held together. Measured equal;
+                // `1e-8` is a hundred times the `1e-10` either solve stops at.
+                for (n, copy, own) in [
+                    ("thick", g_at(thick, front), g),
+                    ("thin", g_at(thin, flaw), held),
+                ] {
+                    println!(
+                        "  {name}: {n} copy G {copy:.12} against the scene's {own:.12} ({:+.2e})",
+                        copy / own - 1.0
+                    );
+                    assert!(
+                        (copy - own).abs() <= 1e-8 * own,
+                        "{name}: a copy of {n} reads G {copy} where the scene read {own}"
+                    );
+                }
+
+                // **The scaling**, exact: a power of two scales every term without rounding.
+                for a in [flaw, front - 1, front] {
+                    let (gt, gs) = (g_at(thick, a), g_at(thin, a));
+                    assert_eq!(
+                        gt,
+                        2.0 * gs,
+                        "{name}: at {a} cells the thick line is not the thin one scaled"
+                    );
+                }
+
+                // **Every length the front crossed, under the bound**, and with the scaling every
+                // such length of the thin line under its own, which is below the toughness.
+                let crossed: Vec<f64> = (flaw..=front).map(|a| g_at(thick, a)).collect();
+                for (a, g) in (flaw..).zip(&crossed) {
+                    assert!(
+                        *g < steady(big),
+                        "{name}: at {a} cells the thick line reads {g} past its G_ss {}",
+                        steady(big)
+                    );
+                }
+
+                // **And what the growth released** is the `G` the front read over the cells it
+                // crossed, `½ G Δa b` a cell for this half. A cell's release is the energy between
+                // the front at its two ends, so the sum is by trapezoids: by the `G` at each cell's
+                // start alone it measured 1.93e-3 low, the end term of a falling `G`, and by
+                // trapezoids 5.6e-4 high, which is what is left of crack closure's own first order
+                // in the cell — `a_structure_cracks` measured 5.5e-4 on the same grid at another
+                // toughness. Held to `1e-3`, under twice that: a `G` whose prefactor were off by
+                // a tenth of a percent would leave it.
+                let cell = 0.5 * big * big;
+                let predicted: f64 = crossed[..crossed.len() - 1].iter().map(|g| g * cell).sum();
+                let trapezoid: f64 = crossed.windows(2).map(|w| 0.5 * (w[0] + w[1]) * cell).sum();
+                let released = reading("thick", "fracture work");
+                println!(
+                    "  {name}: released {released:.6e} J, Σ ½GΔa·b {predicted:.6e} J ({:+.2e}), \
+                     by trapezoids {trapezoid:.6e} J ({:+.2e})",
+                    released / predicted - 1.0,
+                    released / trapezoid - 1.0
+                );
+                assert!(
+                    (released - trapezoid).abs() <= 1e-3 * trapezoid,
+                    "{name}: released {released} J where the G it crossed says {trapezoid}"
+                );
+            }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
         }
 
@@ -4373,8 +4624,17 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             let Some((lo, hi)) = span.get(&(peak.domain.clone(), peak.unit)) else {
                 continue;
             };
+            // A run that barely moved has no flatness to judge, and `verify` skips it below a
+            // billionth of the scale its rounding lives on: here too, through its function. This
+            // said `travel <= 0.0`, and scene 39's two blocks, held at 20 °C by design, read as
+            // lumps the battery passes — the span is over every celsius reading, and a `mean`
+            // summed over the cells sits off the `peak` beside it by its rounding.
             let travel = hi - lo;
-            if travel <= 0.0 {
+            if travel
+                <= pantometry_world::verify::representation_scale(peak.unit, peak.value.abs())
+                    * 1e-9
+            {
+                still.push(format!("{name}/{}", peak.domain));
                 continue;
             }
             let mine: Vec<&(String, usize, f64)> = bodies
@@ -4433,7 +4693,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **89** labels the thirty-eight scenes emit, so a new one fails here and has to be decided
+    // **94** labels the thirty-nine scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -4447,7 +4707,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // iterate — under a heading that says "what moved is discretisation". It also measured the
     // residual "converging" at order **-0.77**, in a column beside four real ones.
     //
-    // The five are a residual (17, 25, 38), a divergence a projection removes (26), a `div B` a Yee
+    // The five are a residual (17, 25, 37, 38, 39), a divergence a projection removes (26), a `div B` a Yee
     // grid preserves (27), a wavefunction norm (28), and a cell Reynolds number (26). Each has a
     // value the solver holds it at, so what it reads says nothing about the answer. The near
     // misses are worth naming: `invariant` (27) is the *energy* an FDTD scheme conserves — a
@@ -4487,6 +4747,9 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "stress/residual",
             // Scene 38's strip: the same `Block`, so the same residual, under another name.
             "strip/residual",
+            // Scene 39's two bond lines, the same again.
+            "thick/residual",
+            "thin/residual",
         ],
         "a domain started or stopped reporting a solver diagnostic"
     );
@@ -4537,6 +4800,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "bonds []",
             "cleared [mg]",
             "coldest [C]",
+            "crack length [m]",
             "creep work [J]",
             "current [A]",
             "delivered [g]",
@@ -4547,10 +4811,12 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "electrostatic [kcal/mol]",
             "energy [J]",
             "energy [kcal/mol]",
+            "energy release rate [J/m²]",
             "fat [mg/L]",
             "field energy [J]",
             "flow [g/s]",
             "formal charge [e]",
+            "fracture work [J]",
             "free strain []",
             "generated [J]",
             "heavy atoms []",
@@ -4644,6 +4910,17 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "37-the-same-module-switched-on-and-off.json/module",
         ],
         "the set of scenes whose grid is not carrying the answer has changed"
+    );
+    // **What that walk did not judge**, because nothing in it moved: scene 39's two blocks, held
+    // at the room by design so that the bond lines above them cool from their cure uniformly.
+    still.sort();
+    assert_eq!(
+        still,
+        [
+            "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json/thick heat",
+            "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json/thin heat",
+        ],
+        "a field the lump walk reads stopped moving, or started"
     );
 }
 
