@@ -23,6 +23,27 @@ protects nothing.
 
 ### Added
 
+- **A crack, and the energy its growth releases: `Block::crack`, `Block::crack_length` and
+  `Block::energy_release_rate`, returning the new `EnergyReleaseRate` in J/m².** Fracture is
+  linear-elastic and runs along a plane of the grid. `crack(face, toward, length)` takes the face
+  as the symmetry plane of a body cracked in mode I, holds it as a roller from the front on and
+  lets it go behind; `energy_release_rate` reads `G` for the whole body by crack closure in one
+  solve. It is `None` where it is not the quantity a toughness is compared with: no crack, an
+  unconverged solve, a face no longer held as the crack holds it (a mouth clamped shut, a moved
+  crack not yet solved), or a finite, yielding or creeping body. Checked against a strip pulled
+  open ahead of a long crack, `G = (λ+2μ)δ²/h`, which the grid meets exactly because the field at
+  the front only moves with it: within `6.2e-11` at ν 0.3, by crack closure and by the energy one
+  cell of growth gives up alike, laid two ways so that the crack's normal, its direction and its
+  width each come from different axes. Against a double cantilever beam, whose `d√G/da` is short
+  of beam theory by exactly what a bilinear column's parasitic shear predicts, `1 − (1 +
+  1/(2n²))^(−½)`, within 0.33% at two, four and eight cells through an arm. And against the
+  definition: closure is short of the energy one cell of growth releases by 4.6%, 2.3% and 1.2%,
+  first order, since away from a steady state the opening behind the front is not the one the
+  front will have. Review found that nothing pinned where the front was — a crack a cell longer
+  than asked for, read there, passed all three closed forms — and that the strip ran only one
+  orientation; the strip now asserts the front shut and the row behind it open, and runs rotated.
+  22 sabotages, each failing exactly the tests it names.
+
 - **Scene 38, a rubber strip pulled far: the first shipped scene whose body is not small-strain.**
   `38-a-rubber-strip-pulled-far` is a strip of rubber, E 2 MPa and ν 0.499, pulled by a dead load
   of half its modulus under `"kinematics": "finite"` and `"formulation": "mean-dilatation"`. It

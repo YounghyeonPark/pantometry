@@ -57,7 +57,11 @@
 //! # What is deliberately not here
 //!
 //! A [`Block`] is small strain by default, which is the regime the closed forms above live in. No
-//! contact, no fracture. **Large deformation** is [`NeoHookean`] at one material point — the
+//! contact. **Fracture** is linear-elastic and runs along a plane of the grid: [`Block::crack`]
+//! lets go of a symmetry plane behind a straight front, and [`Block::energy_release_rate`] reads by
+//! crack closure what the crack's growth would release — checked against a strip pulled open ahead
+//! of a long crack, which the grid meets exactly, and a double cantilever beam, whose slope
+//! converges to beam theory at second order. **Large deformation** is [`NeoHookean`] at one material point — the
 //! compressible neo-Hookean solid from the same `λ` and `μ`, right at any rotation and checked
 //! against rigid rotation, uniaxial strain, equal stretch and simple shear — and a body of it is
 //! [`Block::set_kinematics`] with [`Kinematics::Finite`]: total Lagrangian, solved by dynamic
@@ -119,6 +123,13 @@ pub use finite::NeoHookean;
 pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;
 pub use waves::{Axis, Waves};
+
+/// An energy release rate or a toughness, in joules per square metre of crack: what
+/// [`Block::energy_release_rate`] reads. The dimension is a force per length, and the units crate's
+/// name for it is a spring's `Stiffness`, which would say the wrong thing here; so it is defined
+/// the way `pantometry-acoustic` defines its `Impedance`. Build one with
+/// `EnergyReleaseRate::from_si`.
+pub type EnergyReleaseRate = pantometry_units::Qty<0, 1, -2, 0, 0, 0, 0>;
 
 /// A linear elastic material.
 ///

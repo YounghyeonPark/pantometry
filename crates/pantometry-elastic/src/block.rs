@@ -10,6 +10,7 @@ use crate::element::{
 };
 use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
+mod crack;
 mod large;
 pub use large::Kinematics;
 
@@ -201,6 +202,8 @@ pub struct Block {
     /// Why the last finite solve stopped short, and how far toward its loads it had got, when it
     /// was not the budget. See [`Block::refusal`].
     stopped: Option<(f64, large::Stop)>,
+    /// Where the crack [`crack`](Block::crack) opened is, if one did.
+    crack: Option<crack::Crack>,
     saved: Option<Box<Saved>>,
 }
 
@@ -226,6 +229,8 @@ struct Saved {
     work: Vec<[f64; 2]>,
     /// An input like `load`, and put back with it.
     temperature: Vec<f64>,
+    /// A hold like `held`, and put back with it: the crack it describes is in `held`.
+    crack: Option<crack::Crack>,
 }
 
 /// What one pass of the inelastic solve lands on: the plastic and creep states at every Gauss
@@ -285,6 +290,7 @@ impl Block {
             residual: f64::INFINITY,
             converged: false,
             stopped: None,
+            crack: None,
             saved: None,
         }
     }
@@ -2211,6 +2217,7 @@ impl Domain for Block {
             creep_work: self.creep_work,
             work: self.work.clone(),
             temperature: self.temperature.clone(),
+            crack: self.crack,
         }));
     }
 
@@ -2227,6 +2234,7 @@ impl Domain for Block {
             self.creep_work = s.creep_work;
             self.work = s.work;
             self.temperature = s.temperature;
+            self.crack = s.crack;
             // A yield strength given after the checkpoint is a property of the body, not of its
             // state, and is kept; the history it needs starts at nothing.
             if self.can_flow() && self.plastic.is_empty() {
