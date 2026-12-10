@@ -61,7 +61,10 @@
 //! lets go of a symmetry plane behind a straight front, and [`Block::energy_release_rate`] reads by
 //! crack closure what the crack's growth would release — checked against a strip pulled open ahead
 //! of a long crack, which the grid meets exactly, and a double cantilever beam, whose slope
-//! converges to beam theory at second order. **Large deformation** is [`NeoHookean`] at one material point — the
+//! converges to beam theory at second order. [`Block::grow_crack`] grows it by Griffith's
+//! criterion, a cell at a time while that is at least a toughness, and books what it released —
+//! checked against an arm held at a turn, whose crack arrests where beam theory says, and an arm
+//! under a dead load, whose crack runs through. **Large deformation** is [`NeoHookean`] at one material point — the
 //! compressible neo-Hookean solid from the same `λ` and `μ`, right at any rotation and checked
 //! against rigid rotation, uniaxial strain, equal stretch and simple shear — and a body of it is
 //! [`Block::set_kinematics`] with [`Kinematics::Finite`]: total Lagrangian, solved by dynamic
@@ -115,7 +118,7 @@ mod plastic;
 mod stress;
 mod waves;
 
-pub use block::{Block, Face, Kinematics};
+pub use block::{Block, Face, Growth, Kinematics};
 pub use creep::Creep;
 pub use element::Formulation;
 pub use fatigue::EnergyLife;

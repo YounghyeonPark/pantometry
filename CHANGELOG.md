@@ -23,6 +23,24 @@ protects nothing.
 
 ### Added
 
+- **A crack grown by Griffith's criterion: `Block::grow_crack`, returning the new `Growth`, and
+  `Block::fracture_work`.** While the energy release rate at the front is at least a toughness
+  `G_c`, the front moves a cell and the body is solved again; the answer says whether it
+  **arrested**, was **severed** at the last node it may stand at, or stopped on a solve that did
+  not converge, and how many cells it moved. What each cell released — the applied loads' work
+  through it less the strain energy gained — is booked as fracture work, in the ledger and the
+  readings, so `work_in` stays what the loads put in: at a fixed grip, growth would otherwise have
+  booked the strain energy it released as work taken back out. Checked in
+  `tests/a_crack_grows.rs` against the Rice strip, whose `G` does not depend on the crack (a
+  toughness `1e-6` above it moves nothing, `1e-6` below it runs until the far end's decay takes a
+  millionth off, and releases between `G_c` and `G`); an arm of a double cantilever beam held at
+  a fixed turn, whose growth is stable and whose nine arrests each sit at the first node past
+  beam theory's front, with the bilinear stiffening and a root shift of `6^(−1/4) h` from a beam
+  on a Winkler foundation; the same arm under a dead load, which runs through and releases
+  exactly the strain energy it gained; and a strip opened by its own shrinkage. Review found the
+  booking counting a stress-free strain as a load doing work, which booked three times what a
+  crack opened by shrinkage released, and a failed solve mid-growth returning the same `None` as
+  a refusal that changed nothing. 16 sabotages.
 - **A crack, and the energy its growth releases: `Block::crack`, `Block::crack_length` and
   `Block::energy_release_rate`, returning the new `EnergyReleaseRate` in J/m².** Fracture is
   linear-elastic and runs along a plane of the grid. `crack(face, toward, length)` takes the face

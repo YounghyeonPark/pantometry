@@ -25,7 +25,7 @@
 
 use super::Block;
 use crate::{Axis, EnergyReleaseRate, Face};
-use pantometry_units::Length;
+use pantometry_units::{Energy, Length};
 
 /// Where a crack is: the face it opens on, the axis it runs along, and how many cells of that
 /// face, from its low end, are cracked.
@@ -142,4 +142,108 @@ impl Block {
         let width = counts[3 - axis - along] as f64 * self.dx;
         Some(EnergyReleaseRate::from_si(released / (self.dx * width)))
     }
+
+    /// Grow the crack by Griffith's criterion: while the [energy release
+    /// rate](Block::energy_release_rate) at its front is at least `toughness`, the critical
+    /// energy release rate `G_c` of the material it runs through, move the front one cell and
+    /// [solve](Block::solve) again to `tolerance`, at the loads and holds the body has.
+    ///
+    /// Whether it stops is the loading's as much as the crack's. Held at a fixed opening, `G`
+    /// rises with the crack more slowly than under a dead load — always — and in a specimen like
+    /// the double cantilever beam it falls, so the front **arrests** where `G` drops below `G_c`:
+    /// growth that is stable, and that goes on only as the opening is increased. Under a dead load
+    /// `G` usually rises with the crack, and once it reaches `G_c` the front runs until the body is
+    /// **severed**. A strip pulled open ahead of a long crack is the case between, where `G` does
+    /// not depend on the crack's length at all.
+    ///
+    /// The front moves a whole cell at a time, so it stops at the first node where `G < G_c`, which
+    /// is up to a cell past where a front free to stop anywhere would: the grid's length is known
+    /// to a cell, and to crack closure's own first-order error in `G` besides, where that is not
+    /// exact. What each cell of growth releases — the work the applied loads did through it
+    /// less the strain energy gained, which at a fixed opening is all strain energy lost — is
+    /// booked as [`fracture_work`](Block::fracture_work), so that [`work_in`](Block::work_in)
+    /// stays what the loads put in. Only growth here is booked so: a crack made longer by
+    /// [`crack`](Block::crack) and solved is a change of holds like any other, whose solve books
+    /// the strain energy it changed as work taken in.
+    ///
+    /// `None`, and nothing changed, for a `toughness` that is not positive and finite, and for a
+    /// body whose [`energy_release_rate`](Block::energy_release_rate) is `None` — it must be
+    /// solved, cracked and elastic, at small strain, to start. A solve that does not converge after
+    /// a cell of growth is [`Growth::Unsolved`]: the front has moved, the body is not
+    /// [converged](Block::converged), and what that cell released is not booked — its solve's
+    /// change of strain energy is in `work_in`, as any solve's is.
+    pub fn grow_crack(&mut self, toughness: EnergyReleaseRate, tolerance: f64) -> Option<Growth> {
+        let toughness = toughness.to_si();
+        if !(toughness > 0.0 && toughness.is_finite()) {
+            return None;
+        }
+        let mut cells = 0;
+        loop {
+            let g = self.energy_release_rate()?.to_si();
+            // A `G` that is not a number says neither, and is not read as below the toughness. A
+            // converged body cannot read one; this is the comparison failing on NaN, not a case.
+            if g.is_nan() {
+                return None;
+            }
+            if g < toughness {
+                return Some(Growth::Arrested { cells });
+            }
+            let c = self.crack.expect("a body with a G has a crack");
+            let before = self.u.clone();
+            let held = self.strain_energy().to_si();
+            if !self.crack(c.face, c.toward, c.length + 1) {
+                return Some(Growth::Severed { cells });
+            }
+            cells += 1;
+            if !self.solve(tolerance) {
+                return Some(Growth::Unsolved { cells });
+            }
+            // The loads are dead through the step, so what they did is themselves against the
+            // displacement they moved through; a held component does not move. A stress-free
+            // strain is not among them: it is no force anybody applied, and its energy is already
+            // in `strain_energy`, which subtracts it — counting it here as well booked, in a strip
+            // pulled open by its own shrinkage, energy nothing had put in.
+            let done: f64 = (0..self.u.len())
+                .map(|d| self.load[d] * (self.u[d] - before[d]))
+                .sum();
+            let released = done - (self.strain_energy().to_si() - held);
+            // `solve` booked the strain energy gained as work taken in; the rest of the work is the
+            // crack's.
+            self.received += released;
+            self.fractured += released;
+        }
+    }
+
+    /// The energy the crack's growth by [`grow_crack`](Block::grow_crack) has released, in joules:
+    /// this block's, as [`strain_energy`](Block::strain_energy) is, so a whole symmetric body has
+    /// released twice it. It is what a toughness turned into new crack, and with the strain energy
+    /// the body holds it makes up [`work_in`](Block::work_in).
+    pub fn fracture_work(&self) -> Energy {
+        Energy::from_si(self.fractured)
+    }
+}
+
+/// What [`grow_crack`](Block::grow_crack) did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Growth {
+    /// The front stopped where the energy release rate fell below the toughness, `cells` cells
+    /// on from where it was — none, if it was below it already.
+    Arrested {
+        /// How many cells the front moved.
+        cells: usize,
+    },
+    /// The front reached the last node it may stand at with the energy release rate still at
+    /// least the toughness: the body comes apart. It is left there, the last cell bonded and
+    /// carrying the load, because nothing here opens it: whatever reads the body after this is
+    /// reading one that is no longer whole.
+    Severed {
+        /// How many cells the front moved.
+        cells: usize,
+    },
+    /// The solve after the front's last move did not converge: it has moved `cells` cells, the
+    /// last of them unsolved and unbooked.
+    Unsolved {
+        /// How many cells the front moved, the unsolved one among them.
+        cells: usize,
+    },
 }

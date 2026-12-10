@@ -11,6 +11,7 @@ use crate::element::{
 use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
 mod crack;
+pub use crack::Growth;
 mod large;
 pub use large::Kinematics;
 
@@ -204,6 +205,9 @@ pub struct Block {
     stopped: Option<(f64, large::Stop)>,
     /// Where the crack [`crack`](Block::crack) opened is, if one did.
     crack: Option<crack::Crack>,
+    /// The energy the crack's growth by [`grow_crack`](Block::grow_crack) released, in joules:
+    /// work the loads did and strain energy the body gave up, that it no longer holds.
+    fractured: f64,
     saved: Option<Box<Saved>>,
 }
 
@@ -231,6 +235,8 @@ struct Saved {
     temperature: Vec<f64>,
     /// A hold like `held`, and put back with it: the crack it describes is in `held`.
     crack: Option<crack::Crack>,
+    /// And what its growth released, which is history as `dissipated` is.
+    fractured: f64,
 }
 
 /// What one pass of the inelastic solve lands on: the plastic and creep states at every Gauss
@@ -291,6 +297,7 @@ impl Block {
             converged: false,
             stopped: None,
             crack: None,
+            fractured: 0.0,
             saved: None,
         }
     }
@@ -1818,7 +1825,8 @@ impl Block {
     /// The work put into the body from outside by every solve so far: what it holds as
     /// [`strain_energy`](Block::strain_energy) plus what its flow dissipated as
     /// [`plastic_work`](Block::plastic_work) and its creep as [`creep_work`](Block::creep_work),
-    /// counted as each solve changed them.
+    /// and what its crack's growth by [`grow_crack`](Block::grow_crack) released as
+    /// [`fracture_work`](Block::fracture_work), counted as each solve changed them.
     ///
     /// A path's work, not a state's: the loads and the stress-free strain are stated by the caller
     /// and none of them crossed a bus, so this is the books' only record of them. For a body loaded
@@ -2088,8 +2096,14 @@ impl Domain for Block {
             ledger
         };
         // And a fourth for one that creeps, for the same reason.
-        if self.can_creep() {
+        let ledger = if self.can_creep() {
             ledger.with(quantity::ENERGY, self.creep_work)
+        } else {
+            ledger
+        };
+        // And one for a cracked body, whose growth turned energy into crack.
+        if self.crack.is_some() {
+            ledger.with(quantity::ENERGY, self.fractured)
         } else {
             ledger
         }
@@ -2126,8 +2140,23 @@ impl Domain for Block {
         if peak != 0.0 {
             out.push(Reading::new(&self.name, "free strain", peak, ""));
         }
-        if peak != 0.0 || self.can_flow() || self.can_creep() {
+        if peak != 0.0 || self.can_flow() || self.can_creep() || self.crack.is_some() {
             out.push(Reading::new(&self.name, "work in", self.received, "J"));
+        }
+        // A cracked body says how far it has grown and what that released.
+        if let Some(length) = self.crack_length() {
+            out.push(Reading::new(
+                &self.name,
+                "crack length",
+                length.to_si(),
+                "m",
+            ));
+            out.push(Reading::new(
+                &self.name,
+                "fracture work",
+                self.fractured,
+                "J",
+            ));
         }
         // A body that creeps says how far and what it cost, the way one that flows does.
         if self.can_creep() {
@@ -2218,6 +2247,7 @@ impl Domain for Block {
             work: self.work.clone(),
             temperature: self.temperature.clone(),
             crack: self.crack,
+            fractured: self.fractured,
         }));
     }
 
@@ -2235,6 +2265,7 @@ impl Domain for Block {
             self.work = s.work;
             self.temperature = s.temperature;
             self.crack = s.crack;
+            self.fractured = s.fractured;
             // A yield strength given after the checkpoint is a property of the body, not of its
             // state, and is kept; the history it needs starts at nothing.
             if self.can_flow() && self.plastic.is_empty() {
