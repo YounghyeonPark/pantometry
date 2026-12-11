@@ -317,7 +317,7 @@ pub const PRESETS: [Preset; 39] = [
     Preset {
         file: "21-a-wax-thermal-buffer.json",
         area: "heat",
-        title: "a wax thermal buffer holding a plateau, in a substance the library does not ship",
+        title: "a wax thermal buffer holding a plateau, its octadecane named from the material library",
         kinds: &["block", "heater"],
         files: &[],
         json: include_str!("../scenes/21-a-wax-thermal-buffer.json"),

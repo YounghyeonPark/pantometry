@@ -2551,9 +2551,16 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 assert_eq!(last.panels[0].unit, "");
             }
             "21-a-wax-thermal-buffer.json" => {
-                // n-octadecane, and every number here is in the scene file rather than in the
-                // library. That is the point of the scene: nothing in `pantometry` knows this substance.
-                let (rho, cp, latent, melting_c) = (814.0, 1934.0, 244_000.0, 301.3 - 273.15);
+                // n-octadecane, named from the scene format's material library: nothing in
+                // `pantometry` knows this substance. Every number here is read from the library's
+                // entry rather than written again, so the check is of the scene against its material
+                // and not of two copies of a datasheet against each other.
+                let wax = pantometry_world::from_library("octadecane").expect("in the library");
+                let fusion = wax.fusion.expect("octadecane melts");
+                let rho = wax.density.to_si();
+                let cp = wax.thermal.expect("thermal").specific_heat.to_si();
+                let latent = fusion.latent_heat.to_si();
+                let melting_c = fusion.melting_point.to_si() - 273.15;
                 // `melted` is reported in mm3 and the cells are 2 mm, so the two conversions are
                 // different numbers and mixing them up is easy: one cell is 8 mm3, and a cubic
                 // millimetre is 1e-9 m3 whatever the cell size. A first draft used 8e-9 as the
@@ -2659,11 +2666,19 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             }
             "22-wax-in-an-aluminium-matrix.json" => {
                 // The same wax as `21`, now four fifths of a composite whose other fifth is aluminium.
-                // Every number here comes from the two constituents; nothing is read back from the scene.
+                // Every number here comes from the two constituents, the library's wax and the
+                // catalogue's aluminium; nothing is read back from the scene.
                 const MM3: f64 = 1e-9;
-                let (rho_w, c_w, l_w, phi_w) = (814.0, 1934.0, 244_000.0, 0.8);
+                let wax = pantometry_world::from_library("octadecane").expect("in the library");
+                let fusion = wax.fusion.expect("octadecane melts");
+                let (rho_w, c_w, l_w, phi_w) = (
+                    wax.density.to_si(),
+                    wax.thermal.expect("thermal").specific_heat.to_si(),
+                    fusion.latent_heat.to_si(),
+                    0.8,
+                );
                 let (rho_a, c_a, phi_a) = (2700.0, 896.0, 0.2);
-                let melting_c = 301.3 - 273.15;
+                let melting_c = fusion.melting_point.to_si() - 273.15;
                 let total_mm3 = 11.0 * 11.0 * 11.0 * 8.0;
 
                 let reading = |f: &pantometry_world::Frame, label: &str| {
@@ -3029,14 +3044,18 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // two physics on one mesh, and the first that reaches `pantometry-elastic` at all.
                 //
                 // **The failure mode of a real module is not its temperature.** It is the solder,
-                // fatigued by silicon at 2.6e-6 per kelvin sitting on solder at 2.15e-5 through
+                // fatigued by silicon at 2.6e-6 per kelvin sitting on solder at 2.19e-5 through
                 // every power cycle. The platform could compute the temperature to four figures
                 // and could say nothing about that until a structure could follow a block.
                 //
                 // # And its solder flows, and so does its copper
                 //
-                // SAC305 yields at 30 MPa against 41 GPa, a strain of **0.0732%**, and this scene
-                // asks for a free strain of **0.3806%**. Solved linear — as it was until the
+                // The library's SAC305 yields at 22 MPa against 50.7 GPa, a strain of **0.0434%**,
+                // and this scene asks for a free strain of **0.3876%**. The rest of this paragraph
+                // and the next were measured with the SAC305 the scene declared for itself until
+                // the library, 30 MPa against 41 GPa and 2.15e-5 per kelvin, a yield strain of
+                // 0.0732% against 0.3806%; the solder only flows further past yield now.
+                // Solved linear — as it was until the
                 // structure's `plastic` key — every solder element was past yield at the build, the
                 // outer corner of the joint at 6.435x in von Mises, and the strain energy was
                 // arithmetic on a constitutive law the solder had left long before. Read for every
@@ -3068,8 +3087,18 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                         .domain_as::<pantometry::elastic::Block>("stress")
                         .expect("the structure is a block");
                     let (nx, ny, nz) = body.elements();
+                    // The three named from the material library, read from it and not written again.
+                    let library = |n: &str| {
+                        pantometry_world::from_library(n)
+                            .and_then(|s| s.mechanical)
+                            .unwrap_or_else(|| panic!("{n} is a library material with stiffness"))
+                    };
+                    let (sac305, silicon, alumina) =
+                        (library("sac305"), library("silicon"), library("alumina"));
+                    let modulus =
+                        |m: &pantometry::core::substance::MechanicalProps| m.youngs_modulus.to_si();
                     // How many elements of each material, and how many have flowed, by modulus —
-                    // the four are distinct, all from this scene's file and the catalogue's copper.
+                    // the four are distinct, three from the library and the catalogue's copper.
                     let mut census: std::collections::BTreeMap<u64, (usize, usize)> =
                         std::collections::BTreeMap::new();
                     for k in 0..nz {
@@ -3097,7 +3126,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     // 4.15x past yield linear, so a solder element that stayed elastic is one the
                     // key did not reach.
                     assert_eq!(
-                        census.get(&41_000_000_000),
+                        census.get(&(modulus(&sac305) as u64)),
                         Some(&(64, 64)),
                         "{name}: every element of the one solder layer flows"
                     );
@@ -3109,7 +3138,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                         "{name}: the copper flows where the joint loads it, {flowed} of {all}"
                     );
                     // The die and the ceramic are not named, and stay elastic.
-                    for brittle in [130_000_000_000, 300_000_000_000] {
+                    for brittle in [modulus(&silicon) as u64, modulus(&alumina) as u64] {
                         assert_eq!(
                             census.get(&brittle).map(|t| t.1),
                             Some(0),
@@ -3129,8 +3158,8 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     for k in 0..nz {
                         for j in 0..ny {
                             for i in 0..nx {
-                                let solder =
-                                    body.material_at(i, j, k).youngs_modulus.to_si() == 41e9;
+                                let solder = body.material_at(i, j, k).youngs_modulus.to_si()
+                                    == modulus(&sac305);
                                 let crept = body.creep_at(i, j, k).expect("in the block");
                                 if solder {
                                     assert!(
@@ -3157,11 +3186,12 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                         }
                     }
                     println!(
-                        "  {name}: the solder ends at {:.3} MPa at most, against its 30",
-                        solder_worst / 1e6
+                        "  {name}: the solder ends at {:.3} MPa at most, against its {}",
+                        solder_worst / 1e6,
+                        sac305.yield_strength.to_si() / 1e6
                     );
                     assert!(
-                        solder_worst < 0.5 * 30e6,
+                        solder_worst < 0.5 * sac305.yield_strength.to_si(),
                         "{name}: the solder ends at {solder_worst:e} Pa, not relaxed"
                     );
                     // **Nothing carries more than it can.** Each Gauss point is on or inside its
@@ -3198,7 +3228,14 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // every element is already strained before anything is switched on. The peak is
                 // the solder's own, `alpha (T - T_ref)`, computed here from the scene's declared
                 // coefficient and nothing read back.
-                let (reference_c, start_c, solder_alpha) = (217.0, 40.0, 2.15e-5);
+                let expansion = |n: &str| {
+                    pantometry_world::from_library(n)
+                        .and_then(|s| s.thermal)
+                        .unwrap_or_else(|| panic!("{n} is a library material that expands"))
+                        .expansion
+                        .to_si()
+                };
+                let (reference_c, start_c, solder_alpha) = (217.0, 40.0, expansion("sac305"));
                 let closed = solder_alpha * (start_c - reference_c);
                 let at_start = reading(&frames[0], "free strain");
                 assert!(
@@ -3233,9 +3270,9 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     .expansion
                     .to_si();
                 let alpha_at = |k: usize| match k {
-                    3 => 7.4e-6,       // Al2O3 96%
-                    5 => solder_alpha, // SAC305
-                    6 | 7 => 2.6e-6,   // Si
+                    3 => expansion("alumina"),
+                    5 => solder_alpha,
+                    6 | 7 => expansion("silicon"),
                     _ => copper_alpha, // Cu ETP, the block's bulk
                 };
                 let mut want = 0.0f64;
@@ -3263,17 +3300,20 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // temperature down from 217 C, and not to the same place: warming relieves it to a
                 // minimum that is not zero, and past it loads the solder the other way.
                 //
-                // # It climbed 14% after its least, and with creep 3%
+                // # It climbs 24% after its least, and with creep 9%
                 //
-                // Without creep, the solder past that minimum was loaded until it flowed in
-                // reverse, and the energy climbed every frame to the end, 0.0113 J at frame 4 to
-                // 0.0129 J, **14.1%**. A solder that creeps relaxes nearly as fast as the warming
-                // loads it: after its least the energy rises **3.05%** and falls again — measured
-                // 0.0429 J cold, 0.00747 J at frame 5, 0.00770 J at frame 10, 0.00768 J at the end.
-                // That rise converges with the window, 3.95% at 192 and 4.37% at 384, about 4.8%
-                // in the limit; at 12 and 24 windows there was no least inside the run. So the
-                // rise is held under 10%, between the two, and the least inside the run is what
-                // the 96 windows buy.
+                // Without creep, the solder past that minimum is loaded until it flows in reverse,
+                // and the energy climbs every frame to the end, 0.00865 J at frame 4 to 0.01074 J,
+                // **24.1%**. A solder that creeps relaxes much of what the warming loads it with:
+                // after its least the energy rises **9.39%** — measured 0.03997 J cold, 0.00749 J
+                // at frame 4, 0.00820 J at the end. That rise converges with the window, 11.15% at
+                // 192 and 11.97% at 384, about 12.8% in the limit. So the rise is held under 18%,
+                // between the limit and the body that does not creep.
+                //
+                // These are the library's SAC305, yielding at 22 MPa. The scene declared its own
+                // at 30 MPa until the library, and with it the rise was 3.05%, 4.8% in the limit,
+                // against 14.1% without creep: a weaker solder flows more of the load before it
+                // creeps it away.
                 let energy: Vec<f64> = frames.iter().map(|f| reading(f, "strain energy")).collect();
                 let lowest = (0..energy.len())
                     .min_by(|a, b| energy[*a].total_cmp(&energy[*b]))
@@ -3296,7 +3336,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 }
                 let rise = energy[lowest..].iter().fold(0.0f64, |a, e| a.max(*e)) / energy[lowest];
                 assert!(
-                    rise - 1.0 < 0.1,
+                    rise - 1.0 < 0.18,
                     "{name}: past its least the energy rose {:.2}%, as a body that does not creep \
                      does: {energy:?}",
                     100.0 * (rise - 1.0)
@@ -3309,10 +3349,16 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 );
                 // **And the creep carries the warming, not the plastic flow.** At the build no
                 // time has passed and nothing has crept; after it the creep strain and its work
-                // only grow. Over the run the plastic work grows by **0.0019 J** against the
-                // creep's **0.0127 J**, 0.146 of it — 0.154 at 192 windows and 0.157 at 384 —
-                // where without creep the warming put 0.0140 J into plastic flow. Held under a
-                // quarter: a third of the plastic work the run did without creep would break it.
+                // only grow. Over the run the plastic work grows by **0.00506 J** against the
+                // creep's **0.01245 J**, 0.407 of it — 0.333 at 192 windows and 0.295 at 384 —
+                // where without creep the warming put 0.01772 J into plastic flow. The window's
+                // error is first order, differences 0.074 and 0.038, and the limit near 0.26: at
+                // this window the ratio is half as large again as the solder's. Held under 0.45,
+                // which a third of the plastic work the run did without creep, 0.474 of the creep
+                // work, would break — **a thin margin, and said so**: 0.04 of the creep work
+                // between what the scene reads and what the bound lets through, because the bound
+                // has to hold the window's error too. (With the scene's own 30 MPa solder, before the
+                // library, the ratio was 0.146 and the bound a quarter.)
                 for label in ["creep work", "peak creep strain"] {
                     let path: Vec<f64> = frames.iter().map(|f| reading(f, label)).collect();
                     assert_eq!(path[0], 0.0, "{name}: {label} at the build, at no time");
@@ -3333,7 +3379,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     flowed / crept
                 );
                 assert!(
-                    flowed < 0.25 * crept,
+                    flowed < 0.45 * crept,
                     "{name}: the warming was carried by plastic flow, {flowed:e} J, not by creep, \
                      {crept:e} J"
                 );
@@ -4093,9 +4139,10 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             }
             "37-the-same-module-switched-on-and-off.json" => {
                 // Scene 25's module and its solder, switched on and off: 45 W for 30 s and none
-                // for 30, three times, and the structure's `fatigue` key reading the creep work
-                // every 60 s cycle does in the solder layer. **The number the whole chain from
-                // heat to stress exists for is a life**, and this is the scene that reads one.
+                // for 30, three times, and the structure's `fatigue` key reading the creep and
+                // plastic work every 60 s cycle does in the solder layer. **The number the whole
+                // chain from heat to stress exists for is a life**, and this is the scene that
+                // reads one.
                 let fatigue = world.fatigue();
                 assert_eq!(fatigue.len(), 1, "{name}: one structure reads a life");
                 let f = &fatigue[0];
@@ -4106,26 +4153,51 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     (64, 3),
                     "{name}: (elements, cycles) read"
                 );
-                // **The life is Syed's at the last cycle's work, written out**: `N = 1/(0.0019
-                // ΔW)` with `ΔW` in MJ/m³, so the law's coefficient cannot drift unseen behind
-                // the call that applies it. The law is applied as `exp(−k ln(CΔW))`, whose `ln`
-                // carries `ε |ln N|` absolutely and `exp` turns that relative; four roundings
-                // more for the product, the division and the two constants.
+                // **The life is Zhang, Dasgupta and Haswell's at the last cycle's work, written
+                // out**: `W_p = 198 N_p^−0.8` and `W_c = 1.23e4 N_c^−1.4` in MJ/m³ and
+                // `1/N = 1/N_p + 1/N_c`, so neither half's constants can drift unseen behind the
+                // call that applies them. Each half is applied as `exp(−k ln(CΔW))`, whose `ln`
+                // carries `ε |ln N|` absolutely and `exp` turns that relative, and `powf` here has
+                // the same condition; the harmonic sum of two positive terms adds two roundings.
+                //
+                // The scene read Syed's creep law until the material library gave its solder the
+                // datasheet's 22 MPa yield: the solder then flows, a cycle's plastic work is 0.6 of
+                // its creep work, and a creep law cannot count it.
                 let last = f.cycles[2];
-                let syed = 1.0 / (0.0019 * last.creep * 1e-6);
-                let life = f.life().expect("three cycles of creep give a life");
+                let n_p = (last.plastic * 1e-6 / 198.0f64).powf(-1.0 / 0.8);
+                let n_c = (last.creep * 1e-6 / 1.23e4f64).powf(-1.0 / 1.4);
+                let written = 1.0 / (1.0 / n_p + 1.0 / n_c);
+                let life = f.life().expect("three cycles of work give a life");
+                let condition = n_p.ln().abs().max(n_c.ln().abs());
                 assert!(
-                    (life - syed).abs() <= (syed.ln().abs() + 4.0) * f64::EPSILON * syed,
-                    "{name}: a life of {life} where Syed's law gives {syed}"
+                    (life - written).abs() <= (condition + 8.0) * f64::EPSILON * written,
+                    "{name}: a life of {life} where the partitioned law gives {written}"
+                );
+                // **And it is shorter than the creep alone would give**, by the plastic damage:
+                // the life this scene read before its solder flowed would be the creep half's.
+                // Measured 0.866 of it at this window, 0.897 and 0.911 at a half and a quarter,
+                // and the plastic falls with the window toward a first-order limit of 0.925 — so
+                // 0.95, which the limit is inside and a life that counts no plastic, 1, is not.
+                assert!(
+                    life < 0.95 * n_c,
+                    "{name}: a life of {life} against the creep half's {n_c}: the plastic work \
+                     counts for nothing"
+                );
+                println!(
+                    "  {name}: life {life:.1} cycles, the plastic half alone {n_p:.1}, the creep \
+                     half alone {n_c:.1}"
                 );
                 // **The first cycle is not the others.** The solder starts strained from its
                 // 217 C reflow and the first warming relaxes that, so the first cycle's work
-                // is above the second's; after it the cycle repeats itself. Measured: 0.11143,
-                // 0.10667 and 0.10662 MJ/m³, the third 0.048% from the second, a life of 4936.
-                // The bound, 0.1%, is a claim that the cycle has settled rather than an error
-                // traced to an effect: the window's own error, 1.6% on the third cycle when it
-                // is halved, is nearly the same in consecutive cycles and cancels here — at half
-                // the window this reads 0.046%.
+                // is above the second's; after it the cycle repeats itself. Measured, creep and
+                // plastic together as the law reads them: 0.13082, 0.12357 and 0.12353 MJ/m³, the
+                // third 0.033% from the second, a life of 4534 — the creep half alone 5234, the
+                // plastic half alone 33 897. The bound, 0.1%, is a claim that the cycle has settled
+                // rather than an error traced to an effect. The window's error is far larger and
+                // nearly the same in consecutive cycles, so it cancels here: at a half and a
+                // quarter of the window the third cycle moves 0.034% and 0.034%, while its
+                // plastic work goes 0.04705 → 0.03912 → 0.03513 MJ/m³ and its creep 0.07648 →
+                // 0.08375 → 0.08731, and the life 4534 → 4400 → 4339, about 4280 extrapolated.
                 let [one, two, three] = [f.cycles[0], f.cycles[1], f.cycles[2]];
                 // **What the cycles read is the work the body booked.** Only the solder creeps,
                 // so the three cycles' means over its 64 elements of 1.5 mm, put back over that
@@ -4161,24 +4233,74 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     unsettled < 1e-3,
                     "{name}: the last cycle still moved {unsettled:e} from the one before"
                 );
-                // **And the law is a creep law because the work is creep.** The plastic work
-                // the same elements do in a cycle is reported beside it and not counted; it is
-                // honest to leave it out only while it is negligible, so that is asserted.
-                // Measured 1.3e-6 MJ/m³ a cycle after the first, 1e-5 of the creep, and exactly
-                // zero at half the window: the flow is the window's.
+                // **And the plastic work is the solder's, and it is not negligible.** Every
+                // cycle flows: measured 0.0516, 0.0471 and 0.0470 MJ/m³ against the creep's
+                // 0.0792, 0.0765 and 0.0765, about 0.6 of it, which is why the law counts both.
+                // The body's whole plastic work is no book for it, because the copper flows too;
+                // the solder's own elements are. Its elements are the body's creeping ones, read
+                // from the body, and what they did over the run, less what they did at the build's
+                // solve — read from a second build of the same scene — is the three cycles'. The
+                // bound is the creep's: two sums of the same terms in two orders. Measured 8.8e-16
+                // apart.
+                let solder = |b: &pantometry::elastic::Block| -> (usize, f64) {
+                    let (nx, ny, nz) = b.elements();
+                    let (mut count, mut sum) = (0, 0.0);
+                    for k in 0..nz {
+                        for j in 0..ny {
+                            for i in 0..nx {
+                                if b.creep_of(b.material_at(i, j, k)).is_some() {
+                                    count += 1;
+                                    sum += b.plastic_work_at(i, j, k).expect("in the body").to_si();
+                                }
+                            }
+                        }
+                    }
+                    (count, sum)
+                };
+                let built = World::build_with(
+                    serde_json::from_str(&text).expect("it parsed above"),
+                    &pantometry_world::Beside::of(dir.join(name)),
+                )
+                .expect("it built above");
+                let at_build = solder(
+                    built
+                        .simulation()
+                        .domain_as::<pantometry::elastic::Block>("stress")
+                        .expect("the structure is a block"),
+                );
+                let at_end = solder(body);
+                assert_eq!(
+                    (at_build.0, at_end.0),
+                    (64, 64),
+                    "{name}: the solder's elements"
+                );
+                let grew = at_end.1 - at_build.1;
+                let flowed = (one.plastic + two.plastic + three.plastic) * volume;
+                println!(
+                    "  {name}: cycles read {flowed:e} J of plastic work, the solder's elements did \
+                     {grew:e} after the build, {:e} apart",
+                    (flowed - grew).abs() / grew
+                );
+                assert!(
+                    flowed > 0.0
+                        && (flowed - grew).abs() <= 2.0 * 288.0 * 512.0 * f64::EPSILON * at_end.1,
+                    "{name}: the solder's cycles read {flowed} J of plastic work and its elements \
+                     did {grew} after the build"
+                );
                 for (c, cycle) in [one, two, three].iter().enumerate() {
                     assert!(
-                        cycle.plastic.abs() < 1e-3 * cycle.creep,
+                        cycle.plastic > 0.25 * cycle.creep && cycle.plastic < cycle.creep,
                         "{name}: cycle {c} did {} J/m3 plastic against {} creep",
                         cycle.plastic,
                         cycle.creep
                     );
                     // **The worst element is the joint's free corner**, the one farthest from
-                    // the three rollers, where the solder's shear has nowhere to go: 0.183 MJ/m³
-                    // after the first cycle, 1.7x the mean. A worst element read from the wrong
-                    // place, or not kept, moves off it.
+                    // the three rollers, where the solder's shear has nowhere to go: 0.204 MJ/m³
+                    // of creep and plastic work in the first cycle, 1.56x the mean, and 0.104 of
+                    // creep alone, so ranked by creep it is the same element. A worst element
+                    // read from the wrong place, or not kept, moves off it.
                     assert!(
-                        cycle.worst > cycle.creep && cycle.worst_at == [7, 7, 5],
+                        cycle.worst > cycle.creep + cycle.plastic && cycle.worst_at == [7, 7, 5],
                         "{name}: cycle {c}'s worst element {:?} did {} against a mean of {}",
                         cycle.worst_at,
                         cycle.worst,

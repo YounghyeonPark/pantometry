@@ -41,7 +41,7 @@ fn scene_text(materials: &str, composites: &str, material: &str) -> String {
 
 /// n-Octadecane, so a composite can be made partly of something the catalogue has never heard of.
 const WAX: &str = r#"{
-    "octadecane": {
+    "paraffin": {
         "name": "n-octadecane",
         "density": 814.0,
         "thermal": { "conductivity": 0.358, "specific_heat": 1934.0,
@@ -57,7 +57,7 @@ fn buffer(conductivity: f64) -> String {
         r#"{{
         "buffer": {{
             "parts": [
-                {{ "material": "octadecane", "volume_fraction": 0.8 }},
+                {{ "material": "paraffin", "volume_fraction": 0.8 }},
                 {{ "material": "aluminium",  "volume_fraction": 0.2 }}
             ],
             "conductivity_w_per_m_k": {conductivity},
@@ -177,7 +177,7 @@ fn an_impossible_conductivity_is_refused_with_the_bounds_in_the_message() {
             serde_json::from_str::<Substance>(
                 &serde_json::to_string(
                     &serde_json::from_str::<serde_json::Value>(WAX).expect("wax parses")
-                        ["octadecane"],
+                        ["paraffin"],
                 )
                 .expect("re-serialises"),
             )
@@ -223,8 +223,8 @@ fn a_material_used_only_by_a_composite_is_not_dead_weight() {
 
     // And a material named by neither is still refused, so the rule did not simply stop applying.
     let extra = WAX.replace(
-        "\"octadecane\": {",
-        "\"spare\": { \"name\": \"spare\", \"density\": 1000.0 },\n    \"octadecane\": {",
+        "\"paraffin\": {",
+        "\"spare\": { \"name\": \"spare\", \"density\": 1000.0 },\n    \"paraffin\": {",
     );
     let error = refusal(&extra, &buffer(5.0), "buffer");
     assert!(
@@ -245,7 +245,7 @@ fn a_composite_of_composites_is_refused_with_the_remedy() {
     let nested = r#"{
         "inner": {
             "parts": [
-                { "material": "octadecane", "volume_fraction": 0.5 },
+                { "material": "paraffin", "volume_fraction": 0.5 },
                 { "material": "aluminium",  "volume_fraction": 0.5 }
             ],
             "conductivity_w_per_m_k": 5.0,
@@ -291,9 +291,22 @@ fn the_mechanical_mistakes_in_a_composite_are_refused() {
         "a composite may not redefine a catalogue name: {error}"
     );
 
+    // And every library name. The words are read, not only the refusal: without the guard the
+    // name resolves to the library first, the composite goes unasked, and the unused check refuses
+    // it for the wrong reason.
+    for name in pantometry_world::LIBRARY {
+        let shadow = buffer(5.0).replace("\"buffer\"", &format!("{name:?}"));
+        let error = refusal(WAX, &shadow, name);
+        assert!(
+            error.contains("already a library material")
+                && error.contains(&format!("composites.{name}")),
+            "a composite may not redefine the library's {name:?}: {error}"
+        );
+    }
+
     // A name that is also a declared material — one name, two things.
-    let collide = buffer(5.0).replace("\"buffer\"", "\"octadecane\"");
-    let error = refusal(WAX, &collide, "octadecane");
+    let collide = buffer(5.0).replace("\"buffer\"", "\"paraffin\"");
+    let error = refusal(WAX, &collide, "paraffin");
     assert!(
         error.contains("two things"),
         "one name cannot be both a material and a composite: {error}"
@@ -307,7 +320,7 @@ fn the_mechanical_mistakes_in_a_composite_are_refused() {
     );
 
     // A part naming nothing at all.
-    let missing = buffer(5.0).replace("\"octadecane\"", "\"octadecain\"");
+    let missing = buffer(5.0).replace("\"paraffin\"", "\"paraffine\"");
     let error = refusal(WAX, &missing, "buffer");
     assert!(
         error.contains("composites.buffer.parts[0]") && error.contains("unknown material"),
@@ -336,7 +349,7 @@ fn the_key_is_optional_and_a_composite_round_trips() {
     let back: Scene = serde_json::from_str(&written).expect("and parses again");
     let spec = back.composites.get("buffer").expect("still declared");
     assert_eq!(spec.parts.len(), 2);
-    assert_eq!(spec.parts[0].material, "octadecane");
+    assert_eq!(spec.parts[0].material, "paraffin");
     assert_eq!(spec.parts[0].volume_fraction, 0.8);
     assert_eq!(spec.conductivity_w_per_m_k, 5.0);
     assert!(World::build(back).is_ok(), "and the reparsed scene builds");

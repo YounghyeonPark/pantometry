@@ -4,15 +4,6 @@
   "duration_s": 120.0,
   "frames": 11,
   "conservation_tolerance": 1e-9,
-  "materials": {
-    "octadecane": {
-      "name": "n-octadecane",
-      "density": 814.0,
-      "thermal": { "conductivity": 0.358, "specific_heat": 1934.0,
-                   "expansion": 8.0e-4, "emissivity": 0.9 },
-      "fusion": { "melting_point": 301.3, "latent_heat": 244000.0 }
-    }
-  },
   "composites": {
     "wax_in_aluminium": {
       "parts": [

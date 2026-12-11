@@ -1,0 +1,27 @@
+{
+  "substance": {
+    "name": "SAC305 solder (Sn-3.0Ag-0.5Cu)",
+    "density": 7400.0,
+    "thermal": {
+      "conductivity": 61.0,
+      "specific_heat": 232.0,
+      "expansion": 2.19e-05,
+      "emissivity": 0.04
+    },
+    "mechanical": {
+      "youngs_modulus": 50700000000.0,
+      "poisson_ratio": 0.35,
+      "yield_strength": 22000000.0
+    }
+  },
+  "sources": {
+    "density": "Kester, \"Alloy Properties\" chart, https://www.kester.com/Portals/0/Documents/Knowledge%20Base/Alloy%20Properties.pdf: specific gravity 7.40 for SAC305. Indium Corporation, Indalloy 256 (SAC305) for Preforms, product data sheet 100346 R0, https://www.indium.com/wp-content/uploads/2025/03/Indalloy256-for-Preforms-PDS-100346-R0-1.pdf gives 7.35 g/cc and MacDermid Alpha, ALPHA VACULOY SAC300/305/350/380/387/400/405 technical data sheet, 06 September 2023, https://www.macdermidalpha.com/sites/default/files/2025-01/ALPHA-VACULOY-SAC-300-305-350-380-387-400-405-SLD-TDS-GL-EN-06Sep2023.pdf 7.37.",
+    "thermal.conductivity": "Indium Corporation, Indalloy 256 (SAC305) for Preforms, product data sheet 100346 R0, https://www.indium.com/wp-content/uploads/2025/03/Indalloy256-for-Preforms-PDS-100346-R0-1.pdf: 61 W/mK.",
+    "thermal.specific_heat": "MacDermid Alpha, ALPHA VACULOY SAC300/305/350/380/387/400/405 technical data sheet, 06 September 2023, https://www.macdermidalpha.com/sites/default/files/2025-01/ALPHA-VACULOY-SAC-300-305-350-380-387-400-405-SLD-TDS-GL-EN-06Sep2023.pdf: SAC305 specific heat capacity 0.232 J/g K, no temperature stated.",
+    "thermal.expansion": "MacDermid Alpha, ALPHA VACULOY SAC300/305/350/380/387/400/405 technical data sheet, 06 September 2023, https://www.macdermidalpha.com/sites/default/files/2025-01/ALPHA-VACULOY-SAC-300-305-350-380-387-400-405-SLD-TDS-GL-EN-06Sep2023.pdf: SAC305 TCE 21.9 µm/m/°C over 20 to 100 °C. Indium Corporation, Indalloy 256 (SAC305) for Preforms, product data sheet 100346 R0, https://www.indium.com/wp-content/uploads/2025/03/Indalloy256-for-Preforms-PDS-100346-R0-1.pdf gives 21 ppm/°C with no range.",
+    "thermal.emissivity": "Omega Engineering, \"Table of Total Emissivity\" (temperature handbook): tin, unoxidised, 0.04 at 25 °C — bright as-reflowed solder. No measurement of SAC305 itself was found, and an oxidised surface is higher.",
+    "mechanical.youngs_modulus": "Ernst, Kubaschinski, Schiessl, Waltz, Höppel, Tetzlaff, Mater. Sci. Eng. A 916, 147354 (2024), doi:10.1016/j.msea.2024.147354: beta-Sn polycrystal with no preferred orientation, from single-crystal constants, 50.7 GPa at 35 °C; resonance on cast SAC387 bars 55 GPa. Tensile values near 42 GPa are lowered by early plasticity, per the same paper.",
+    "mechanical.poisson_ratio": "Indium Corporation, Indalloy 256 (SAC305) for Preforms, product data sheet 100346 R0, https://www.indium.com/wp-content/uploads/2025/03/Indalloy256-for-Preforms-PDS-100346-R0-1.pdf: Poisson's ratio 0.35.",
+    "mechanical.yield_strength": "Indium Corporation, Indalloy 256 (SAC305) for Preforms, product data sheet 100346 R0, https://www.indium.com/wp-content/uploads/2025/03/Indalloy256-for-Preforms-PDS-100346-R0-1.pdf: yield strength 22 MPa (3,200 psi), tensile strength 39.58 MPa."
+  }
+}

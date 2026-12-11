@@ -4,18 +4,6 @@
   "duration_s": 300.0,
   "frames": 20,
   "conservation_tolerance": 1e-06,
-  "materials": {
-    "silicon": {
-      "name": "Si (die)",
-      "density": 2329.0,
-      "thermal": {
-        "conductivity": 148.0,
-        "specific_heat": 705.0,
-        "expansion": 2.6e-06,
-        "emissivity": 0.6
-      }
-    }
-  },
   "domains": [
     {
       "kind": "block",

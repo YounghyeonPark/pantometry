@@ -1,0 +1,27 @@
+{
+  "substance": {
+    "name": "single-crystal silicon (a power die)",
+    "density": 2329.0,
+    "thermal": {
+      "conductivity": 148.0,
+      "specific_heat": 712.0,
+      "expansion": 2.6e-06,
+      "emissivity": 0.67
+    },
+    "mechanical": {
+      "youngs_modulus": 130000000000.0,
+      "poisson_ratio": 0.28,
+      "yield_strength": 329000000.0
+    }
+  },
+  "sources": {
+    "density": "Ioffe Institute, NSM Archive, Silicon: mechanical properties, https://www.ioffe.ru/SVA/NSM/Semicond/Si/mechanic.html: 2.329 g/cm3. The same from the lattice: 8 atoms of 28.0855 g/mol in a cube of 5.431 Å is 2329.07 kg/m3.",
+    "thermal.conductivity": "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, Wiley, Table A.1, silicon at 300 K: 148 W/m/K (read in a reprint of the table, not the book). Ioffe Institute, NSM Archive, Silicon: thermal properties, https://www.ioffe.ru/SVA/NSM/Semicond/Si/thermal.html gives 1.3 W/cm/K with no temperature; published values at 300 K span about 130 to 163.",
+    "thermal.specific_heat": "NIST-JANAF Thermochemical Tables, Si (cr), https://janaf.nist.gov/tables/Si-001.html: Cp 20.000 J/K/mol at 298.15 K, over 28.0855 g/mol, is 712.1 J/kg/K.",
+    "thermal.expansion": "Ioffe Institute, NSM Archive, Silicon: thermal properties, https://www.ioffe.ru/SVA/NSM/Semicond/Si/thermal.html: 2.6e-6 per °C; Okada & Tokumaru, J. Appl. Phys. 56, 314 (1984), doi:10.1063/1.333965, give about 2.6e-6 at room temperature (seen quoted, not read).",
+    "thermal.emissivity": "Ravindra, Sopori, Gokce et al., \"Emissivity Measurements and Modeling of Silicon-Related Materials: An Overview\", Int. J. Thermophys. 22(5) (2001): heavily doped n-Si, 1.3e18 to 1.2e19 cm-3, saturates at 0.67 over 2 to 10 µm. A lightly doped die is transparent in the infrared at room temperature and has no emissivity of its own.",
+    "mechanical.youngs_modulus": "Ioffe Institute, NSM Archive, Silicon: mechanical properties, https://www.ioffe.ru/SVA/NSM/Semicond/Si/mechanic.html: Y100 = 13.0e11 dyn/cm2 at 300 K, along <100>; C11 166 and C12 64 GPa give 130.4. Hopcroft, Nix, Kenny, J. Microelectromech. Syst. 19(2) 229 (2010), doi:10.1109/JMEMS.2009.2039697: 130 to 188 GPa by direction.",
+    "mechanical.poisson_ratio": "Ioffe Institute, NSM Archive, Silicon: mechanical properties, https://www.ioffe.ru/SVA/NSM/Semicond/Si/mechanic.html: sigma100 = 0.28 at 300 K, the <100> pair; C12/(C11+C12) = 0.278.",
+    "mechanical.yield_strength": "Silicon does not yield at room temperature, so this is the stress that breaks it. Chen, Shih, Chen, Tsai, Lin, Wu, \"How to improve chip strength to avoid die cracking in a package\", ITherm 2004, IEEE: three-point bending of diced chips 283 µm thick after mechanical back-grinding, mean 329 MPa, weak region 144 MPa; polished 406 MPa."
+  }
+}

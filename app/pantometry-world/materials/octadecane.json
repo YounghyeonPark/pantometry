@@ -1,0 +1,35 @@
+{
+  "substance": {
+    "name": "n-octadecane",
+    "density": 867.9,
+    "thermal": {
+      "conductivity": 0.334,
+      "specific_heat": 1892.0,
+      "expansion": 9.9e-05,
+      "emissivity": 0.9
+    },
+    "fusion": {
+      "melting_point": 301.13,
+      "latent_heat": 236980.0,
+      "liquid": {
+        "conductivity": 0.152,
+        "specific_heat": 2230.0,
+        "expansion": 0.000289,
+        "emissivity": 0.9
+      }
+    }
+  },
+  "sources": {
+    "density": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: solid 867.914 kg/m3, constant over 261 to 301 K. One density for both phases, so the 11% the wax grows on melting (liquid 776.8 kg/m3 at the melting point by the review's fit) is not modelled.",
+    "thermal.conductivity": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: solid 0.334 W/(m K), no temperature dependence significant.",
+    "thermal.specific_heat": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: solid fit -1.029094 + 0.009797222 T J/(g K), valid 261.13 to 301.13 K, at 298.15 K: 1.892.",
+    "thermal.expansion": "Lamotte-Dawaghreh, Herring, Bhandari et al. (UT Arlington, Lockheed Martin), \"Characterization and Modeling of Density as a Function of Temperature for Paraffin Wax Phase Change Materials\", accepted manuscript, https://par.nsf.gov/servlets/purl/10537465: solid octadecane d(rho)/dT = -2.569e-4 g/cm3/K by dilatometer. Over the review's 867.9 kg/m3 that is 2.96e-4 per K by volume, and a third of it linear, assuming an isotropic solid the crystal is not.",
+    "thermal.emissivity": "Assumed, not measured: no emissivity of octadecane or any paraffin was found in a handbook, a vendor table or a paper. 0.9 is the order of an organic dielectric's.",
+    "fusion.melting_point": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: mean melting temperature 301.13 K. The NIST WebBook averages 301.0 ± 0.7 K.",
+    "fusion.latent_heat": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: mean 236.98 J/g. The NIST WebBook lists Messerly et al. 1967 at 61.706 kJ/mol, 242.5 J/g.",
+    "fusion.liquid.conductivity": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: liquid fit 0.246046 - 0.000312171 T W/(m K), at 301.13 K: 0.152.",
+    "fusion.liquid.specific_heat": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: liquid fit 3.246742 - 0.008860513 T + 1.82147e-5 T² J/(g K), at 301.13 K: 2.230.",
+    "fusion.liquid.expansion": "Faden, Höhlein, Wanner, König-Haagen, Brüggemann, \"Review of Thermophysical Property Data of Octadecane for Phase-Change Studies\", Materials 12(18) 2974 (2019), doi:10.3390/ma12182974: liquid density fit 979.826 - 0.674202 T kg/m3, at 301.13 K a volumetric 8.68e-4 per K, and a third of it linear.",
+    "fusion.liquid.emissivity": "Assumed, not measured, as for the solid: no emissivity of liquid octadecane or any paraffin was found."
+  }
+}

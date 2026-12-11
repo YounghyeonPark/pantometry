@@ -106,6 +106,89 @@ impl EnergyLife {
     }
 }
 
+/// An energy-partitioning fatigue life: the plastic work and the creep work a cycle does are each
+/// a damage of their own, and the damages add,
+///
+/// ```text
+///   W_p = W_p0 N_fpᶜ      W_c = W_c0 N_fcᵈ      1/N_f = 1/N_fp + 1/N_fc
+/// ```
+///
+/// with Morrow's negative `c` and `d`. Each half is an [`EnergyLife`], `N = (ΔW/W₀)^(1/c)`, which
+/// is `(C ΔW)^(−k)` with `C = 1/W₀` and `k = −1/c`. Dasgupta et al. set it out for solder, "Solder
+/// creep-fatigue analysis by an energy-partitioning approach" (J. Electron. Packag. 114(2) 152,
+/// 1992); its elastic third, `U_e = U_e0 N_feᵇ`, is left
+/// out, as the fits for a thermal cycle leave it.
+///
+/// It is the law for a body whose constitutive model has the same two halves — a rate-independent
+/// plasticity and a creep beside it — because that is the model the constants were fitted with.
+/// A single [`EnergyLife`] fitted to creep work, Syed's, belongs to a model in which creep is the
+/// only inelastic strain, and handing it the plastic work as well is a law the fit never saw.
+///
+/// # Refused
+///
+/// What either half refuses: a work that is negative or not finite is no cycle, and
+/// [`cycles`](PartitionedLife::cycles) says `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartitionedLife {
+    plastic: EnergyLife,
+    creep: EnergyLife,
+}
+
+impl PartitionedLife {
+    /// The law whose plastic damage is `plastic` and whose creep damage is `creep`.
+    pub fn new(plastic: EnergyLife, creep: EnergyLife) -> PartitionedLife {
+        PartitionedLife { plastic, creep }
+    }
+
+    /// Zhang, Dasgupta and Haswell's constants for SnAgCu under thermomechanical cycling:
+    /// `W_p0 = 198` and `c = −0.8`, `W_c0 = 1.23e4` and `d = −1.4`, the works in MJ/m³.
+    ///
+    /// Q. Zhang, A. Dasgupta, P. Haswell, "Viscoplastic constitutive properties and
+    /// energy-partitioning model of lead-free Sn3.9Ag0.6Cu solder alloy", 53rd Electronic Components
+    /// and Technology Conference (2003), doi:10.1109/ECTC.2003.1216558. **Read as quoted**, not
+    /// from the paper: L. Jannesari Ladani, "Damage initiation and evolution in voided and unvoided
+    /// lead free solder joints under cyclic thermo-mechanical loading", PhD dissertation,
+    /// University of Maryland (2006), Table 3-4, which gives them in mJ/mm³ and fits them with the
+    /// model they belong to — elastic, rate-independent plastic with hardening, and steady-state
+    /// creep. The two name different alloys: the paper's title Sn3.9Ag0.6Cu, Ladani's table
+    /// Sn3.8Ag0.7Cu. Either is near a point more silver than SAC305's 3.0 and a tenth or two
+    /// more copper than its 0.5, and either fit has a plasticity that hardens: a body that yields at
+    /// another stress partitions its work differently, and the constants do not move with it.
+    pub fn zhang_snagcu() -> PartitionedLife {
+        PartitionedLife {
+            plastic: EnergyLife {
+                coefficient: 1.0 / 198.0e6,
+                exponent: 1.0 / 0.8,
+            },
+            creep: EnergyLife {
+                coefficient: 1.0 / 1.23e10,
+                exponent: 1.0 / 1.4,
+            },
+        }
+    }
+
+    /// The plastic half.
+    pub fn plastic(&self) -> EnergyLife {
+        self.plastic
+    }
+
+    /// The creep half.
+    pub fn creep(&self) -> EnergyLife {
+        self.creep
+    }
+
+    /// The cycles to failure of a cycle that does `plastic` work and `creep` work a unit volume.
+    ///
+    /// A cycle that does neither never fails, and the answer is infinite; one that does only one
+    /// fails by that half alone. `None` for either work negative or not finite.
+    pub fn cycles(&self, plastic: Pressure, creep: Pressure) -> Option<f64> {
+        let n_p = self.plastic.cycles(plastic)?;
+        let n_c = self.creep.cycles(creep)?;
+        // `1/∞` is zero, so a half with no work adds no damage, and two of none give `1/0 = ∞`.
+        Some(1.0 / (1.0 / n_p + 1.0 / n_c))
+    }
+}
+
 /// A fatigue crack growth law in Paris's form, written in the energy release rate: a crack whose
 /// front reads `G_max` at the peak of a cycle that starts from no load grows
 ///

@@ -36,7 +36,7 @@ fn scene_text(materials: &str, block_material: &str) -> String {
 
 /// n-Octadecane, the wax a phase-change thermal buffer is made of, as a scene would write it.
 const WAX: &str = r#"{
-    "octadecane": {
+    "paraffin": {
         "name": "n-octadecane",
         "density": 814.0,
         "thermal": { "conductivity": 0.358, "specific_heat": 1934.0,
@@ -78,7 +78,7 @@ fn refusal(materials: &str, block_material: &str) -> String {
 /// replaced.
 #[test]
 fn a_declared_substance_reaches_the_domain_with_its_own_numbers() {
-    let world = build(WAX, r#", "material": "octadecane""#).expect("it builds");
+    let world = build(WAX, r#", "material": "paraffin""#).expect("it builds");
 
     let alpha = 0.358 / (814.0 * 1934.0);
     let dx = 2e-3;
@@ -111,13 +111,13 @@ fn a_declared_substance_reaches_the_domain_with_its_own_numbers() {
 /// `Substance::check` is what does the work and is tested on its own in `any_material.rs`; what is
 /// tested here is that the scene format *calls* it, before any domain is built. A negative conductivity
 /// otherwise reaches the sweep as a `NaN` — which this domain does refuse, but by then the message can
-/// only say that a step was unstable, not that `materials.octadecane` has a minus sign in it.
+/// only say that a step was unstable, not that `materials.paraffin` has a minus sign in it.
 #[test]
 fn an_impossible_declared_substance_is_refused_at_the_declaration() {
     let bad = WAX.replace("0.358", "-0.358");
-    let error = refusal(&bad, r#", "material": "octadecane""#);
+    let error = refusal(&bad, r#", "material": "paraffin""#);
     assert!(
-        error.contains("materials.octadecane") && error.contains("conductivity"),
+        error.contains("materials.paraffin") && error.contains("conductivity"),
         "the message has to name both the declaration and the field: {error}"
     );
 
@@ -126,7 +126,7 @@ fn an_impossible_declared_substance_is_refused_at_the_declaration() {
     // substance whose conductivity is *unknown* — and unknown is not the same failure as mistyped.
     let typo = WAX.replace("\"thermal\":", "\"thermalz\":");
     assert!(
-        build(&typo, r#", "material": "octadecane""#).is_err(),
+        build(&typo, r#", "material": "paraffin""#).is_err(),
         "a mistyped property key must not be silently dropped"
     );
 }
@@ -143,20 +143,34 @@ fn an_impossible_declared_substance_is_refused_at_the_declaration() {
 /// refuse.
 #[test]
 fn a_declaration_may_not_redefine_a_catalogue_material() {
-    let shadow = WAX.replace("octadecane", "copper");
+    let shadow = WAX.replace("paraffin", "copper");
     let error = refusal(&shadow, r#", "material": "copper""#);
     assert!(
         error.contains("copper") && error.contains("catalogue"),
         "the message should say what the collision is: {error}"
     );
 
-    // Every one of the nine, not just the one that happened to be tried. A partial guard here would be
-    // a guard that depends on which name somebody reached for first.
+    // Every one of them, the library's too, not just the one that happened to be tried. A partial guard
+    // here would be a guard that depends on which name somebody reached for first.
+    //
+    // The words are read and not only the refusal, because a scene redefining a library name is
+    // refused anyway without the guard: the name resolves to the library first, the declaration goes
+    // unasked, and the unused check fires — refused, for the wrong reason, naming nothing about the
+    // collision that is the mistake.
     for name in pantometry_world::MATERIALS {
-        let shadow = WAX.replace("octadecane", name);
+        let shadow = WAX.replace("paraffin", name);
+        let error = match build(&shadow, &format!(", \"material\": {name:?}")) {
+            Err(e) => e,
+            Ok(_) => panic!("{name:?} could be redefined"),
+        };
+        let kind = if pantometry_world::LIBRARY.contains(&name) {
+            "already a library material"
+        } else {
+            "already a catalogue material"
+        };
         assert!(
-            build(&shadow, &format!(", \"material\": {name:?}")).is_err(),
-            "{name:?} could be redefined"
+            error.contains(kind) && error.contains(&format!("materials.{name}")),
+            "redefining {name:?} was refused without saying it collides: {error}"
         );
     }
 }
@@ -178,21 +192,21 @@ fn a_declaration_nothing_uses_is_refused() {
     // The block says nothing, so it is aluminium and the wax is dead weight.
     let error = refusal(WAX, "");
     assert!(
-        error.contains("octadecane") && error.contains("aluminium"),
+        error.contains("paraffin") && error.contains("aluminium"),
         "the message has to say what the scene would have run as: {error}"
     );
 
     // The use site is misspelled. Caught by the resolver, with a different message, and the list of
     // what would have worked includes the declared name — which is the only way a caller finds out
     // that their declaration is fine and their *reference* is not.
-    let error = refusal(WAX, r#", "material": "octadecain""#);
+    let error = refusal(WAX, r#", "material": "paraffine""#);
     assert!(
-        error.contains("octadecain") && error.contains("(declared)"),
+        error.contains("paraffine") && error.contains("(declared)"),
         "an unknown name should list the declared ones: {error}"
     );
 
     // And the ordinary case still builds, so this is not a test that everything is refused.
-    assert!(build(WAX, r#", "material": "octadecane""#).is_ok());
+    assert!(build(WAX, r#", "material": "paraffin""#).is_ok());
 }
 
 /// **A scene with no `materials` key is unchanged, and every catalogue name still resolves.**
@@ -223,8 +237,8 @@ fn the_catalogue_still_resolves_and_the_key_is_optional() {
     }
     assert_eq!(
         pantometry_world::MATERIALS.len(),
-        9,
-        "and there are nine of them, `water` included"
+        9 + pantometry_world::LIBRARY.len(),
+        "and there are the catalogue's nine, `water` included, and then the library's"
     );
 }
 
@@ -239,13 +253,13 @@ fn the_catalogue_still_resolves_and_the_key_is_optional() {
 /// parser dropped. This crate learned that one the hard way.
 #[test]
 fn a_declaration_survives_being_written_back_out() {
-    let text = scene_text(WAX, r#", "material": "octadecane""#);
+    let text = scene_text(WAX, r#", "material": "paraffin""#);
     let scene: Scene = serde_json::from_str(&text).expect("parses");
     let written = serde_json::to_string(&scene).expect("serialises");
     let back: Scene = serde_json::from_str(&written).expect("and parses again");
 
-    let original = scene.materials.get("octadecane").expect("declared");
-    let survived = back.materials.get("octadecane").expect("still declared");
+    let original = scene.materials.get("paraffin").expect("declared");
+    let survived = back.materials.get("paraffin").expect("still declared");
     assert_eq!(original, survived, "the declaration round trips exactly");
     assert!(
         World::build(back).is_ok(),

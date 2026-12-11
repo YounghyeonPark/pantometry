@@ -5,53 +5,6 @@
   "frames": 12,
   "window_s": 0.625,
   "conservation_tolerance": 1e-06,
-  "materials": {
-    "silicon": {
-      "name": "Si (die)",
-      "density": 2329.0,
-      "thermal": {
-        "conductivity": 148.0,
-        "specific_heat": 705.0,
-        "expansion": 2.6e-06,
-        "emissivity": 0.6
-      },
-      "mechanical": {
-        "youngs_modulus": 130000000000.0,
-        "poisson_ratio": 0.28,
-        "yield_strength": 7000000000.0
-      }
-    },
-    "sac305": {
-      "name": "SAC305 solder",
-      "density": 7400.0,
-      "thermal": {
-        "conductivity": 58.0,
-        "specific_heat": 220.0,
-        "expansion": 2.15e-05,
-        "emissivity": 0.3
-      },
-      "mechanical": {
-        "youngs_modulus": 41000000000.0,
-        "poisson_ratio": 0.36,
-        "yield_strength": 30000000.0
-      }
-    },
-    "alumina": {
-      "name": "Al2O3 96% (DBC)",
-      "density": 3720.0,
-      "thermal": {
-        "conductivity": 24.0,
-        "specific_heat": 880.0,
-        "expansion": 7.4e-06,
-        "emissivity": 0.8
-      },
-      "mechanical": {
-        "youngs_modulus": 300000000000.0,
-        "poisson_ratio": 0.21,
-        "yield_strength": 350000000.0
-      }
-    }
-  },
   "domains": [
     {
       "kind": "block",

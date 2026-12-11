@@ -2218,8 +2218,9 @@ the other two refusals (worst step; not comparable to each other — the first i
         if !self.base.fatigue.is_empty() {
             let _ = writeln!(
                 out,
-                "\nfatigue (each cycle's creep work over the material's volume; the life is read \
-                 from the last cycle's)"
+                "\nfatigue (each cycle's creep and plastic work over the material's volume, and \
+                 the element the law gives the shortest life; the life is read from the last \
+                 cycle's mean)"
             );
             for f in &self.base.fatigue {
                 let _ = writeln!(out, "{f}");

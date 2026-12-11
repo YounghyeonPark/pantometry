@@ -23,6 +23,32 @@ protects nothing.
 
 ### Added
 
+- **A material library in `app/pantometry-world`, and every number in it carries its source.**
+  Five scenes each declared their own die, solder, ceramic or wax, retyped and cited nowhere, and
+  the sources found them off: SAC305's yield 30 MPa where the datasheets give 22, its modulus 41
+  GPa where an untextured polycrystal of tin is 50.7, the die's "yield" 7 GPa where a back-ground
+  die breaks at 329 MPa, and octadecane's conductivity 0.358 W/m/K where Faden et al. (2019)
+  measure 0.334. `materials/<name>.json` holds `alumina`, `octadecane`, `sac305` and `silicon`,
+  each a `Substance` and a `sources` map from every dotted path to its citation, compiled in with
+  `include_str!` so the browser build has them too. A scene names one as it names `copper`; the
+  catalogue is read first, then the library, then the scene's own `materials`, and a scene may not
+  redefine a library name. `tests/material_library.rs` holds every number to a source of its own
+  and every source to a number, the list to the directory, and the compiled text to the file.
+  Scenes 21, 22, 24, 25 and 37 name the library's instead of their copies, and every one of their
+  closed-form checks was re-measured on it — scene 25's bounds on what creep relaxes against what
+  flows moved with the weaker solder, re-earned from runs at 192 and 384 windows and one without
+  creep; its README row gives them.
+- **`PartitionedLife` (`pantometry-elastic`) and the scene law `zhang-snagcu`: a life that counts
+  the plastic work.** With the library's 22 MPa solder, scene 37's every cycle flows, 0.047 MJ/m³
+  of plastic work against 0.076 of creep, and Syed's creep law, the only one a scene could name,
+  read none of it. Its 4936 cycles were read on the scene's 30 MPa solder, which hardly flowed. Zhang, Dasgupta and
+  Haswell's energy-partitioning law (ECTC 2003), `W_p = 198 N_p^−0.8` and `W_c = 1.23e4 N_c^−1.4`
+  in MJ/m³ with `1/N = 1/N_p + 1/N_c`, reads both; scene 37 now gives **4534 cycles**, 6% long of
+  the about 4280 its window extrapolates to. Its constants are for a SnAgCu a point richer in
+  silver, quoted in Ladani's thesis (UMD 2006). The reading's worst element is now the one the law gives the shortest life, from its own
+  two works, and not the one that crept most: the two differ, and `a_structure_reads_a_fatigue_life`
+  holds a bar where they do.
+
 - **A scene can cycle a crack: `paris` on a structure's `crack`, and scene 39's thin bond line
   grows by it.** The fatigue law could be called and no scene could state it, so a bond line that
   held at a peak held for ever. `"paris": { "coefficient", "exponent", "cycles" }` beside a

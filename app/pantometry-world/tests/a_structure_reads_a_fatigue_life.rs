@@ -93,20 +93,22 @@ fn body(world: &World) -> &pantometry::elastic::Block {
 }
 
 /// What the body says at one instant: its creep and plastic work totals, and every element's creep
-/// work, `x` fastest.
+/// work and plastic work, `x` fastest.
 struct Taken {
     creep: f64,
     plastic: f64,
     each: Vec<f64>,
+    flow: Vec<f64>,
 }
 
 fn take(world: &World) -> Taken {
     let b = body(world);
-    let mut each = Vec::new();
+    let (mut each, mut flow) = (Vec::new(), Vec::new());
     for k in 0..CELLS[2] {
         for j in 0..CELLS[1] {
             for i in 0..CELLS[0] {
                 each.push(b.creep_work_at(i, j, k).expect("in the body").to_si());
+                flow.push(b.plastic_work_at(i, j, k).expect("in the body").to_si());
             }
         }
     }
@@ -114,6 +116,7 @@ fn take(world: &World) -> Taken {
         creep: b.creep_work().to_si(),
         plastic: b.plastic_work().to_si(),
         each,
+        flow,
     }
 }
 
@@ -271,6 +274,114 @@ fn a_body_that_also_flows_reports_the_plastic_beside_and_counts_only_the_creep()
     let life = f.life().expect("a life");
     let want = syed(f.cycles[2].creep);
     assert!(close(life, want, 1e-12), "{life:e} against {want:e}");
+    assert!(format!("{f}").contains("(not counted)"), "{f}");
+}
+
+/// **The partitioned law counts both works**, each through its own half, and says so.
+///
+/// The same flowing bar as above with `zhang-snagcu`: the life is `1/(1/N_p + 1/N_c)` with
+/// `W_p = 198 N_p^−0.8` and `W_c = 1.23e4 N_c^−1.4` in MJ/m³, written out, and the cycles' works
+/// are the same numbers Syed's law was given — the law reads the body and does not change it. The
+/// settling it reports is of the two works together, the work it reads.
+#[test]
+fn the_partitioned_law_counts_the_plastic_and_the_creep() {
+    let duration = 30.0;
+    let flows = r#", "plastic": [{ "material": "copper", "hardening_mpa": 0.0 }]"#;
+    let hot = |law: &str| {
+        let fatigue = COPPER_LIFE.replace("syed-snagcu", law);
+        edited(bar(flows, &fatigue, duration), |v| {
+            v["domains"][0]["dissipation"][0]["watts"] = 20.0.into();
+            for stage in v["stages"]["hot"].as_array_mut().expect("the profile") {
+                if stage["watts"] == 2.0 {
+                    stage["watts"] = 20.0.into();
+                }
+            }
+        })
+    };
+    let read = |law: &str| {
+        let mut world = World::build(hot(law)).expect("it builds");
+        let taken = run_taking(&mut world, duration);
+        (world.fatigue()[0].clone(), taken)
+    };
+    let ((syed_read, _), (zhang, taken)) = (read("syed-snagcu"), read("zhang-snagcu"));
+    let works = |f: &pantometry_world::Fatigue| -> Vec<[f64; 2]> {
+        f.cycles.iter().map(|c| [c.creep, c.plastic]).collect()
+    };
+    assert_eq!(
+        works(&syed_read),
+        works(&zhang),
+        "the law changed what the body did"
+    );
+    let last = zhang.cycles[2];
+    assert!(last.plastic > 0.0 && last.creep > 0.0, "{last:?}");
+    let n_p = (last.plastic * 1e-6 / 198.0f64).powf(-1.0 / 0.8);
+    let n_c = (last.creep * 1e-6 / 1.23e4f64).powf(-1.0 / 1.4);
+    let want = 1.0 / (1.0 / n_p + 1.0 / n_c);
+    let life = zhang.life().expect("a life");
+    assert!(close(life, want, 1e-12), "{life:e} against {want:e}");
+    assert_ne!(Some(life), syed_read.life(), "two laws, one life");
+
+    let before = zhang.cycles[1];
+    let (a, b) = (before.creep + before.plastic, last.creep + last.plastic);
+    let moved = zhang.unsettled().expect("three cycles");
+    assert!(
+        close(moved, (b - a).abs() / a.abs().max(b.abs()), 1e-15),
+        "{moved:e}: not the settling of the two works together"
+    );
+    let printed = format!("{zhang}");
+    assert!(
+        printed.contains("zhang-snagcu") && printed.contains("(counted)"),
+        "{printed}"
+    );
+
+    // **The worst element is the one the law gives the shortest life**, each read from its own
+    // two works and the law written out: not the most creep, which is Syed's worst. The bar is
+    // made so the two differ in some cycle, or a reading ranked by creep alone would pass here.
+    // **What it cannot tell apart is a ranking by the two works added**: in this bar the element
+    // with the most work is the one with the most damage in every cycle, measured, and a bar of
+    // one copper cannot make an element that flows more and creeps less than another by enough.
+    let damage = |c: f64, p: f64| {
+        let n_p = (p * 1e-6 / 198.0f64).powf(-1.0 / 0.8);
+        let n_c = (c * 1e-6 / 1.23e4f64).powf(-1.0 / 1.4);
+        1.0 / n_p + 1.0 / n_c
+    };
+    let mut differ = false;
+    for (n, c) in zhang.cycles.iter().enumerate() {
+        let (a, b) = (&taken[n], &taken[n + 1]);
+        let (mut best, mut at, mut work) = (f64::NEG_INFINITY, [0, 0, 0], 0.0);
+        for k in 0..CELLS[2] {
+            for j in 0..CELLS[1] {
+                for i in 0..CELLS[0] {
+                    let e = i + CELLS[0] * (j + CELLS[1] * k);
+                    let (cw, pw) = (
+                        (b.each[e] - a.each[e]) / ELEMENT,
+                        (b.flow[e] - a.flow[e]) / ELEMENT,
+                    );
+                    let d = damage(cw, pw);
+                    if d > best {
+                        (best, at, work) = (d, [i, j, k], cw + pw);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            c.worst_at,
+            at,
+            "cycle {}: the element the law ranks worst",
+            n + 1
+        );
+        assert!(
+            close(c.worst, work, 1e-12),
+            "cycle {}: {:e} J/m3 against the element's own {work:e}",
+            n + 1,
+            c.worst
+        );
+        differ |= syed_read.cycles[n].worst_at != at;
+    }
+    assert!(
+        differ,
+        "no cycle's worst element differs between the laws: {zhang}"
+    );
 }
 
 /// **The life is the law's at the last cycle's mean**, and what is printed says which branch it

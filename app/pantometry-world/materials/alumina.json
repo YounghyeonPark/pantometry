@@ -1,0 +1,27 @@
+{
+  "substance": {
+    "name": "96% alumina (Kyocera AO476O)",
+    "density": 3700.0,
+    "thermal": {
+      "conductivity": 24.0,
+      "specific_heat": 780.0,
+      "expansion": 7.2e-06,
+      "emissivity": 0.9
+    },
+    "mechanical": {
+      "youngs_modulus": 320000000000.0,
+      "poisson_ratio": 0.23,
+      "yield_strength": 350000000.0
+    }
+  },
+  "sources": {
+    "density": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 3.7 g/cm3 (JIS R 1634).",
+    "thermal.conductivity": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 24 W/(m K) (JIS R 1611), no temperature stated.",
+    "thermal.specific_heat": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 0.78 J/(g K) (JIS R 1611).",
+    "thermal.expansion": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 7.2e-6 per K over 40 to 400 °C (JIS R 1618); 7.9e-6 over 40 to 800 °C.",
+    "thermal.emissivity": "Omega Engineering, \"Table of Total Emissivity\" (temperature handbook): white Al2O3, 0.90 at 200 °F (93 °C). A vendor table, and not of this grade; no handbook or measured room-temperature value of 96% alumina was found.",
+    "mechanical.youngs_modulus": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 320 GPa (JIS R 1602).",
+    "mechanical.poisson_ratio": "Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: 0.23 (JIS R 1602).",
+    "mechanical.yield_strength": "A ceramic does not yield, so this is the stress that breaks it. Kyocera Fineceramics Europe, AO476O (96% alumina) datasheet, typical values, 2023-04-03, https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/aluminiumoxid/Kyocera_Fineceramics_Europe_AO476O.pdf: flexural strength 350 MPa, three-point bend (JIS R 1601) — a flexural strength, above what the same material takes in tension."
+  }
+}

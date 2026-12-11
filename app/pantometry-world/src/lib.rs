@@ -36,6 +36,7 @@ use pantometry::prelude::Room as AcousticRoom;
 pub mod beam;
 pub mod fit;
 pub mod heater;
+pub mod library;
 pub mod light;
 pub mod presets;
 pub mod templates;
@@ -43,6 +44,7 @@ pub mod verify;
 
 use beam::Beam;
 use heater::Heater;
+pub use library::{from_library, library_entry, LibraryEntry, LIBRARY};
 use light::Light;
 
 /// What to simulate, in a form that can be written down rather than compiled in.
@@ -134,9 +136,10 @@ pub struct Scene {
     pub tolerance_for: std::collections::BTreeMap<String, f64>,
     /// Substances this scene defines, by the name its domains will use.
     ///
-    /// The catalogue holds nine materials and the world holds hundreds of thousands, so this is the
-    /// door that matters: a `Substance` is data, so anything with a datasheet can be written here and
-    /// used exactly as a catalogue entry is. Nothing downstream can tell the difference, and the
+    /// The catalogue holds nine materials and the [library] a few more, and the world
+    /// holds hundreds of thousands, so this is the door that matters: a `Substance` is data, so
+    /// anything with a datasheet can be written here and used exactly as a catalogue entry is. A
+    /// name either of those already answers to is refused here, so two files saying it mean one thing. Nothing downstream can tell the difference, and the
     /// [Stefan front of a declared gallium](https://docs.rs/pantometry) is checked against Neumann's exact
     /// solution to the same standard as ice.
     ///
@@ -1686,7 +1689,7 @@ pub enum DomainSpec {
     /// strain**, `α(T − T_ref)` element by element. That is the coupling a digital twin is for:
     /// the platform could already compute a power module's temperature field to four figures and
     /// could do nothing with it, and the failure mode of a real module is not its temperature but
-    /// the solder fatigue that comes of silicon at 2.6e-6 per kelvin sitting on solder at 2.15e-5.
+    /// the solder fatigue that comes of silicon at 2.6e-6 per kelvin sitting on solder at 2.19e-5.
     ///
     /// The two grids must match, and a mismatch is refused rather than interpolated: an element
     /// and a cell are the same box or the coupling is a guess about which cell a corner belongs to.
@@ -2192,12 +2195,25 @@ impl Parts for Uploaded {
 /// radiation carries across nothing.
 pub const VOID: &str = "void";
 
-/// The materials a scene may name without declaring them: [`Substance::CATALOGUE`], verbatim.
+/// The materials a scene may name without declaring them: [`Substance::CATALOGUE`] and then
+/// [`LIBRARY`], verbatim and in that order.
 ///
-/// It is an alias now and used to be a hand-written copy — eight names beside the catalogue's nine,
-/// which is why `water` could not be named in any of eleven releases. A format's spelling of a
-/// material belongs beside the material.
-pub const MATERIALS: [&str; 9] = Substance::CATALOGUE;
+/// Built from the two rather than written out. It used to be a hand-written copy — eight names beside
+/// the catalogue's nine, which is why `water` could not be named in any of eleven releases. A format's
+/// spelling of a material belongs beside the material.
+pub const MATERIALS: [&str; Substance::CATALOGUE.len() + LIBRARY.len()] = {
+    let mut out = [""; Substance::CATALOGUE.len() + LIBRARY.len()];
+    let mut i = 0;
+    while i < Substance::CATALOGUE.len() {
+        out[i] = Substance::CATALOGUE[i];
+        i += 1;
+    }
+    while i < out.len() {
+        out[i] = LIBRARY[i - Substance::CATALOGUE.len()];
+        i += 1;
+    }
+    out
+};
 
 /// The substances a scene can resolve a name to: the catalogue, plus whatever the scene declared.
 ///
@@ -2262,6 +2278,14 @@ impl Palette {
                      comparison between two runs means anything. Pick another name",
                 ));
             }
+            if from_library(key).is_some() {
+                return Err(format!(
+                    "materials.{key}: {key:?} is already a library material and a scene may not \
+                     redefine it — two files saying {key:?} have to mean the same substance, so a \
+                     scene names it and declares nothing, and one that means a different {key} picks \
+                     another name",
+                ));
+            }
             substance
                 .check()
                 .map_err(|e| format!("materials.{key}: {e}"))?;
@@ -2278,6 +2302,12 @@ impl Palette {
             if Substance::from_name(key).is_some() {
                 return Err(format!(
                     "composites.{key}: {key:?} is already a catalogue material and a scene may not \
+                     redefine it"
+                ));
+            }
+            if from_library(key).is_some() {
+                return Err(format!(
+                    "composites.{key}: {key:?} is already a library material and a scene may not \
                      redefine it"
                 ));
             }
@@ -2339,14 +2369,18 @@ impl Palette {
 
     /// Resolve the name a scene wrote, recording that it was asked for.
     ///
-    /// The catalogue first, then the declarations — an order that cannot matter, because
-    /// [`Palette::new`] has already refused any declaration that could collide.
+    /// The catalogue first, then the [library], then the declarations — an order that
+    /// cannot matter, because [`Palette::new`] has already refused any declaration that could collide,
+    /// and a test holds the library's names apart from the catalogue's.
     ///
     /// The error lists every name that would have worked, because a caller who guessed wrong has no
     /// other way to find out: this is a JSON file with no completion and no type checker behind it.
     pub fn get(&mut self, site: &str, material: &str) -> Result<Substance, String> {
         self.asked.insert(material.to_string());
         if let Some(s) = Substance::from_name(material) {
+            return Ok(s);
+        }
+        if let Some(s) = from_library(material) {
             return Ok(s);
         }
         if let Some(s) = self.declared.get(material) {
@@ -5529,10 +5563,12 @@ pub struct CreepSpec {
 /// constants, and every element with those is read, the way the `creep` key gives the body its
 /// law.
 ///
-/// **Creep work only**, because the law is a creep law: Syed's `ΔW` is the creep energy density
-/// of a constitutive model in which creep is the only inelastic strain. The plastic work the same
-/// elements did is reported beside it, per cycle, so a body that also flows shows how much of
-/// its inelastic work the life does not count.
+/// **What work is counted is the law's.** Syed's, `syed-snagcu`, counts creep work only, because
+/// it is a creep law: its `ΔW` is the creep energy density of a constitutive model in which creep
+/// is the only inelastic strain. The plastic work the same elements did is reported beside it,
+/// per cycle, so a body that also flows shows how much of its inelastic work the life does not
+/// count. `zhang-snagcu` counts both, each a damage of its own, and is the law for a body whose
+/// solder both yields and creeps — the model it was fitted with.
 ///
 /// **From the last cycle the run completes.** The first cycle of a body that has never been
 /// loaded does different work from the ones after it, so the life is read from the last, and every
@@ -5565,6 +5601,12 @@ pub enum FatigueLaw {
     /// [`EnergyLife::syed_snagcu`](pantometry::elastic::EnergyLife::syed_snagcu).
     #[serde(rename = "syed-snagcu")]
     SyedSnagcu,
+    /// Zhang, Dasgupta and Haswell's energy partitioning for SnAgCu, the plastic and the creep work
+    /// each a damage and the damages added: see
+    /// [`PartitionedLife::zhang_snagcu`](pantometry::elastic::PartitionedLife::zhang_snagcu). The
+    /// law for a body that both yields and creeps, which is the model it was fitted with.
+    #[serde(rename = "zhang-snagcu")]
+    ZhangSnagcu,
 }
 
 impl FatigueLaw {
@@ -5572,13 +5614,42 @@ impl FatigueLaw {
     pub fn spelled(&self) -> &'static str {
         match self {
             FatigueLaw::SyedSnagcu => "syed-snagcu",
+            FatigueLaw::ZhangSnagcu => "zhang-snagcu",
         }
     }
 
-    /// The law itself.
-    pub fn life(&self) -> pantometry::elastic::EnergyLife {
+    /// Whether the life counts the plastic work a cycle does. Syed's is a creep law and counts
+    /// only creep; the partitioned law counts both.
+    pub fn counts_plastic(&self) -> bool {
         match self {
-            FatigueLaw::SyedSnagcu => pantometry::elastic::EnergyLife::syed_snagcu(),
+            FatigueLaw::SyedSnagcu => false,
+            FatigueLaw::ZhangSnagcu => true,
+        }
+    }
+
+    /// The cycles to failure of a cycle that did `creep` and `plastic` work a unit volume, in
+    /// `J/m³`, by this law — which for Syed's reads the creep alone. `None` for a work the law
+    /// refuses.
+    pub fn cycles(&self, creep: f64, plastic: f64) -> Option<f64> {
+        let (creep, plastic) = (
+            pantometry::units::Pressure::from_si(creep),
+            pantometry::units::Pressure::from_si(plastic),
+        );
+        match self {
+            FatigueLaw::SyedSnagcu => pantometry::elastic::EnergyLife::syed_snagcu().cycles(creep),
+            FatigueLaw::ZhangSnagcu => {
+                pantometry::elastic::PartitionedLife::zhang_snagcu().cycles(plastic, creep)
+            }
+        }
+    }
+
+    /// The work of a cycle this law reads, in `J/m³`: the creep for Syed's, both for the
+    /// partitioned law. What [`Fatigue::unsettled`] compares from one cycle to the next.
+    pub fn work(&self, cycle: &FatigueCycle) -> f64 {
+        if self.counts_plastic() {
+            cycle.creep + cycle.plastic
+        } else {
+            cycle.creep
         }
     }
 }
@@ -5587,13 +5658,17 @@ impl FatigueLaw {
 /// is pascals.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FatigueCycle {
-    /// The creep work the cycle did in the material, over its volume: the `ΔW` the life is read
+    /// The creep work the cycle did in the material, over its volume: a `ΔW` the life is read
     /// from.
     pub creep: f64,
-    /// The plastic work the same elements did in the cycle, over the same volume. Not counted in
-    /// the life.
+    /// The plastic work the same elements did in the cycle, over the same volume. Counted in the
+    /// life by a law that [counts it](FatigueLaw::counts_plastic), and only reported beside it by
+    /// one that does not.
     pub plastic: f64,
-    /// The largest creep work density any one element of the material did in the cycle.
+    /// The work density the law reads — [`FatigueLaw::work`] — of the element of the material the
+    /// law gives the shortest life in the cycle, each element read from its own creep and plastic
+    /// work. For Syed's that is the most creep; for the partitioned law the element with the
+    /// largest `1/N_p + 1/N_c`, which need not have done the most of either.
     pub worst: f64,
     /// That element.
     pub worst_at: [usize; 3],
@@ -5613,25 +5688,24 @@ pub struct Fatigue {
 }
 
 impl Fatigue {
-    /// The cycles to failure the law gives for the last completed cycle's creep work density.
-    /// `None` before any cycle has completed, or for a density the law refuses.
+    /// The cycles to failure the law gives for the last completed cycle's work densities. `None`
+    /// before any cycle has completed, or for a density the law refuses.
     pub fn life(&self) -> Option<f64> {
         let last = self.cycles.last()?;
-        self.spec
-            .law
-            .life()
-            .cycles(pantometry::units::Pressure::from_si(last.creep))
+        self.spec.law.cycles(last.creep, last.plastic)
     }
 
-    /// How far the last cycle's creep work density is from the one before it, as a fraction of
-    /// the larger of the two: how far the work a cycle does had still to settle. `None` before two
+    /// How far the last cycle's work density is from the one before it, as a fraction of the
+    /// larger of the two: how far the work a cycle does had still to settle. The work the law
+    /// reads — the creep for Syed's, creep and plastic for the partitioned law. `None` before two
     /// cycles; zero for two cycles of no work.
     pub fn unsettled(&self) -> Option<f64> {
         let n = self.cycles.len();
         if n < 2 {
             return None;
         }
-        let (before, last) = (self.cycles[n - 2].creep, self.cycles[n - 1].creep);
+        let law = self.spec.law;
+        let (before, last) = (law.work(&self.cycles[n - 2]), law.work(&self.cycles[n - 1]));
         // Over the larger of the two, so a last cycle of no work is a whole cycle's change rather
         // than an infinity, and two of none have not moved.
         let scale = last.abs().max(before.abs());
@@ -5655,10 +5729,15 @@ impl std::fmt::Display for Fatigue {
             self.spec.cycle_s,
             self.spec.law.spelled()
         )?;
+        let counted = if self.spec.law.counts_plastic() {
+            "counted"
+        } else {
+            "not counted"
+        };
         for (n, c) in self.cycles.iter().enumerate() {
             writeln!(
                 f,
-                "    cycle {:>3}  creep {:.4e} MJ/m3   plastic {:.4e} MJ/m3 (not counted)   \
+                "    cycle {:>3}  creep {:.4e} MJ/m3   plastic {:.4e} MJ/m3 ({counted})   \
                  worst element {:.4e} MJ/m3 at {:?}",
                 n + 1,
                 c.creep * 1e-6,
@@ -7395,22 +7474,35 @@ impl World {
             }
             let volume = track.volume * track.elements.len() as f64;
             let (mut creep, mut plastic) = (0.0, 0.0);
-            let (mut worst, mut worst_at) = (f64::NEG_INFINITY, [0, 0, 0]);
+            let law = track.reading.spec.law;
+            let (mut damage, mut worst, mut worst_at) = (f64::NEG_INFINITY, f64::NAN, [0, 0, 0]);
             for ((was, is), at) in track.began.iter().zip(&now).zip(&track.elements) {
-                let did = is[0] - was[0];
+                let (did, flowed) = (is[0] - was[0], is[1] - was[1]);
                 creep += did;
-                plastic += is[1] - was[1];
-                // A NaN is kept, as the yield check keeps one: an element whose work went wrong
-                // must not leave the largest of the ones that did not.
-                if !worst.is_nan() && (did.is_nan() || did > worst) {
-                    worst = did;
+                plastic += flowed;
+                // **The worst element is the one the law gives the shortest life**, read from
+                // its own two works: for Syed's the most creep, for the partitioned law the
+                // largest `1/N_p + 1/N_c`, which the most creep alone need not be. A work the
+                // law refuses is a NaN damage, and a NaN is kept, as the yield check keeps one:
+                // an element whose work went wrong must not leave the largest of the ones that
+                // did not.
+                let (c, p) = (did / track.volume, flowed / track.volume);
+                let hurt = law.cycles(c, p).map_or(f64::NAN, |n| 1.0 / n);
+                if !damage.is_nan() && (hurt.is_nan() || hurt > damage) {
+                    damage = hurt;
+                    worst = law.work(&FatigueCycle {
+                        creep: c,
+                        plastic: p,
+                        worst: f64::NAN,
+                        worst_at: *at,
+                    });
                     worst_at = *at;
                 }
             }
             track.reading.cycles.push(FatigueCycle {
                 creep: creep / volume,
                 plastic: plastic / volume,
-                worst: worst / track.volume,
+                worst,
                 worst_at,
             });
             track.began = now;

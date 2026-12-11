@@ -98,7 +98,8 @@
 //! at a steady rate, held past yield, and hung from a dead load past yield.
 //!
 //! **Fatigue** is [`EnergyLife`]: the cycles to failure of a cycle that does a given inelastic
-//! work a unit volume, the form of the energy-based laws solder joints are rated by.
+//! work a unit volume, the form of the energy-based laws solder joints are rated by, and
+//! [`PartitionedLife`], two of them added as damages, for a body that both yields and creeps.
 //! [`Block::plastic_work_at`] and [`Block::creep_work_at`] say where in a body that work was done,
 //! checked element by element against closed forms that differ along a column.
 //!
@@ -124,7 +125,7 @@ mod waves;
 pub use block::{Block, Cycled, Face, Growth, Kinematics};
 pub use creep::Creep;
 pub use element::Formulation;
-pub use fatigue::{EnergyLife, Paris};
+pub use fatigue::{EnergyLife, Paris, PartitionedLife};
 pub use finite::NeoHookean;
 pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;
