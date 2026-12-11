@@ -479,7 +479,7 @@ pub const PRESETS: [Preset; 39] = [
     Preset {
         file: "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json",
         area: "mechanics",
-        title: "an epoxy bond line cooled from its cure cracks from 1 to 5.5 mm, and one half its size holds",
+        title: "a bond line cooled from its cure cracks 1 to 5.5 mm, and one half its size only by fatigue",
         kinds: &["block", "structure"],
         files: &[],
         json: include_str!("../scenes/39-a-thick-bond-line-cracks-and-a-thin-one-holds.json"),

@@ -1,5 +1,5 @@
 {
-  "title": "an epoxy bond line cooled from its cure cracks from 1 to 5.5 mm, and one half its size holds",
+  "title": "a bond line cooled from its cure cracks 1 to 5.5 mm, and one half its size only by fatigue",
   "duration_s": 1.0,
   "frames": 1,
   "materials": {
@@ -21,7 +21,8 @@
                { "face": "z-max", "as": "clamp" }],
       "follows": "thin heat", "reference_c": 120.0,
       "crack": { "face": "z-min", "toward": "x", "length_mm": 0.5,
-                 "toughness_j_per_m2": 70.0 } },
+                 "toughness_j_per_m2": 70.0,
+                 "paris": { "coefficient": 3.0e-15, "exponent": 4.0, "cycles": 100000.0 } } },
     { "kind": "block", "name": "thick heat", "cells": [48, 1, 4], "cell_mm": 0.125,
       "initial_c": 20.0, "material": "epoxy" },
     { "kind": "structure", "name": "thick", "cells": [48, 1, 4], "cell_mm": 0.125,

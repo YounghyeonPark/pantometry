@@ -5065,7 +5065,9 @@ impl FormulationSpec {
 /// critical rate `G_c`, the crack **grows by Griffith's criterion** after every solve, at the build
 /// and after every window: while `G ≥ G_c` its front moves a cell and the body is solved again.
 /// What the growth released is the `fracture work` reading, and the ledger keeps it beside the
-/// work the loads put in. Absent, the crack stays as it is drawn and is only read.
+/// work the loads put in. Absent, the crack stays as it is drawn and is only read. Given `paris`
+/// beside it, the crack also grows below its toughness by fatigue, through the cycles the scene
+/// says the build's loads are put through: see [`ParisSpec`].
 ///
 /// The front moves a whole cell at a time, so it stops at the first node where `G < G_c`, up to a
 /// cell past where a front free to stop anywhere would.
@@ -5106,6 +5108,48 @@ pub struct CrackSpec {
     /// The critical energy release rate it grows against, J/m². Absent, it does not grow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toughness_j_per_m2: Option<f64>,
+    /// A fatigue law it also grows by, and how many cycles of the build's loads it is put
+    /// through. Absent, it grows only at its toughness. See [`ParisSpec`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paris: Option<ParisSpec>,
+}
+
+/// A crack's growth by fatigue, Paris's law in the energy release rate, and the cycles it is
+/// grown through.
+///
+/// ```json
+/// "paris": { "coefficient": 3.0e-15, "exponent": 4.0, "cycles": 100000.0 }
+/// ```
+///
+/// [`Paris`](pantometry::elastic::Paris): `da/dN = C G_maxᵐ`, `coefficient` `C` in metres a cycle
+/// per `(J/m²)ᵐ` and `exponent` `m`. **A cycle is the build's loads taken on and off**, every one
+/// of them, the stress-free strain of a structure that follows a block included: a bond line
+/// cooled from its cure and warmed back to it, the load ratio zero the law is for. At the build,
+/// after the first solve, the crack is grown through `cycles` of them by
+/// [`Block::grow_crack_by_cycles`](pantometry::elastic::Block::grow_crack_by_cycles), a whole cell
+/// at a time for the cycles each takes. Where its `G` reaches the toughness the next peak runs it
+/// by Griffith's criterion, and the cycles left go on from where that arrests. Only at the build:
+/// a later window's solve grows the crack by Griffith alone, since what it holds is not a cycle
+/// the scene has said it repeats.
+///
+/// The cycles the crack grew through are the `fatigue cycles` reading: all of them, or as many as
+/// paid for whole cells, the remainder short of the next cell's cost. A crack run through the body
+/// stops the run as one Griffith runs through does, with the cycles it took in the words.
+///
+/// # What is refused
+///
+/// - a law with no `toughness_j_per_m2` beside it: the law leaves out the rise toward the
+///   toughness, and without one nothing would hand the crack to Griffith where it is reached;
+/// - a `coefficient` or `exponent` that is not positive and finite, and `cycles` that are not.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ParisSpec {
+    /// `C`, in metres a cycle per `(J/m²)ᵐ`.
+    pub coefficient: f64,
+    /// `m`.
+    pub exponent: f64,
+    /// How many cycles of the build's loads the crack is grown through.
+    pub cycles: f64,
 }
 
 /// Put `c` on `body`, a structure `name` of `cell_mm` cells held by `held`, or say why it cannot
@@ -5150,6 +5194,26 @@ fn crack_body(
         if t.is_nan() || t <= 0.0 || t.is_infinite() {
             return Err(format!(
                 "{site}: toughness_j_per_m2 must be positive and finite, got {t}"
+            ));
+        }
+    }
+    if let Some(p) = &c.paris {
+        if c.toughness_j_per_m2.is_none() {
+            return Err(format!(
+                "{site}: paris grows a crack below its toughness and leaves out the rise toward \
+                 it, so it needs toughness_j_per_m2 beside it, where Griffith takes the crack over"
+            ));
+        }
+        if pantometry::elastic::Paris::new(p.coefficient, p.exponent).is_none() {
+            return Err(format!(
+                "{site}/paris: coefficient and exponent must be positive and finite, got {} and {}",
+                p.coefficient, p.exponent
+            ));
+        }
+        if p.cycles.is_nan() || p.cycles <= 0.0 || p.cycles.is_infinite() {
+            return Err(format!(
+                "{site}/paris: cycles must be positive and finite, got {}",
+                p.cycles
             ));
         }
     }
@@ -5235,6 +5299,121 @@ fn shut(body: &pantometry::elastic::Block, name: &str) -> Result<(), Violation> 
             through.to_si(),
         )),
         None => Ok(()),
+    }
+}
+
+/// The run's refusal of a structure whose crack ran through it, `cycles` into its fatigue if it
+/// was being cycled, and by the cycles themselves if `by_fatigue`, rather than by Griffith's
+/// criterion. See [`CrackSpec`] and [`ParisSpec`].
+fn run_through(
+    body: &pantometry::elastic::Block,
+    name: &str,
+    cycles: Option<f64>,
+    by_fatigue: bool,
+) -> Violation {
+    let after = cycles.map_or(String::new(), |n| format!(" after {n} cycles of fatigue,"));
+    // A crack the cycles carried to the last node got there below its toughness, a cell at a
+    // time, and saying "still at the toughness" of it would be false.
+    let how = if by_fatigue {
+        "grown by them a cell at a time"
+    } else {
+        "with the energy release rate still at the toughness"
+    };
+    Violation::at(
+        name,
+        format!(
+            "crack run through the body:{after} its front reached the last node it can stand at \
+             {how}, and what follows would be read on a body solved as whole; the crack length \
+             reached, m"
+        ),
+        body.crack_length().map_or(f64::NAN, |l| l.to_si()),
+    )
+}
+
+/// The run's refusal of a structure that would not solve after its crack grew a cell.
+///
+/// The library's contract, kept, and not a measured path: the tolerance is the one the solve
+/// before it just met, and no scene has been found whose next cell fails it.
+fn unsolved_after_growth(body: &pantometry::elastic::Block, name: &str) -> Violation {
+    Violation::at(
+        name,
+        "equilibrium not reached after the crack grew a cell; the residual it stopped at",
+        body.residual(),
+    )
+}
+
+/// The run's refusal of a solved, cracked structure whose `G` cannot be read. `CrackSpec` refused
+/// every body whose `G` is not the elastic one, so this is a body the format did not expect.
+fn unreadable(body: &pantometry::elastic::Block, name: &str) -> Violation {
+    Violation::at(
+        name,
+        "energy release rate unreadable on a solved, cracked body, so its crack cannot be grown; \
+         the crack length, m",
+        body.crack_length().map_or(f64::NAN, |l| l.to_si()),
+    )
+}
+
+/// Grow `body`'s crack by Griffith's criterion against `gc`, or say why the run stops. `cycles`
+/// is how far into its fatigue it is, for the words, if it is being cycled.
+fn griffith(
+    body: &mut pantometry::elastic::Block,
+    name: &str,
+    gc: pantometry::elastic::EnergyReleaseRate,
+    cycles: Option<f64>,
+) -> Result<(), Violation> {
+    use pantometry::elastic::Growth;
+    match body.grow_crack(gc, 1e-10) {
+        Some(Growth::Arrested { .. }) => Ok(()),
+        Some(Growth::Severed { .. }) => Err(run_through(body, name, cycles, false)),
+        Some(Growth::Unsolved { .. }) => Err(unsolved_after_growth(body, name)),
+        None => Err(unreadable(body, name)),
+    }
+}
+
+/// Grow `body`'s crack through `p`'s cycles against `gc`, handing it to Griffith wherever its `G`
+/// reaches the toughness, and return the cycles it grew through. See [`ParisSpec`].
+fn cycle(
+    body: &mut pantometry::elastic::Block,
+    name: &str,
+    p: &ParisSpec,
+    gc: pantometry::elastic::EnergyReleaseRate,
+) -> Result<f64, Violation> {
+    use pantometry::elastic::Cycled;
+    // `crack_body` refused a law that is none.
+    let law = pantometry::elastic::Paris::new(p.coefficient, p.exponent)
+        .expect("CrackSpec refused a Paris law that is not one");
+    let mut spent = 0.0;
+    loop {
+        // Never below zero: a cell is grown only where what it takes fits in what is left.
+        match body.grow_crack_by_cycles(law, p.cycles - spent, gc, 1e-10) {
+            Some(Cycled::Spent { cycles, .. }) => return Ok(spent + cycles),
+            // Arrested, its `G` is below the toughness again, so the next call grows by cycles
+            // or is spent: each turn of this loop moves the front or ends it.
+            Some(Cycled::Critical { cycles, .. }) => {
+                spent += cycles;
+                griffith(body, name, gc, Some(spent))?;
+            }
+            Some(Cycled::Severed { cycles, .. }) => {
+                return Err(run_through(body, name, Some(spent + cycles), true))
+            }
+            Some(Cycled::Unsolved { .. }) => return Err(unsolved_after_growth(body, name)),
+            // The library restores the body as it was and says the next cell would shut, which
+            // this crack does not model: the run stops, as it does on a crack the solve shut.
+            // Not a measured path; the library's own tests name it unreached.
+            Some(Cycled::Shut { cycles, .. }) => {
+                return Err(Violation::at(
+                    name,
+                    format!(
+                        "crack would shut a cell on, after {} cycles of fatigue: its faces would \
+                         move through the plane it opens on, which this crack does not model; \
+                         the crack length, m",
+                        spent + cycles
+                    ),
+                    body.crack_length().map_or(f64::NAN, |l| l.to_si()),
+                ))
+            }
+            None => return Err(unreadable(body, name)),
+        }
     }
 }
 
@@ -6363,6 +6542,9 @@ pub struct World {
     /// Each structure's fatigue reading so far, and what it reads the next cycle against. See
     /// [`World::fatigue`].
     fatigue: BTreeMap<String, FatigueTrack>,
+    /// The cycles each structure's crack has been grown through by its [`ParisSpec`], kept once
+    /// they are taken: at the build, and never again. Each frame reads it as `fatigue cycles`.
+    cycled: BTreeMap<String, f64>,
 }
 
 /// What a [`FatigueSpec`] reads between cycles: the elements of its material, and the creep and
@@ -6811,6 +6993,7 @@ impl World {
             yield_strength,
             past_yield: BTreeMap::new(),
             fatigue,
+            cycled: BTreeMap::new(),
         };
         // **Before the first capture**, so a stage at `0 s` is in the picture the run opens on
         // rather than one frame into it, which would read as a transient the scene never asked
@@ -7008,6 +7191,16 @@ impl World {
     pub fn capture(&self) -> Frame {
         let mut frame = pantometry::scene::capture(&self.sim, &self.placed);
         self.probe_into(&mut frame);
+        // The cycles a crack grew through by fatigue, beside the length it reached: the world
+        // took them, so the body's own readings cannot say them.
+        for (name, cycles) in &self.cycled {
+            frame.readings.push(pantometry::core::Reading::new(
+                name.clone(),
+                "fatigue cycles",
+                *cycles,
+                "",
+            ));
+        }
         frame
     }
 
@@ -7371,7 +7564,8 @@ impl World {
     /// solves first at the old strain and refuses there, so an input that only the new strain
     /// fails to solve has not been found.
     pub(crate) fn resolve_structures(&mut self) -> Result<(), Violation> {
-        let names: Vec<(String, Option<f64>)> = self
+        type Named = (String, Option<f64>, Option<ParisSpec>);
+        let names: Vec<Named> = self
             .scene
             .domains
             .iter()
@@ -7379,11 +7573,12 @@ impl World {
                 DomainSpec::Structure { name, crack, .. } => Some((
                     name.clone(),
                     crack.as_ref().and_then(|c| c.toughness_j_per_m2),
+                    crack.as_ref().and_then(|c| c.paris.clone()),
                 )),
                 _ => None,
             })
             .collect();
-        for (name, toughness) in names {
+        for (name, toughness, paris) in names {
             let Some(body) = self.sim.domain_as_mut::<pantometry::elastic::Block>(&name) else {
                 continue;
             };
@@ -7441,39 +7636,16 @@ impl World {
             // and after it, where a crack that shut as it grew arrested there.
             shut(body, &name)?;
             if let Some(gc) = toughness {
-                use pantometry::elastic::Growth;
-                match body.grow_crack(pantometry::elastic::EnergyReleaseRate::from_si(gc), 1e-10) {
-                    Some(Growth::Arrested { .. }) => {}
-                    Some(Growth::Severed { .. }) => {
-                        let length = body.crack_length().map_or(f64::NAN, |l| l.to_si());
-                        return Err(Violation::at(
-                            name.clone(),
-                            "crack run through the body: its front reached the last node it can \
-                             stand at with the energy release rate still at the toughness, and \
-                             what follows would be read on a body solved as whole; the crack \
-                             length reached, m",
-                            length,
-                        ));
+                let gc = pantometry::elastic::EnergyReleaseRate::from_si(gc);
+                // **The cycles once, at the build**, and Griffith after every solve. A crack the
+                // cycles grew is arrested where they left it, so Griffith there grows nothing;
+                // after a later window it reads the new field as a peak, as any crack does.
+                match paris.filter(|_| !self.cycled.contains_key(&name)) {
+                    Some(p) => {
+                        let spent = cycle(body, &name, &p, gc)?;
+                        self.cycled.insert(name.clone(), spent);
                     }
-                    // The library's contract, kept, and not a measured path: the tolerance is the
-                    // one the solve above just met, and no scene has been found whose next cell
-                    // fails it.
-                    Some(Growth::Unsolved { .. }) => {
-                        return Err(Violation::at(
-                            name.clone(),
-                            "equilibrium not reached after the crack grew a cell; the residual \
-                             it stopped at",
-                            body.residual(),
-                        ));
-                    }
-                    None => {
-                        return Err(Violation::at(
-                            name.clone(),
-                            "energy release rate unreadable on a solved, cracked body, so its \
-                             crack cannot be grown; the crack length, m",
-                            body.crack_length().map_or(f64::NAN, |l| l.to_si()),
-                        ));
-                    }
+                    None => griffith(body, &name, gc, None)?,
                 }
                 shut(body, &name)?;
             }

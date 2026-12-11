@@ -4356,8 +4356,8 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             // The first is the long crack's `G` and an upper bound here, since a short flaw and a
             // front near a free end both read less. Every length the thick front crossed is held
             // under it, so by the last line so is every such length of the thin line, whose
-            // `G_ss`, 46.7 J/m², is below the toughness: **no crack in it can grow**, which is
-            // what holding means. The bound pins `G`'s prefactor only to some 10%, and the release
+            // `G_ss`, 46.7 J/m², is below the toughness: **no crack in it can grow at a peak**,
+            // which is what holding means. The bound pins `G`'s prefactor only to some 10%, and the release
             // to a tenth of a percent, against the energy the body lost rather than the closed
             // form; the closed form holds it to `1e-5` in `a_structure_cracks`, whose long crack
             // in the same bond reads `G_ss` through the same scene keys.
@@ -4368,6 +4368,25 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             // prefactor, read at the wrong node, or missing its `½`. What it catches is a length
             // written into the code as a number: an absolute tolerance, a fixed penalty, a
             // hard-coded size.
+            //
+            // **And the thin line, cycled.** Holding is against one peak. The scene puts it
+            // through 10⁵ cycles of its cooling as well, `paris` on its crack, and fatigue grows
+            // what Griffith does not. Held here, with `G` below `G_ss` over every length it
+            // crossed, so below the toughness:
+            //
+            // ```text
+            //   N = Σ ½ dx (1/(C G₀ᵐ) + 1/(C G₁ᵐ))     the reading is what its cells took
+            //   budget − N < the next cell's cost      it stopped because the next did not fit
+            // ```
+            //
+            // Each cell's cost written here with `powf` on the `G` of copies, not the law's
+            // `exp(m ln G + ln C)` on the scene's own, so the first line is the scene's key
+            // reaching the law and its cycles reaching the reading. It is not a closed form for
+            // the cycles: what holds the law's arithmetic is `pantometry-elastic`'s
+            // `a_crack_grows_by_cycles`, against a strip to `1e-9` and the rule's own second
+            // order. A bracket from `G_ss` and the least `G` read, 87373 and 130932 cycles about
+            // the 97363 taken, was here and is not: the sum of the same `G` lies inside it by
+            // construction, so it could never be what failed.
             "39-a-thick-bond-line-cracks-and-a-thin-one-holds.json" => {
                 let block = |n: &str| {
                     world
@@ -4463,7 +4482,8 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // is of the file, not of the code: that it states a thin line below its toughness.
                 let held = reading("thin", "energy release rate");
                 println!(
-                    "  {name}: thin G {held:.4} J/m², its G_ss {:.4}, G_c {toughness}",
+                    "  {name}: thin G {held:.4} J/m² at its cycled front, its G_ss {:.4}, \
+                     G_c {toughness}",
                     steady(small)
                 );
                 assert!(
@@ -4476,15 +4496,54 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: the thin line reads {held} past its own G_ss {}",
                     steady(small)
                 );
-                assert_eq!(
-                    cells(thin, small),
-                    flaw,
-                    "{name}: the thin line's crack moved"
+
+                // **And grows by fatigue**: every length it crossed under its bound, the reading
+                // the sum of what its cells took, and the next cell one the budget could not pay
+                // for.
+                let paris = &entry("thin")["crack"]["paris"];
+                let (c, m, budget) = (
+                    number(&paris["coefficient"], "coefficient"),
+                    number(&paris["exponent"], "exponent"),
+                    number(&paris["cycles"], "cycles"),
                 );
-                assert_eq!(
-                    reading("thin", "fracture work"),
-                    0.0,
-                    "{name}: the thin line booked fracture work"
+                let per_cell = |g: f64| small / (c * g.powf(m));
+                let reach = cells(thin, small);
+                assert!(
+                    flaw < reach && reach < 47,
+                    "{name}: the thin crack did not grow by fatigue and stop: {reach} cells"
+                );
+                let walked: Vec<f64> = (flaw..=reach + 1).map(|a| g_at(thin, a)).collect();
+                let thin_crossed = &walked[..walked.len() - 1];
+                for (a, g) in (flaw..).zip(thin_crossed) {
+                    assert!(
+                        *g < steady(small),
+                        "{name}: at {a} cells the thin line reads {g} past its G_ss {}",
+                        steady(small)
+                    );
+                }
+                let spent = reading("thin", "fatigue cycles");
+                let took: f64 = thin_crossed
+                    .windows(2)
+                    .map(|w| 0.5 * (per_cell(w[0]) + per_cell(w[1])))
+                    .sum();
+                let next =
+                    0.5 * (per_cell(walked[walked.len() - 2]) + per_cell(walked[walked.len() - 1]));
+                println!(
+                    "  {name}: thin cycled {budget} ran {flaw} -> {reach} cells in {spent:.3} \
+                     cycles, G {:.4} to {:.4}; its cells {took:.3} ({:+.2e}), the next {next:.3}",
+                    thin_crossed[0],
+                    thin_crossed[thin_crossed.len() - 1],
+                    spent / took - 1.0
+                );
+                // The copies' `G` is held to the scene's to `1e-8` below, and a cell's cycles go
+                // as `G⁻ᵐ`, so `m` of that.
+                assert!(
+                    (spent - took).abs() <= m * 1e-8 * took,
+                    "{name}: the fatigue cycles {spent} are not what its cells took, {took}"
+                );
+                assert!(
+                    spent <= budget && budget - spent < next,
+                    "{name}: {spent} of {budget} cycles spent with a next cell of {next} unpaid"
                 );
 
                 // **The thick line cracks**: its flaw past the toughness, its front stopped short
@@ -4525,11 +4584,11 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 // **The copies are the scene's bodies.** Every check above and below that reads a
                 // copy cracked again and solved from scratch rests on its `G` being the one the
                 // scene read off its own body, grown a cell at a time; so where the two meet,
-                // at the thick front and the thin flaw, they are held together. Measured equal;
+                // at the two fronts the scene grew, they are held together. Measured equal;
                 // `1e-8` is a hundred times the `1e-10` either solve stops at.
                 for (n, copy, own) in [
                     ("thick", g_at(thick, front), g),
-                    ("thin", g_at(thin, flaw), held),
+                    ("thin", g_at(thin, reach), held),
                 ] {
                     println!(
                         "  {name}: {n} copy G {copy:.12} against the scene's {own:.12} ({:+.2e})",
@@ -4583,6 +4642,23 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 assert!(
                     (released - trapezoid).abs() <= 1e-3 * trapezoid,
                     "{name}: released {released} J where the G it crossed says {trapezoid}"
+                );
+                // The thin line's fatigue releases the same way, a cell at a time.
+                let thin_cell = 0.5 * small * small;
+                let thin_trapezoid: f64 = thin_crossed
+                    .windows(2)
+                    .map(|w| 0.5 * (w[0] + w[1]) * thin_cell)
+                    .sum();
+                let thin_released = reading("thin", "fracture work");
+                println!(
+                    "  {name}: thin released {thin_released:.6e} J, by trapezoids \
+                     {thin_trapezoid:.6e} J ({:+.2e})",
+                    thin_released / thin_trapezoid - 1.0
+                );
+                assert!(
+                    (thin_released - thin_trapezoid).abs() <= 1e-3 * thin_trapezoid,
+                    "{name}: the thin line released {thin_released} J where the G it crossed \
+                     says {thin_trapezoid}"
                 );
             }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
@@ -4813,6 +4889,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "energy [kcal/mol]",
             "energy release rate [J/m²]",
             "fat [mg/L]",
+            "fatigue cycles []",
             "field energy [J]",
             "flow [g/s]",
             "formal charge [e]",

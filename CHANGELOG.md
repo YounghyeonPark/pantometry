@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **A scene can cycle a crack: `paris` on a structure's `crack`, and scene 39's thin bond line
+  grows by it.** The fatigue law could be called and no scene could state it, so a bond line that
+  held at a peak held for ever. `"paris": { "coefficient", "exponent", "cycles" }` beside a
+  `toughness_j_per_m2` puts the build's loads, the cooling from a cure among them, on and off that
+  many times, at the build and only there; where `G` reaches the toughness Griffith takes the crack
+  and the cycles left go on from where it arrests, and the `fatigue cycles` reading says how many it
+  grew through. A crack the cycles run through the body stops the run by name, with the cycles it
+  took and as grown by them rather than at its toughness. Scene 39's thin line, under 10⁵ cycles of its
+  cooling with a law of the scene's own, grows from 0.5 mm to 1.75 mm in 97 363 of them, its `G`
+  rising from 42.2 to 46.1 J/m² below a toughness of 70; `tests/scene.rs` holds every length it
+  crossed below its `G_ss`, the reading to the sum of its cells on the `G` of copies, the next cell
+  past what was left, and the release by trapezoids, 2.7e-4. `a_structure_cracks` holds the key to
+  the library's own growth to the bit, Griffith's hand-over and the cycles after it, that a later
+  window cycles nothing again, the run through by name with its count, and the refusals: no
+  toughness beside the law, a law that is none, cycles that are not positive and finite.
+
 - **A crack can grow by fatigue: `Paris` and `Block::grow_crack_by_cycles`.** A crack could be
   grown only by Griffith's criterion, all at once at a peak; nothing grew one a little every cycle
   below its toughness, which is how most cracks that end a part's life grow. `Paris` is

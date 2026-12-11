@@ -1,5 +1,6 @@
 //! A structure's `crack` key: a crack on a symmetry plane of the body, read by its energy release
-//! rate and grown by Griffith's criterion against a stated toughness.
+//! rate and grown by Griffith's criterion against a stated toughness, and by fatigue below it
+//! through the cycles its `paris` states.
 //!
 //! Checked on a bond line of epoxy cooled from its cure: half of a layer `2h` thick between two
 //! rigid adherends, clamped at `z = h`, the mid-plane `z = 0` the crack's face, a flaw at the
@@ -612,4 +613,303 @@ fn a_crack_is_kept_through_the_file_and_the_finer_grid() {
         "the finer grid's crack did not grow against the toughness the coarse one grew against"
     );
     assert!(read(&world, "energy release rate") < 0.85 * steady());
+}
+
+/// This file's flaw against `toughness` as a share of `G_ss`, put through `cycles` of a Paris law
+/// `C Gᵐ` with `PARIS`'s constants.
+fn cycled(toughness: f64, cycles: f64) -> String {
+    let (c, m) = PARIS;
+    format!(
+        r#", "crack": {{ "face": "z-min", "toward": "x", "length_mm": {:?},
+             "toughness_j_per_m2": {:?},
+             "paris": {{ "coefficient": {c:?}, "exponent": {m:?}, "cycles": {cycles:?} }} }}"#,
+        FLAW as f64 * CELL_MM,
+        toughness * steady()
+    )
+}
+
+/// A law under which this file's flaw, at some 80 J/m², takes some three thousand cycles a cell.
+const PARIS: (f64, f64) = (1.0e-15, 4.0);
+
+/// The `fatigue cycles` reading of `world`'s frame where it stands.
+fn cycles_read(world: &World) -> f64 {
+    let frame = world.capture();
+    frame
+        .readings
+        .iter()
+        .find(|r| r.domain == "bond" && r.label == "fatigue cycles")
+        .map(|r| r.value)
+        .unwrap_or_else(|| panic!("no fatigue cycles in {:?}", frame.readings))
+}
+
+/// What `pantometry-elastic` does with the same law, the same cycles and the same toughness, by
+/// the rule the scene states: cycles until the toughness, Griffith there, the rest of the cycles
+/// on from where it arrests. The body grown, the cycles, and, if Griffith ran, how many cells the
+/// cycles grew after its last arrest.
+fn by_hand(toughness: f64, budget: f64) -> (pantometry::elastic::Block, f64, Option<usize>) {
+    use pantometry::elastic::{Cycled, EnergyReleaseRate, Growth, Paris};
+    let world = World::build(bond(&flaw(None))).expect("the flaw builds");
+    let mut b = body(&world).clone();
+    let law = Paris::new(PARIS.0, PARIS.1).expect("a law");
+    let gc = EnergyReleaseRate::from_si(toughness * steady());
+    let (mut spent, mut griffith) = (0.0, false);
+    loop {
+        match b.grow_crack_by_cycles(law, budget - spent, gc, 1e-10) {
+            Some(Cycled::Spent { cycles, cells }) => {
+                return (b, spent + cycles, griffith.then_some(cells))
+            }
+            Some(Cycled::Critical { cycles, .. }) => {
+                spent += cycles;
+                griffith = true;
+                assert!(matches!(
+                    b.grow_crack(gc, 1e-10),
+                    Some(Growth::Arrested { .. })
+                ));
+            }
+            other => panic!("by hand: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn cycled_below_its_toughness_a_crack_grows_and_only_at_the_build() {
+    // Half again `G_ss` is a toughness no length of this bond reaches, so whatever grows is the
+    // fatigue's alone. The flaw at 80 J/m² takes some three thousand cycles a cell.
+    let budget = 3.0e4;
+    let crack = cycled(1.5, budget);
+    let mut world = Bond {
+        crack: &crack,
+        ..Bond::default()
+    }
+    .build()
+    .expect("a cycled bond builds");
+    let (hand, took, griffith) = by_hand(1.5, budget);
+    let front = cells(&world, CELL_MM);
+    let spent = cycles_read(&world);
+    println!("cycled {budget}: {FLAW} -> {front} cells in {spent} cycles");
+    assert_eq!(griffith, None, "a toughness past G_ss was reached");
+    assert!(front > FLAW as f64, "cycled and did not grow: {front}");
+    assert!(spent > 0.0 && spent <= budget, "{spent} of {budget} cycles");
+    // The scene's key reaching the law: the same body, to the bit, as the law grows by hand. The
+    // law itself is held against closed forms by `pantometry-elastic`'s `a_crack_grows_by_cycles`.
+    assert_eq!(spent, took, "the scene's cycles are not the law's");
+    assert_eq!(
+        read(&world, "crack length"),
+        hand.crack_length().expect("a crack").to_si()
+    );
+    assert_eq!(
+        read(&world, "fracture work"),
+        hand.readings()
+            .iter()
+            .find(|r| r.label == "fracture work")
+            .expect("fracture work")
+            .value
+    );
+    assert!(read(&world, "fracture work") > 0.0);
+
+    // **Only at the build.** A window on holds the same field, which a crack below its toughness
+    // does not grow under; read again as cycles, it would have taken another budget's worth.
+    let released = read(&world, "fracture work");
+    world
+        .advance(pantometry::units::Time::from_si(1.0))
+        .expect("a window on a cycled crack");
+    assert_eq!(cells(&world, CELL_MM), front, "a window grew the crack");
+    assert_eq!(
+        cycles_read(&world),
+        spent,
+        "a window cycled the crack again"
+    );
+    assert_eq!(read(&world, "fracture work"), released);
+
+    // And a crack with no `paris` reads no cycles: the reading is the law's.
+    let plain = World::build(bond(&flaw(Some(1.5)))).expect("a tough bond builds");
+    assert!(
+        !plain
+            .capture()
+            .readings
+            .iter()
+            .any(|r| r.label == "fatigue cycles"),
+        "a crack never cycled read fatigue cycles"
+    );
+}
+
+#[test]
+fn cycled_to_its_toughness_griffith_takes_it_and_the_cycles_go_on() {
+    // Nineteen twentieths of `G_ss`: the flaw reads 0.90 and a few cells on reads more, so the
+    // cycles bring the front to the toughness, Griffith runs it to where the free end lowers `G`
+    // below the toughness again, and the cycles left go on from there.
+    let budget = 3.0e4;
+    let start = read(
+        &World::build(bond(&flaw(None))).expect("the flaw builds"),
+        "energy release rate",
+    );
+    assert!(start < 0.95 * steady(), "the flaw starts at its toughness");
+    let (hand, took, griffith) = by_hand(0.95, budget);
+    let Some(after) = griffith else {
+        panic!("the cycles never brought the crack to its toughness");
+    };
+    println!("by hand: {after} cells cycled after Griffith's arrest");
+    assert!(
+        after > 0,
+        "no cycles went on after Griffith arrested the crack"
+    );
+    let crack = cycled(0.95, budget);
+    let world = Bond {
+        crack: &crack,
+        ..Bond::default()
+    }
+    .build()
+    .expect("a cycled bond builds");
+    let front = cells(&world, CELL_MM);
+    let spent = cycles_read(&world);
+    println!("cycled {budget} to the toughness: {FLAW} -> {front} cells in {spent} cycles");
+    assert_eq!(
+        spent, took,
+        "the scene's cycles are not the law's and Griffith's"
+    );
+    assert_eq!(
+        read(&world, "crack length"),
+        hand.crack_length().expect("a crack").to_si()
+    );
+    assert_eq!(
+        read(&world, "fracture work"),
+        hand.readings()
+            .iter()
+            .find(|r| r.label == "fracture work")
+            .expect("fracture work")
+            .value,
+        "the scene's release is not the law's and Griffith's"
+    );
+    assert!(read(&world, "energy release rate") < 0.95 * steady());
+}
+
+#[test]
+fn cycled_through_the_body_a_crack_stops_the_run_with_its_cycles() {
+    // The far end on a roller and a toughness no length reaches: the cycles run the crack to the
+    // last node, and the run stops there by name, with how many it took.
+    let roller = r#", { "face": "x-max", "as": "roller" }"#;
+    let crack = cycled(1.5, 1.0e9);
+    let built = Bond {
+        far: roller,
+        crack: &crack,
+        ..Bond::default()
+    }
+    .build();
+    let Err(why) = built else {
+        panic!("a crack cycled through the joint built");
+    };
+    println!("{why}");
+    assert!(
+        why.contains("crack run through the body: after ")
+            && why.contains(" cycles of fatigue")
+            && why.contains("grown by them a cell at a time"),
+        "{why}"
+    );
+    // Not by Griffith: no length of this joint reaches half again `G_ss`.
+    assert!(!why.contains("still at the toughness"), "{why}");
+    // And how many it took: some, and no more than it was given. Measured 69108.8; a count that
+    // left out the cells the cycles grew would say none.
+    let took: f64 = why
+        .split_once("after ")
+        .and_then(|(_, rest)| rest.split_once(" cycles"))
+        .and_then(|(n, _)| n.parse().ok())
+        .unwrap_or_else(|| panic!("no count in {why}"));
+    assert!(
+        took > 0.0 && took <= 1.0e9,
+        "the run through says {took} cycles of 1e9"
+    );
+}
+
+#[test]
+fn a_paris_law_is_refused_what_it_cannot_be() {
+    let refused = |crack: &str, says: &str| {
+        let built = Bond {
+            crack,
+            ..Bond::default()
+        }
+        .build();
+        let Err(why) = built else {
+            panic!("{crack} built");
+        };
+        assert!(why.contains(says), "{crack}: {why}");
+    };
+    let law = |c: &str, m: &str, n: &str, toughness: &str| {
+        // One line, so that a refusal's message and a build's panic each say all of it first.
+        format!(
+            r#", "crack": {{ "face": "z-min", "toward": "x", "length_mm": {:?}{toughness}, "paris": {{ "coefficient": {c}, "exponent": {m}, "cycles": {n} }} }}"#,
+            FLAW as f64 * CELL_MM
+        )
+    };
+    let tough = r#", "toughness_j_per_m2": 70.0"#;
+    refused(
+        &law("1e-15", "4.0", "1e4", ""),
+        "it needs toughness_j_per_m2",
+    );
+    for (c, m) in [
+        ("0.0", "4.0"),
+        ("-1e-15", "4.0"),
+        ("1e-15", "0.0"),
+        ("1e-15", "-4.0"),
+    ] {
+        refused(
+            &law(c, m, "1e4", tough),
+            "coefficient and exponent must be positive and finite",
+        );
+    }
+    for n in ["0.0", "-1.0"] {
+        refused(
+            &law("1e-15", "4.0", n, tough),
+            "cycles must be positive and finite",
+        );
+    }
+    // A key spelled wrong is refused as the file is read.
+    let misspelled = law("1e-15", "4.0", "1e4", tough).replace(r#""cycles""#, r#""cycle""#);
+    let text = Bond {
+        crack: &misspelled,
+        ..Bond::default()
+    }
+    .text();
+    let why = serde_json::from_str::<Scene>(&text)
+        .expect_err("a misspelled cycles read")
+        .to_string();
+    assert!(why.contains("unknown field `cycle`"), "{why}");
+
+    // What a file cannot write, since JSON has no infinity or NaN, a program building a `Scene`
+    // can: refused the same.
+    type Set = fn(&mut pantometry_world::ParisSpec);
+    let unwritable: [(Set, &str); 4] = [
+        (|p| p.cycles = f64::INFINITY, "cycles must be positive"),
+        (|p| p.cycles = f64::NAN, "cycles must be positive"),
+        (
+            |p| p.coefficient = f64::INFINITY,
+            "coefficient and exponent must",
+        ),
+        (|p| p.exponent = f64::NAN, "coefficient and exponent must"),
+    ];
+    for (set, says) in unwritable {
+        let mut scene = bond(&cycled(1.5, 3.0e4));
+        for d in &mut scene.domains {
+            if let pantometry_world::DomainSpec::Structure { crack: Some(c), .. } = d {
+                set(c.paris.as_mut().expect("a law"));
+            }
+        }
+        let Err(why) = World::build(scene) else {
+            panic!("an unwritable law built: {says}");
+        };
+        assert!(why.contains(says), "{why}");
+    }
+
+    // And the law survives the file and the finer grid.
+    let scene = bond(&cycled(1.5, 3.0e4));
+    let text = serde_json::to_string(&scene).expect("a scene writes");
+    assert!(text.contains(r#""paris""#), "{text}");
+    let again: Scene = serde_json::from_str(&text).expect("and reads");
+    assert_eq!(serde_json::to_string(&again).expect("writes"), text);
+    let finer = scene.refined().expect("the bond refines");
+    assert!(
+        serde_json::to_string(&finer)
+            .expect("writes")
+            .contains(r#""paris""#),
+        "the finer grid lost the law"
+    );
 }
