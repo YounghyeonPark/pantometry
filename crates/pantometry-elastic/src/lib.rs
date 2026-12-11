@@ -64,7 +64,10 @@
 //! converges to beam theory at second order. [`Block::grow_crack`] grows it by Griffith's
 //! criterion, a cell at a time while that is at least a toughness, and books what it released —
 //! checked against an arm held at a turn, whose crack arrests where beam theory says, and an arm
-//! under a dead load, whose crack runs through. **Large deformation** is [`NeoHookean`] at one material point — the
+//! under a dead load, whose crack runs through. [`Block::grow_crack_by_cycles`] grows it by
+//! fatigue, [`Paris`]'s law in the energy release rate, a cell at a time for the cycles each
+//! takes — checked against a strip, where every cell takes the same, an arm held at a turn
+//! against beam theory, and the rule's own second order. **Large deformation** is [`NeoHookean`] at one material point — the
 //! compressible neo-Hookean solid from the same `λ` and `μ`, right at any rotation and checked
 //! against rigid rotation, uniaxial strain, equal stretch and simple shear — and a body of it is
 //! [`Block::set_kinematics`] with [`Kinematics::Finite`]: total Lagrangian, solved by dynamic
@@ -118,10 +121,10 @@ mod plastic;
 mod stress;
 mod waves;
 
-pub use block::{Block, Face, Growth, Kinematics};
+pub use block::{Block, Cycled, Face, Growth, Kinematics};
 pub use creep::Creep;
 pub use element::Formulation;
-pub use fatigue::EnergyLife;
+pub use fatigue::{EnergyLife, Paris};
 pub use finite::NeoHookean;
 pub use plastic::{PlasticStrain, PointResponse, Yield};
 pub use stress::Stress;

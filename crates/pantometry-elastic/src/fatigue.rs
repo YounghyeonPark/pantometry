@@ -1,8 +1,10 @@
 //! A fatigue life from the inelastic work a cycle does in a unit volume: the form of the
-//! energy-based laws solder joints are rated by, Syed's among them.
+//! energy-based laws solder joints are rated by, Syed's among them; and a crack's growth a cycle
+//! by Paris's law.
 
+use crate::EnergyReleaseRate;
 use pantometry_core::math::{exp, ln};
-use pantometry_units::Pressure;
+use pantometry_units::{Length, Pressure};
 
 /// An energy-based fatigue life: a material that does `ΔW` of inelastic work a unit volume every
 /// cycle fails after
@@ -101,5 +103,100 @@ impl EnergyLife {
             return Some(f64::INFINITY);
         }
         Some(exp(-self.exponent * ln(self.coefficient * w)))
+    }
+}
+
+/// A fatigue crack growth law in Paris's form, written in the energy release rate: a crack whose
+/// front reads `G_max` at the peak of a cycle that starts from no load grows
+///
+/// ```text
+///   da/dN = C G_maxᵐ
+/// ```
+///
+/// a cycle, `C` in metres a cycle per `(J/m²)ᵐ` and `m` dimensionless. Paris and Erdogan (1963)
+/// wrote it in the range of the stress intensity, `da/dN = C_K ΔKᵐᴷ`; for a cycle from no load
+/// `ΔK = K_max`, and `K² = E′G` in mode I, so it is this law with `m = m_K/2` and
+/// `C = C_K E′^(m_K/2)` — where `E′` is `E` in plane stress and `E/(1 − ν²)` in plane strain, and
+/// which of the two a body is in is the reader's to say: a [`Block`](crate::Block) held across
+/// its width by rollers is in plane strain, and nothing in it knows that. Adhesive joints are rated
+/// in this energy form directly, against `G_max` (Curley, Hadavinia, Kinloch and Taylor, 2000).
+///
+/// **What it leaves out.** No threshold, below which a real crack does not grow at all: this law
+/// grows one under any `G` that is not zero, only slowly. No rise toward the toughness: where
+/// `G_max` reaches it the next peak runs the crack by Griffith's criterion, which is
+/// [`grow_crack`](crate::Block::grow_crack)'s and not this law's. And no load ratio: a cycle that
+/// does not return to no load is a different `C`.
+///
+/// The power is taken as `exp(m ln G + ln C)` through [`pantometry_core::math`], so the same `G`
+/// is the same bits on every platform.
+///
+/// # Refused
+///
+/// A `C` or `m` that is not a positive finite number is no growth law, and a `G` that is negative
+/// or not finite is no cycle: [`new`](Paris::new) and [`rate`](Paris::rate) say `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paris {
+    coefficient: f64,
+    exponent: f64,
+}
+
+impl Paris {
+    /// `da/dN = C G_maxᵐ`: `coefficient` is `C` in metres a cycle per `(J/m²)ᵐ`, and `exponent`
+    /// is `m`. `None` for either not positive and finite.
+    pub fn new(coefficient: f64, exponent: f64) -> Option<Paris> {
+        if !(coefficient > 0.0 && coefficient.is_finite() && exponent > 0.0 && exponent.is_finite())
+        {
+            return None;
+        }
+        Some(Paris {
+            coefficient,
+            exponent,
+        })
+    }
+
+    /// `C`, in metres a cycle per `(J/m²)ᵐ`.
+    pub fn coefficient(&self) -> f64 {
+        self.coefficient
+    }
+
+    /// `m`.
+    pub fn exponent(&self) -> f64 {
+        self.exponent
+    }
+
+    /// How far a crack grows in one cycle whose peak reads `g`, in metres a cycle.
+    ///
+    /// A cycle that releases nothing grows nothing. `None` for a `g` that is negative or not
+    /// finite.
+    pub fn rate(&self, g: EnergyReleaseRate) -> Option<f64> {
+        let g = g.to_si();
+        if !(g >= 0.0 && g.is_finite()) {
+            return None;
+        }
+        if g == 0.0 {
+            return Some(0.0);
+        }
+        Some(exp(self.exponent * ln(g) + ln(self.coefficient)))
+    }
+
+    /// The cycles a crack takes to grow by `length`, from where it reads `start` to where it
+    /// reads `end`: `∫ da/(C Gᵐ)` across it by the trapezoid rule, `½ Δa (1/(C G₀ᵐ) + 1/(C G₁ᵐ))`.
+    ///
+    /// Exact where `G` is the same at both ends and between them; elsewhere second order in
+    /// `length` for a `G` smooth across it. Infinite where either end grows nothing — a `G` of
+    /// zero. `None` for either `G` negative or not finite, or a `length` that is not positive and
+    /// finite.
+    pub fn cycles_across(
+        &self,
+        start: EnergyReleaseRate,
+        end: EnergyReleaseRate,
+        length: Length,
+    ) -> Option<f64> {
+        let (r0, r1, dx) = (self.rate(start)?, self.rate(end)?, length.to_si());
+        if !(dx > 0.0 && dx.is_finite()) {
+            return None;
+        }
+        // A rate of zero at either end is an infinite inverse, and so an infinite sum.
+        Some(0.5 * dx * (1.0 / r0 + 1.0 / r1))
     }
 }

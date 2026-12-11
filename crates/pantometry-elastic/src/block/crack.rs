@@ -24,7 +24,7 @@
 //! approximation costs and where it is exact.
 
 use super::Block;
-use crate::{Axis, EnergyReleaseRate, Face};
+use crate::{Axis, EnergyReleaseRate, Face, Paris};
 use pantometry_units::{Energy, Length};
 
 /// Where a crack is: the face it opens on, the axis it runs along, and how many cells of that
@@ -237,29 +237,149 @@ impl Block {
             if g < toughness {
                 return Some(Growth::Arrested { cells });
             }
-            let c = self.crack.expect("a body with a G has a crack");
-            let before = self.u.clone();
-            let held = self.strain_energy().to_si();
-            if !self.crack(c.face, c.toward, c.length + 1) {
-                return Some(Growth::Severed { cells });
+            match self.advance_crack(tolerance) {
+                Advance::Severed => return Some(Growth::Severed { cells }),
+                Advance::Unsolved => return Some(Growth::Unsolved { cells: cells + 1 }),
+                Advance::Grown => cells += 1,
             }
+        }
+    }
+
+    /// Move a cracked, solved body's front one cell, solve, and book what the cell released.
+    fn advance_crack(&mut self, tolerance: f64) -> Advance {
+        let c = self.crack.expect("a body with a G has a crack");
+        let before = self.u.clone();
+        let held = self.strain_energy().to_si();
+        if !self.crack(c.face, c.toward, c.length + 1) {
+            return Advance::Severed;
+        }
+        if !self.solve(tolerance) {
+            return Advance::Unsolved;
+        }
+        // The loads are dead through the step, so what they did is themselves against the
+        // displacement they moved through; a held component does not move. A stress-free
+        // strain is not among them: it is no force anybody applied, and its energy is already
+        // in `strain_energy`, which subtracts it — counting it here as well booked, in a strip
+        // pulled open by its own shrinkage, energy nothing had put in.
+        let done: f64 = (0..self.u.len())
+            .map(|d| self.load[d] * (self.u[d] - before[d]))
+            .sum();
+        let released = done - (self.strain_energy().to_si() - held);
+        // `solve` booked the strain energy gained as work taken in; the rest of the work is the
+        // crack's.
+        self.received += released;
+        self.fractured += released;
+        Advance::Grown
+    }
+
+    /// Grow the crack by fatigue, under `cycles` cycles that each take the body from no load to
+    /// the loads and holds it has and back, by Paris's law: see [`Paris`]. Its front moves a cell
+    /// at a time, each cell taking the cycles the law says it does, until the cycles run out, the
+    /// front reaches a length where `G` is at least `toughness` — where the next peak runs it by
+    /// Griffith's criterion rather than by fatigue — or the body is severed.
+    ///
+    /// A cycle takes on and off **every** load the body has — its tractions, its held
+    /// displacements and turns, and a stress-free strain such as a temperature's — so the body at
+    /// the peak is the body as given, and `G_max` is the `G` it reads. A part of the load that
+    /// stays on through the cycle is a load ratio this law does not have.
+    ///
+    /// The cycles a cell takes are [`Paris::cycles_across`] it, on the `G` read at its two ends:
+    /// the one the front stands at and the one it would stand at a cell on, which this solves
+    /// for. Where `G` does not depend on the crack, as ahead of a long crack in a strip, that is
+    /// exact; elsewhere it is second order in the cell, and its error is the smaller of what the
+    /// grid costs: crack closure's `G` is first order in it.
+    ///
+    /// A cell the cycles left do not pay for is not grown, and the body is as it was before it:
+    /// the front moves a whole cell or not at all, so up to a cell's cycles are left over, and
+    /// [`Cycled`] says how many were spent. A caller that cycles a body in parts carries the rest
+    /// into the next call, or none of them adds up to a cell. A cell that would take infinitely
+    /// many — a crack whose `G` is zero, which this law never grows — is not grown either, however
+    /// many cycles are given.
+    ///
+    /// What each cell releases is booked as [`fracture_work`](Block::fracture_work), as
+    /// [`grow_crack`](Block::grow_crack) books it, so a cycle's own work — what the loads put in
+    /// and take back each time — is not: the body is read at the peak of the last cycle.
+    ///
+    /// `None`, and nothing changed, for a `cycles` that is negative or not a number, a `toughness`
+    /// that is not positive and finite, and for a body whose
+    /// [`energy_release_rate`](Block::energy_release_rate) is `None` or below zero — no cycle's.
+    /// A `G` below zero a cell on is a cell this law does not cross: [`Cycled::Spent`].
+    pub fn grow_crack_by_cycles(
+        &mut self,
+        law: Paris,
+        cycles: f64,
+        toughness: EnergyReleaseRate,
+        tolerance: f64,
+    ) -> Option<Cycled> {
+        let gc = toughness.to_si();
+        if !(cycles >= 0.0 && gc > 0.0 && gc.is_finite()) {
+            return None;
+        }
+        let mut g = self.energy_release_rate()?;
+        if g.to_si().is_nan() {
+            return None;
+        }
+        let (mut cells, mut spent) = (0, 0.0);
+        loop {
+            if g.to_si() >= gc {
+                return Some(Cycled::Critical {
+                    cells,
+                    cycles: spent,
+                });
+            }
+            // A cell whose start grows nothing takes endless cycles whatever its end reads, so it
+            // is not solved for.
+            if law.rate(g)? == 0.0 {
+                return Some(Cycled::Spent {
+                    cells,
+                    cycles: spent,
+                });
+            }
+            let kept = self.clone();
+            match self.advance_crack(tolerance) {
+                Advance::Grown => {}
+                Advance::Severed => {
+                    return Some(Cycled::Severed {
+                        cells,
+                        cycles: spent,
+                    })
+                }
+                Advance::Unsolved => {
+                    // What the cell would cost is not known, so it is not paid for: the body goes
+                    // back to where the last paid cell left it.
+                    *self = kept;
+                    return Some(Cycled::Unsolved {
+                        cells,
+                        cycles: spent,
+                    });
+                }
+            }
+            let Some(next) = self.energy_release_rate() else {
+                // Solved, cracked and elastic as before, so a front that reads no `G` a cell on
+                // is a crack that shut there: fatigue does not grow it.
+                *self = kept;
+                return Some(Cycled::Shut {
+                    cells,
+                    cycles: spent,
+                });
+            };
+            // A `G` a cell on that is no cycle's — below zero — grows nothing, as one of zero does:
+            // a cell no number of cycles crosses.
+            let cost = law
+                .cycles_across(g, next, Length::from_si(self.dx))
+                .unwrap_or(f64::INFINITY);
+            // Neither side can be NaN: `cycles` was refused one, and `cost` is a positive sum of
+            // positive finite rates' inverses, or infinite.
+            if cost.is_infinite() || spent + cost > cycles {
+                *self = kept;
+                return Some(Cycled::Spent {
+                    cells,
+                    cycles: spent,
+                });
+            }
+            spent += cost;
             cells += 1;
-            if !self.solve(tolerance) {
-                return Some(Growth::Unsolved { cells });
-            }
-            // The loads are dead through the step, so what they did is themselves against the
-            // displacement they moved through; a held component does not move. A stress-free
-            // strain is not among them: it is no force anybody applied, and its energy is already
-            // in `strain_energy`, which subtracts it — counting it here as well booked, in a strip
-            // pulled open by its own shrinkage, energy nothing had put in.
-            let done: f64 = (0..self.u.len())
-                .map(|d| self.load[d] * (self.u[d] - before[d]))
-                .sum();
-            let released = done - (self.strain_energy().to_si() - held);
-            // `solve` booked the strain energy gained as work taken in; the rest of the work is the
-            // crack's.
-            self.received += released;
-            self.fractured += released;
+            g = next;
         }
     }
 
@@ -294,5 +414,57 @@ pub enum Growth {
     Unsolved {
         /// How many cells the front moved, the unsolved one among them.
         cells: usize,
+    },
+}
+
+/// One cell of a crack's growth, taken.
+enum Advance {
+    Grown,
+    Severed,
+    Unsolved,
+}
+
+/// What [`grow_crack_by_cycles`](Block::grow_crack_by_cycles) did: in each, how many cells the
+/// front moved and how many cycles those cells took, which is never more than were given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cycled {
+    /// The cycles left did not pay for the next cell, or no number of them would: the front is
+    /// where the last paid cell left it.
+    Spent {
+        /// How many cells the front moved.
+        cells: usize,
+        /// How many cycles those cells took.
+        cycles: f64,
+    },
+    /// The front reached a length where `G` is at least the toughness: the next cycle's peak
+    /// runs it by Griffith's criterion, which is [`grow_crack`](Block::grow_crack)'s.
+    Critical {
+        /// How many cells the front moved.
+        cells: usize,
+        /// How many cycles those cells took.
+        cycles: f64,
+    },
+    /// The front reached the last node it may stand at, as [`Growth::Severed`].
+    Severed {
+        /// How many cells the front moved.
+        cells: usize,
+        /// How many cycles those cells took.
+        cycles: f64,
+    },
+    /// The solve a cell on did not converge, so what that cell takes is not known and it was not
+    /// grown: the body is where the last paid cell left it.
+    Unsolved {
+        /// How many cells the front moved.
+        cells: usize,
+        /// How many cycles those cells took.
+        cycles: f64,
+    },
+    /// A cell on, the crack's faces moved through the plane: a crack shut there, which fatigue
+    /// does not grow. The body is where the last paid cell left it.
+    Shut {
+        /// How many cells the front moved.
+        cells: usize,
+        /// How many cycles those cells took.
+        cycles: f64,
     },
 }

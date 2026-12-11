@@ -23,6 +23,20 @@ protects nothing.
 
 ### Added
 
+- **A crack can grow by fatigue: `Paris` and `Block::grow_crack_by_cycles`.** A crack could be
+  grown only by Griffith's criterion, all at once at a peak; nothing grew one a little every cycle
+  below its toughness, which is how most cracks that end a part's life grow. `Paris` is
+  `da/dN = C G_maxᵐ`, Paris's law in the energy release rate for a cycle from no load — `m = m_K/2`
+  and `C = C_K E′^(m_K/2)` from the stress-intensity form, `E′` the reader's — with
+  `Paris::cycles_across` for the cycles a cell takes, `∫ da/(C Gᵐ)` by the trapezoid rule on the
+  `G` at its two ends. `grow_crack_by_cycles` moves the front a cell at a time for the cycles each
+  takes until they run out, `G` reaches the toughness and Griffith's criterion takes over, or the
+  body is severed; a cell not paid for is not grown, and leaves nothing behind. Checked in
+  `tests/a_crack_grows_by_cycles.rs` against a strip whose `G` does not depend on the crack, every
+  cell the same cycles to `1.2e-9`; an arm held at a turn against beam theory with its root shift,
+  `−1.20%` two cells deep and `−0.47%` four, between what the `G` at its two ends, each off beam
+  theory, make it; the rule's order on a closed-form `G`, `3.9998` where a rule weighted to either
+  end gives two; and the hand-over to Griffith under a dead load.
 - **Scene 39, two bond lines cooled from their cure: the thick one cracks and the thin one holds.**
   `39-a-thick-bond-line-cracks-and-a-thin-one-holds` is the first shipped scene with a `crack`: two
   epoxy bond lines, the same grid at two sizes, cooled 100 K between clamped adherends against one

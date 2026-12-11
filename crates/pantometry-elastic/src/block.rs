@@ -11,7 +11,7 @@ use crate::element::{
 use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
 mod crack;
-pub use crack::Growth;
+pub use crack::{Cycled, Growth};
 mod large;
 pub use large::Kinematics;
 
