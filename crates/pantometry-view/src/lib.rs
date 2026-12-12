@@ -51,6 +51,7 @@ pub mod mesh;
 pub mod ramp;
 pub mod report;
 pub mod usd;
+pub mod vtk;
 
 pub use colour::{blackbody_srgb, glow_fraction, planck_exitance, planckian_chromaticity};
 pub use data::{readings_csv, to_json};
@@ -60,3 +61,4 @@ pub use mesh::{Designed, Drawing, Surfaces};
 pub use ramp::{diverging, is_signed, sequential};
 pub use report::{html, html_with};
 pub use usd::{usda, usda_with, Staged};
+pub use vtk::{vtk, Dataset, Written};

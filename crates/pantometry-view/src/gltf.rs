@@ -648,7 +648,9 @@ fn extent(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
 }
 
 /// Standard base64, written out rather than depended on. Twenty lines against a crate.
-fn base64(bytes: &[u8]) -> String {
+///
+/// `vtk` uses it too, for its binary arrays.
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

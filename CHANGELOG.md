@@ -23,6 +23,22 @@ protects nothing.
 
 ### Added
 
+- **`pantometry_view::vtk`: one frame as VTK XML, so ParaView can read the field and not a
+  picture of it.** glTF and USD carry surfaces coloured on a ramp, so the numbers did not leave
+  the run except as a CSV of scalars. Now a frame is a `.vtm` multiblock naming one dataset per
+  panel: a field becomes `.vti` image data, with a cell-centred field's values on the image's
+  **cells** (written as points, ParaView would interpolate between centres and stop half a cell
+  short of the surface) and a nodal one's on its points; bodies, paths and surfaces become `.vtp`
+  poly data, posed into the world. The pose is the image's `Origin` and `Direction`, a void cell
+  or point is hidden through `vtkGhostType` rather than drawn in the NaN colour, and the frame's
+  time and the domain's readings ride along as field data. Arrays are binary because VTK's ASCII
+  reader cannot parse `nan`. `tests/vtk_is_vtk.rs` samples `g = 3 + 2X − 5Y + 7Z` of the world
+  position over both lattices, every way an axis can hold one sample and three poses, and reads
+  each value back where VTK's convention puts it: the worst sat 0.011 of a 64-ulp slack. VTK
+  9.7.2's own reader agreed to 1.8e-15, and it found the one defect this crate's tests could not:
+  a field data array without `NumberOfTuples` reads as **empty**, so the first file's time was no
+  time at all. 18 sabotages, each failing the test it names.
+
 - **A material library in `app/pantometry-world`, and every number in it carries its source.**
   Five scenes each declared their own die, solder, ceramic or wax, retyped and cited nowhere, and
   the sources found them off: SAC305's yield 30 MPa where the datasheets give 22, its modulus 41
