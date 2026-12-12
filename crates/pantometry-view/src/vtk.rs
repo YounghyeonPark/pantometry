@@ -56,10 +56,11 @@
 //! so bodies, paths and surfaces are written **posed** — in world coordinates — through
 //! [`Placed::apply`], the one place a pose becomes a position.
 //!
-//! # One frame
+//! # One frame, or the run
 //!
-//! A run is a time series, and `.pvd` is how ParaView reads one. This writes the frame; the run
-//! is a list of these.
+//! [`vtk`] writes one frame. [`vtk_series`] writes a run: a `.pvd` collection — ParaView's
+//! time-series index — naming each frame's `.vtm` at its time, so the time slider steps through
+//! the run and every frame is the same multiblock [`vtk`] would have written for it alone.
 
 use pantometry_scene::{Frame, Lattice, Panel, PanelData, Placed};
 
@@ -135,6 +136,101 @@ pub fn vtk(frame: &Frame, dir: &str) -> Written {
         datasets,
         skipped,
         notes,
+    }
+}
+
+/// A run as VTK, and what the writer left out or decided.
+pub struct Series {
+    /// The `.pvd` collection, one entry per frame at its time. Write it beside the directory every
+    /// path in `files` starts with.
+    pub collection: String,
+    /// Every file the collection reaches, paths relative to the `.pvd`'s own directory: each
+    /// frame's `.vtm`, followed by that frame's datasets.
+    pub files: Vec<Dataset>,
+    /// What produced no file, and why — each reason once, however many frames gave it.
+    pub skipped: Vec<String>,
+    /// Choices this export made that a reader should know about, each once.
+    pub notes: Vec<String>,
+}
+
+/// Write a run as a `.pvd` time series of multiblocks.
+///
+/// `dir` is the directory everything goes in, relative to wherever the caller writes the
+/// collection — `"run"` for a `run.pvd` beside a `run/`. Frame `k` is `run/0007.vtm` with its
+/// datasets in `run/0007/`, and that `.vtm` is, byte for byte, what [`vtk`] writes for the frame
+/// with `"0007"` as its directory: the series is the frames, not a second writer of them.
+///
+/// The index has at least four digits and more when the run needs them, so a directory listing
+/// sorts in time order.
+pub fn vtk_series(frames: &[Frame], dir: &str) -> Series {
+    let digits = frames.len().saturating_sub(1).to_string().len().max(4);
+    let mut collection = header("Collection");
+    collection.push_str("  <Collection>\n");
+    let mut files = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut last: Option<f64> = None;
+    let mut shared = 0usize;
+    for (k, frame) in frames.iter().enumerate() {
+        let name = format!("{k:0digits$}");
+        if !frame.time_s.is_finite() {
+            once(
+                &mut skipped,
+                vec![format!(
+                    "frame {k}: its time {} is not one ParaView can place on the slider",
+                    frame.time_s
+                )],
+            );
+            continue;
+        }
+        // Both times are finite here, so `<=` names a time that went backwards as well as one
+        // that stood still.
+        if last.is_some_and(|t| frame.time_s <= t) {
+            shared += 1;
+        }
+        last = Some(frame.time_s);
+        let written = vtk(frame, &name);
+        let index = format!("{dir}/{name}.vtm");
+        collection.push_str(&format!(
+            "    <DataSet timestep=\"{}\" group=\"\" part=\"0\" file=\"{}\"/>\n",
+            list(&[frame.time_s]),
+            attr(&index)
+        ));
+        files.push(Dataset {
+            file: index,
+            document: written.index,
+        });
+        for d in written.datasets {
+            files.push(Dataset {
+                file: format!("{dir}/{}", d.file),
+                document: d.document,
+            });
+        }
+        once(&mut skipped, written.skipped);
+        once(&mut notes, written.notes);
+    }
+    collection.push_str("  </Collection>\n</VTKFile>\n");
+    if shared > 0 {
+        notes.push(format!(
+            "{shared} frame(s) are no later than the frame before them; every frame is written, \
+             and ParaView's slider shows one dataset per time"
+        ));
+    }
+    Series {
+        collection,
+        files,
+        skipped,
+        notes,
+    }
+}
+
+/// Add what was said to `into`, each line once: a panel skipped for the same reason in every
+/// frame is one line, not one per frame.
+fn once(into: &mut Vec<String>, said: Vec<String>) {
+    for s in said {
+        if !into.contains(&s) {
+            into.push(s);
+        }
     }
 }
 

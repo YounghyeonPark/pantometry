@@ -438,7 +438,7 @@ fn usage() -> String {
          \x20 pantometry                              the built-in scene, checked, nothing written\n\
          \x20 pantometry check   scene.json           does it parse and build, without running it\n\
          \x20 pantometry run     scene.json out.html  run it and write an asset, by extension:\n\
-         \x20                                         .html .svg .csv .json .gltf .usda\n\
+         \x20                                         .html .svg .csv .json .gltf .usda .vtm .pvd\n\
          \x20 pantometry verify  scene.json [--deep]  the battery: margins, determinism, sweeps, geometry\n\
          \x20 pantometry sweep   scene.json NAME=5,10,20 [out.csv]\n\
          \x20                                         run it once per value of one number, and\n\

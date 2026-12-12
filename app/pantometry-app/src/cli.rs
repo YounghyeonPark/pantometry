@@ -11,6 +11,8 @@
 //! pantometry run scene.json out.json    # the frames themselves — fields, bodies and readings
 //! pantometry run scene.json out.usda    # the whole run as USD: geometry, colour and scalars,
 //!                                       # animated, for usdview / Omniverse / Houdini / Maya
+//! pantometry run scene.json out.pvd     # every frame's fields as numbers, for ParaView: out.pvd
+//!                                       # and its datasets in out/ (.vtm: the last frame only)
 //! pantometry check s.json               # does it parse and build, without running it
 //! pantometry emit s.json                # write the built-in scene out to start from
 //! pantometry verify s.json              # the battery: margins, determinism, sweeps, geometry
@@ -636,6 +638,66 @@ nothing to export: the run produced no frames"
                         frames.len()
                     );
                 }
+                "vtm" | "pvd" => {
+                    // **The field's numbers, not a picture of them**, for ParaView. `.vtm` is the
+                    // last frame, as `.gltf` is; `.pvd` is every frame on ParaView's time slider.
+                    // Either way the datasets go in a directory named for the file and beside it,
+                    // `out.pvd` and `out/`, which is where the index's relative paths point.
+                    let file = std::path::Path::new(path);
+                    let dir = file
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("{path}: no file name to name its directory by"))?;
+                    let (index, files, skipped, notes) = if ext == "pvd" {
+                        let s = pantometry::view::vtk_series(&frames, dir);
+                        (s.collection, s.files, s.skipped, s.notes)
+                    } else {
+                        let Some(last) = frames.last() else {
+                            eprintln!("\nnothing to export: the run produced no frames");
+                            std::process::exit(1);
+                        };
+                        let w = pantometry::view::vtk(last, dir);
+                        (w.index, w.datasets, w.skipped, w.notes)
+                    };
+                    for note in &skipped {
+                        println!("  not exported: {note}");
+                    }
+                    for note in &notes {
+                        println!("  note: {note}");
+                    }
+                    let datasets = files.iter().filter(|d| !d.file.ends_with(".vtm")).count();
+                    if datasets == 0 {
+                        eprintln!(
+                            "\nnothing in this scene has a field, bodies or geometry, so ParaView \
+                             would open nothing. Try .csv, which every domain can fill."
+                        );
+                        std::process::exit(1);
+                    }
+                    let beside = file.parent().unwrap_or(std::path::Path::new(""));
+                    let mut bytes = index.len();
+                    for d in &files {
+                        let at = beside.join(&d.file);
+                        if let Some(parent) = at.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("{}: {e}", parent.display()))?;
+                        }
+                        std::fs::write(&at, &d.document)
+                            .map_err(|e| format!("{}: {e}", at.display()))?;
+                        bytes += d.document.len();
+                    }
+                    write(path, &index)?;
+                    println!(
+                        "  wrote {path} and {datasets} dataset(s) in {} ({bytes} bytes{}). Open \
+                         it in ParaView or VisIt",
+                        beside.join(dir).display(),
+                        if ext == "pvd" {
+                            format!(", {} frames on the time slider", frames.len())
+                        } else {
+                            ", the last frame".to_string()
+                        }
+                    );
+                }
                 "json" => {
                     let json = to_json(world.scene().title.as_str(), &frames);
                     write(path, &json)?;
@@ -649,13 +711,16 @@ nothing to export: the run produced no frames"
                     eprintln!(
                         "\ndon't know how to write {other:?}. Known: .html a report, .svg a \
                          filmstrip, .csv every domain's scalars over time, .json the frames \
-                         themselves, .gltf the last frame's geometry, .usda the whole run as USD."
+                         themselves, .gltf the last frame's geometry, .usda the whole run as USD, \
+                         .vtm the last frame's fields for ParaView, .pvd every frame's."
                     );
                     std::process::exit(1);
                 }
             }
         }
-        None => println!("  name an output file: .html, .svg, .csv, .json or .gltf"),
+        None => {
+            println!("  name an output file: .html, .svg, .csv, .json, .gltf, .usda, .vtm or .pvd")
+        }
     }
     Ok(())
 }

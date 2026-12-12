@@ -36,6 +36,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 | `out.json` | The frames themselves — fields as grids, bodies as positions in space, readings beside them |
 | `out.gltf` | The last frame as **surfaces** — a field's boundary, a body's sphere, with normals — for Blender, three.js or any glTF reader |
 | `out.usda` | The **whole run** as USD: geometry, colour and every domain's scalars, animated on a timeline, for usdview, Omniverse, Houdini or Maya |
+| `out.pvd` | Every frame's **numbers**, for ParaView or VisIt: a field as image data (a centred field's values on its cells), bodies, paths and surfaces as poly data, on the time slider, with the datasets in `out/`. `out.vtm` is the last frame alone |
 
 `.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-nine scenes have
 a domain with no field and no bodies, and for several the scalar *is* the result: `13` is about a

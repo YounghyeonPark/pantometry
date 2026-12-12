@@ -23,6 +23,18 @@ protects nothing.
 
 ### Added
 
+- **`pantometry_view::vtk_series` and `pantometry run scene.json out.pvd`: the whole run for
+  ParaView.** A `.pvd` collection names each frame's `.vtm` at its time, and each `.vtm` is byte
+  for byte what `vtk` writes for that frame alone, its datasets in a directory of its own
+  (`out/0007.vtm`, `out/0007/`). A frame whose time is not finite is left out and said, frames
+  that share a time are written and counted in a note, and a reason a panel is skipped in every
+  frame is said once. `out.vtm` is the last frame. A scene with nothing to draw is refused and
+  writes nothing, and the CLI's hint line now names `.usda`, which it never had. VTK 9.7.2 opened
+  each `.vtm` the collection names, every `TimeValue` equal to its timestep to the bit.
+  `a_run_is_written_for_paraview` compares the binary's files with the library's byte for byte
+  on scenes 07 and 10 — not 14, whose pulse and orbits run through the platform's `exp`, `sin`
+  and `cos`: the binary and the test executable differed there by up to `5.0e-15` in the room's
+  field from its first frame, while the bar beside it matched to the bit. 13 sabotages.
 - **`pantometry_view::vtk`: one frame as VTK XML, so ParaView can read the field and not a
   picture of it.** glTF and USD carry surfaces coloured on a ramp, so the numbers did not leave
   the run except as a CSV of scalars. Now a frame is a `.vtm` multiblock naming one dataset per

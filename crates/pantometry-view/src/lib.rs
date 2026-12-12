@@ -61,4 +61,4 @@ pub use mesh::{Designed, Drawing, Surfaces};
 pub use ramp::{diverging, is_signed, sequential};
 pub use report::{html, html_with};
 pub use usd::{usda, usda_with, Staged};
-pub use vtk::{vtk, Dataset, Written};
+pub use vtk::{vtk, vtk_series, Dataset, Series, Written};

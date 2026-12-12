@@ -13,7 +13,7 @@
 //! [`writes_the_probe_an_outside_reader_checked`].
 
 use pantometry_scene::{Frame, Lattice, Panel, PanelData, Placed};
-use pantometry_view::vtk;
+use pantometry_view::{vtk, vtk_series};
 
 /// The field whose value is its own position.
 fn g(p: [f64; 3]) -> f64 {
@@ -671,6 +671,179 @@ fn a_field_that_cannot_be_an_image_is_left_out_and_said() {
     assert!(!w.index.contains("<DataSet"));
 }
 
+/// Every `<DataSet .../>` of a `.pvd` collection, as `(timestep, file)` in the order written.
+fn entries(collection: &str) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    let mut rest = collection;
+    while let Some(at) = rest.find("<DataSet ") {
+        let tail = &rest[at..];
+        let end = tail.find("/>").expect("an unclosed DataSet") + 2;
+        let tag = &tail[..end];
+        assert_eq!(value(tag, "part").as_deref(), Some("0"), "{tag}");
+        out.push((
+            value(tag, "timestep")
+                .expect("a timestep")
+                .parse()
+                .expect("a number"),
+            value(tag, "file").expect("a file"),
+        ));
+        rest = &tail[end..];
+    }
+    out
+}
+
+/// A run of three frames whose times have no short binary form, each carrying a field that
+/// writes and one that cannot.
+fn three_frames() -> Vec<Frame> {
+    let box_m = [0.0, 0.0, 0.0, 0.01, 0.01, 0.01];
+    [0.0, 0.1, 1.0 / 3.0]
+        .iter()
+        .enumerate()
+        .map(|(k, &t)| {
+            let mut f = frame(vec![
+                field(
+                    "plate",
+                    Lattice::Centred,
+                    [2, 2, 2],
+                    box_m,
+                    Placed::HERE,
+                    vec![300.0 + k as f64; 8],
+                ),
+                field(
+                    "short",
+                    Lattice::Nodal,
+                    [2, 2, 2],
+                    box_m,
+                    Placed::HERE,
+                    vec![1.0; 7],
+                ),
+            ]);
+            f.time_s = t;
+            f
+        })
+        .collect()
+}
+
+/// **A series is its frames**: each entry at its frame's time to the bit, naming a `.vtm` that is
+/// what [`vtk`] writes for that frame alone, and every file that `.vtm` names present at the path
+/// it resolves to from the `.vtm`'s own directory — which is where ParaView looks.
+#[test]
+fn a_series_is_its_frames_each_at_its_time() {
+    let frames = three_frames();
+    let s = vtk_series(&frames, "run");
+    let listed = entries(&s.collection);
+    assert_eq!(listed.len(), 3, "{}", s.collection);
+    assert!(s.collection.contains("<VTKFile type=\"Collection\""));
+    let file = |path: &str| -> &str {
+        let hits: Vec<_> = s.files.iter().filter(|d| d.file == path).collect();
+        assert_eq!(hits.len(), 1, "{path} is written {} times", hits.len());
+        &hits[0].document
+    };
+    for (k, (f, (t, index))) in frames.iter().zip(&listed).enumerate() {
+        assert_eq!(t.to_bits(), f.time_s.to_bits(), "frame {k}'s time");
+        let name = format!("{k:04}");
+        assert_eq!(*index, format!("run/{name}.vtm"));
+        let alone = vtk(f, &name);
+        assert_eq!(
+            file(index),
+            alone.index,
+            "frame {k}'s index is not vtk's own"
+        );
+        // Every dataset the index names, resolved from `run/` as a reader resolves it.
+        let named = blocks(&alone.index);
+        assert_eq!(named.len(), alone.datasets.len());
+        for (rel, d) in named.iter().zip(&alone.datasets) {
+            assert_eq!(file(&format!("run/{rel}")), d.document, "{rel}");
+            let all = arrays(&d.document);
+            assert_eq!(
+                bits(&named_array(&all, "TimeValue")),
+                bits(&[f.time_s]),
+                "the dataset's own time"
+            );
+        }
+    }
+    assert_eq!(
+        s.files.len(),
+        3 * 2,
+        "an index and the one field that writes, per frame"
+    );
+    // The field that cannot be written fails in every frame and is said once.
+    assert_eq!(s.skipped.len(), 1, "{:?}", s.skipped);
+    assert!(s.skipped[0].contains("holding 7 values"), "{:?}", s.skipped);
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+}
+
+fn named_array(all: &[Array], name: &str) -> Vec<f64> {
+    named(all, name).f64s()
+}
+
+/// The `file` of every `<DataSet .../>` a `.vtm` names, in order.
+fn blocks(index: &str) -> Vec<String> {
+    index
+        .split("<DataSet ")
+        .skip(1)
+        .map(|t| value(&format!(" {}", &t[..t.find("/>").unwrap()]), "file").unwrap())
+        .collect()
+}
+
+/// A time that stands still or goes back is written and said; a time that is not a number has no
+/// place on a slider and is left out and said; an index wide enough for the run sorts in order.
+#[test]
+fn a_series_says_what_its_times_cannot() {
+    let mut frames = three_frames();
+    frames.truncate(1);
+    for t in [0.5, 0.5, 0.25, f64::NAN, 0.75] {
+        let mut f = frames[0].clone();
+        f.time_s = t;
+        frames.push(f);
+    }
+    let s = vtk_series(&frames, "run");
+    let listed = entries(&s.collection);
+    let times: Vec<f64> = listed.iter().map(|(t, _)| *t).collect();
+    assert_eq!(times, vec![0.0, 0.5, 0.5, 0.25, 0.75]);
+    assert!(
+        !listed.iter().any(|(_, f)| f == "run/0004.vtm"),
+        "{listed:?}"
+    );
+    assert!(
+        s.skipped
+            .iter()
+            .any(|r| r.starts_with("frame 4:") && r.contains("NaN")),
+        "{:?}",
+        s.skipped
+    );
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.starts_with("2 frame(s) are no later")),
+        "{:?}",
+        s.notes
+    );
+
+    // Ten thousand and one frames need five digits, and then every index sorts as it runs.
+    let empty = Frame {
+        time_s: 0.0,
+        panels: vec![],
+        readings: vec![],
+    };
+    let many: Vec<Frame> = (0..10_001)
+        .map(|k| Frame {
+            time_s: k as f64,
+            ..empty.clone()
+        })
+        .collect();
+    let s = vtk_series(&many, "run");
+    let files: Vec<&str> = s.files.iter().map(|d| d.file.as_str()).collect();
+    assert_eq!(files.len(), 10_001);
+    assert_eq!(files[0], "run/00000.vtm");
+    assert_eq!(files[10_000], "run/10000.vtm");
+    assert!(files.windows(2).all(|w| w[0] < w[1]), "not in sorted order");
+
+    // No frames, no entries.
+    let s = vtk_series(&[], "run");
+    assert!(entries(&s.collection).is_empty() && s.files.is_empty());
+}
+
 /// **What VTK itself makes of these files**, which nothing in this workspace can say: write one
 /// frame of every shape where an outside reader can open it.
 ///
@@ -683,6 +856,12 @@ fn a_field_that_cannot_be_an_image_is_left_out_and_said() {
 /// `TimeValue` 0.25 in each. That reader found the one defect these tests could not see — a
 /// field data array with no `NumberOfTuples` reads as empty — and [`arrays`] has checked the
 /// attribute on every array since.
+///
+/// It also writes `series.pvd`, checked the same day with the same wheel: VTK has no `.pvd`
+/// reader of its own (that one is ParaView's), so the collection was parsed as XML and each
+/// `.vtm` it names, resolved from the collection's directory, opened with
+/// `vtkXMLMultiBlockDataReader` — every block's `TimeValue` equal to its entry's `timestep` to
+/// the bit at `0`, `0.1` and `1/3`, and its eight cells the values written.
 #[test]
 #[ignore = "writes files for an outside reader; see the doc comment"]
 fn writes_the_probe_an_outside_reader_checked() {
@@ -753,6 +932,15 @@ fn writes_the_probe_an_outside_reader_checked() {
     std::fs::write(dir.join("probe.vtm"), &w.index).unwrap();
     for d in &w.datasets {
         std::fs::write(dir.join(&d.file), &d.document).unwrap();
+    }
+    // And a run, as `.pvd`: the same writer per frame, so what is new is the collection and the
+    // paths it and each index resolve to.
+    let s = vtk_series(&three_frames(), "series");
+    std::fs::write(dir.join("series.pvd"), &s.collection).unwrap();
+    for d in &s.files {
+        let path = dir.join(&d.file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &d.document).unwrap();
     }
     println!("{}", dir.display());
 }
