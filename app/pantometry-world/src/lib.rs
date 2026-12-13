@@ -7269,6 +7269,7 @@ impl World {
     /// while a run is running, so it is built once at [`World::build`] rather than per frame.
     pub fn capture(&self) -> Frame {
         let mut frame = pantometry::scene::capture(&self.sim, &self.placed);
+        self.structure_fields_into(&mut frame);
         self.probe_into(&mut frame);
         // The cycles a crack grew through by fatigue, beside the length it reached: the world
         // took them, so the body's own readings cannot say them.
@@ -7281,6 +7282,70 @@ impl World {
             ));
         }
         frame
+    }
+
+    /// Add each structure's own fields to a frame, after every panel the kernel captured: its
+    /// displacement along x, y and z, its von Mises stress, and its plastic and creep strain where a
+    /// material of it can flow or creep.
+    ///
+    /// A structure's one panel is `|u|`, which is all [`Domain::as_field`] can nominate, and it is
+    /// the shape the body took rather than what it carries: until these were here, the stress a
+    /// structure was solved for reached a picture, a report or a file only as the peak among its
+    /// readings. Each is named `"{structure} - {field}"`, posed where the structure is, and says it
+    /// is [another field of](pantometry::scene::Panel::of) the structure's panel: it is the same
+    /// solid in the same place, and a picture that drew it as a panel of its own drew it over the
+    /// structure.
+    ///
+    /// The displacements are sampled at the nodes, on the structure's own extent; the element fields
+    /// at the element centres, one sample per element, which is each element's own value exactly.
+    /// After the kernel's panels rather than beside their structure's, so every panel a frame held
+    /// before these existed keeps its place.
+    ///
+    /// [`Domain::as_field`]: pantometry::core::Domain::as_field
+    fn structure_fields_into(&self, frame: &mut Frame) {
+        use pantometry::elastic::{Axis, Block, Observable};
+        use pantometry::scene::{sample_field, Extent};
+        let t = self.sim.time();
+        for spec in &self.scene.domains {
+            let DomainSpec::Structure { name, .. } = spec else {
+                continue;
+            };
+            let (Some(body), Some(placement)) = (
+                self.sim.domain_as::<Block>(name),
+                self.placed.get(name).filter(|p| p.extent.is_some()),
+            ) else {
+                continue;
+            };
+            let nodes = placement.extent.expect("filtered for an extent");
+            let (ex, ey, ez) = body.elements();
+            let elements = Extent::volume(body.size(), ex, ey, ez);
+            let materials = body.materials();
+            let flows = materials.iter().any(|m| body.yield_of(*m).is_some());
+            let creeps = materials.iter().any(|m| body.creep_of(*m).is_some());
+            let mut fields = vec![
+                (Observable::Displacement(Axis::X), nodes),
+                (Observable::Displacement(Axis::Y), nodes),
+                (Observable::Displacement(Axis::Z), nodes),
+                (Observable::VonMises, elements),
+            ];
+            if flows {
+                fields.push((Observable::PlasticStrain, elements));
+            }
+            if creeps {
+                fields.push((Observable::CreepStrain, elements));
+            }
+            for (what, extent) in fields {
+                let mut panel = sample_field(
+                    format!("{name} - {}", what.label()),
+                    &body.field(what),
+                    extent,
+                    placement.pose,
+                    t,
+                );
+                panel.of = Some(name.clone());
+                frame.panels.push(panel);
+            }
+        }
     }
 
     /// Add one reading per [`probes`](Scene::probes) entry to a frame.

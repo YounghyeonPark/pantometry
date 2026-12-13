@@ -1740,7 +1740,11 @@ pub fn tree(checked: &Checked, run: Option<&viewer_core::Run>, frame: usize) -> 
                 ("t".into(), format!("{} s", magnitude(f.t))),
             ],
         });
-        for panel in &f.panels {
+        // **A row per panel the viewport draws.** Another field of one — a structure's stress
+        // beside its displacement — is the same cells again; as a row of its own its eye would
+        // show it over the domain it belongs to. It is named on that domain's row, and Results
+        // reads it like any field.
+        for panel in f.panels.iter().filter(|p| p.of().is_none()) {
             let scale = run.scale_of(panel.name());
             let bounds = panel.bounds();
             // **The row's box is where the panel is drawn**, which is the world box and not the
@@ -1842,6 +1846,13 @@ pub fn tree(checked: &Checked, run: Option<&viewer_core::Run>, frame: usize) -> 
                     "sequential".into()
                 },
             ));
+            let others = run.fields_of(panel.name());
+            if !others.is_empty() {
+                detail.push((
+                    "other fields".into(),
+                    format!("{} — read in Results", others.join(", ")),
+                ));
+            }
             push(Node {
                 path: format!("/run/{}", panel.name()),
                 name: panel.name().to_string(),

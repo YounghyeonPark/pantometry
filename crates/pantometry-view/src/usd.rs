@@ -130,6 +130,10 @@ pub fn usda_with(title: &str, frames: &[Frame], drawing: &mesh::Drawing) -> Stag
 
     let mut coloured = false;
     for (pi, panel) in first.panels.iter().enumerate() {
+        if let Some(of) = &panel.of {
+            skipped.push(crate::gltf::other_field(&panel.name, of));
+            continue;
+        }
         // Every frame's version of this panel, matched by name rather than by index: a run that
         // gained or lost a domain mid-stream would otherwise animate one thing with another's
         // values.

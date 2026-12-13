@@ -39,6 +39,7 @@
 //! implementation of where a field's boundary is, and that arithmetic has already been wrong once
 //! here: a 40 mm cube exported 80 mm across. One picture, not three.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use image::ImageEncoder;
@@ -88,10 +89,13 @@ pub fn run(args: &[String]) -> i32 {
         Some(p) => p.clone(),
         None => {
             eprintln!(
-                "usage: pantometry view <run.json> [--frame-panel NAME] [--snapshot out.png [--frame N | --all-frames]]"
+                "usage: pantometry view <run.json> [--frame-panel NAME] [--colour-by FIELD] [--snapshot out.png [--frame N | --all-frames]]"
             );
             eprintln!(
                 "  --frame-panel NAME frames one panel rather than the whole run; F cycles in the window"
+            );
+            eprintln!(
+                "  --colour-by FIELD colours a panel by another field of it, `body - von Mises`; C cycles"
             );
             eprintln!("  produced by `pantometry run <scene> out.json`, or by any run that calls");
             eprintln!("  pantometry_view::to_json");
@@ -122,10 +126,54 @@ pub fn run(args: &[String]) -> i32 {
     // `PanelData::paths` is built by two examples and by tests and by no `Domain` at all, so
     // **none of the shipped scenes could be drawn by this shell** — the refusal was the
     // only thing it ever said about a scene.
-    let Some(panel) = run.panels().into_iter().next() else {
+    //
+    // The first one that is drawn: another field of a panel is shown on that panel, not as one.
+    let Some(panel) = run.drawn().into_iter().next() else {
         eprintln!("{}: this run has no panels at all", run.title);
         std::process::exit(1);
     };
+
+    // **Another field to colour its panel by**, for a picture of a structure's stress rather than
+    // of its displacement. The panel it belongs to gets the colour bar, because the field is what
+    // was asked to be read.
+    let coloured: Option<(String, String)> = {
+        let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+        match rest.iter().position(|a| *a == "--colour-by") {
+            None => None,
+            Some(i) => {
+                let said = rest.get(i + 1).copied();
+                let of = said.and_then(|field| {
+                    run.frames
+                        .iter()
+                        .flat_map(|f| &f.panels)
+                        .find(|p| p.name() == field)
+                        .and_then(|p| p.of())
+                });
+                match (said, of) {
+                    (Some(field), Some(of)) => Some((of.to_string(), field.to_string())),
+                    _ => {
+                        let drawn = run.drawn();
+                        let others: Vec<String> = run
+                            .panels()
+                            .into_iter()
+                            .filter(|n| !drawn.contains(n))
+                            .collect();
+                        eprintln!(
+                            "--colour-by takes another field of a panel this run has ({}); got {:?}",
+                            if others.is_empty() {
+                                "it has none".to_string()
+                            } else {
+                                others.join(", ")
+                            },
+                            said
+                        );
+                        return 2;
+                    }
+                }
+            }
+        }
+    };
+    let panel = coloured.as_ref().map_or(panel, |(of, _)| of.clone());
 
     println!(
         "{} — {} frames, showing {panel}",
@@ -133,7 +181,7 @@ pub fn run(args: &[String]) -> i32 {
         run.frames.len()
     );
     println!(
-        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn"
+        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn, C to colour it by its other fields"
     );
 
     // **Which box the camera frames: the whole run, or one panel.** A run of several scales is
@@ -144,11 +192,11 @@ pub fn run(args: &[String]) -> i32 {
         match rest.iter().position(|a| *a == "--frame-panel") {
             None => None,
             Some(i) => match rest.get(i + 1) {
-                Some(name) if run.panels().iter().any(|p| p == name) => Some((*name).to_string()),
+                Some(name) if run.drawn().iter().any(|p| p == name) => Some((*name).to_string()),
                 said => {
                     eprintln!(
                         "--frame-panel takes a panel this run has ({}); got {:?}",
-                        run.panels().join(", "),
+                        run.drawn().join(", "),
                         said
                     );
                     return 2;
@@ -207,6 +255,9 @@ pub fn run(args: &[String]) -> i32 {
         let mut collected: Vec<Vec<u8>> = Vec::new();
         let mut size = (0u32, 0u32);
         let mut app = App::new(run, panel);
+        if let Some((of, field)) = &coloured {
+            app.colour(of, field);
+        }
         app.frame_on(framed.clone());
         app.frame = at;
         app.legend = !tile;
@@ -315,6 +366,9 @@ pub fn run(args: &[String]) -> i32 {
     let event_loop = EventLoop::new().expect("an event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(run, panel);
+    if let Some((of, field)) = &coloured {
+        app.colour(of, field);
+    }
     app.frame_on(framed);
     event_loop.run_app(&mut app).expect("the window runs");
     0
@@ -337,6 +391,14 @@ struct App {
     camera: Camera,
     /// The run-wide range the shading is measured against.
     span: (f64, f64),
+    /// Which field each drawn panel is coloured by, where it is not its own: a structure's von
+    /// Mises stress painted on the structure. See [`viewer_core::Panel::of`].
+    ///
+    /// **In place of the panel, never beside it.** Another field is the same solid in the same
+    /// place, and this shell drew every panel, so a structure with five fields was six solids
+    /// drawn into one, the last on top — the colour of a strain under the name of a
+    /// displacement.
+    colour_by: BTreeMap<String, String>,
     frame: usize,
     /// Whether a legend is drawn over the picture.
     ///
@@ -490,6 +552,7 @@ impl App {
             framed: None,
             framing: Framing::of([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]),
             span: (0.0, 1.0),
+            colour_by: BTreeMap::new(),
             camera: Camera::default(),
             legend: true,
             frame: 0,
@@ -513,7 +576,7 @@ impl App {
     /// filter on it, kept on each panel's own box exactly as that one is.
     fn box_of(run: &Run, which: Option<&str>) -> Option<[f64; 6]> {
         let mut out = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
-        for name in run.panels() {
+        for name in run.drawn() {
             if which.is_some_and(|w| w != name) {
                 continue;
             }
@@ -543,11 +606,53 @@ impl App {
         self.framed = which;
         // Once, from the whole run. Re-fitting it per frame is what `Run::scale_of` exists to
         // stop, and for a while nothing called it.
-        self.span = self.run.scale_of(&self.panel).unwrap_or((0.0, 1.0));
+        self.span = self
+            .run
+            .scale_of(self.shown(&self.panel))
+            .unwrap_or((0.0, 1.0));
         // Framed to what is actually there. The window can still be zoomed; `--snapshot` cannot,
         // and a fixed distance is a distance chosen for a cube. The angles are kept: changing
         // what is framed is not turning to look at it from somewhere else.
         self.camera.fit(whole, &self.framing, 16.0 / 9.0, 0.85);
+    }
+
+    /// The field panel `drawn` is coloured by: another field of it if one was chosen, else itself.
+    fn shown<'a>(&'a self, drawn: &'a str) -> &'a str {
+        self.colour_by.get(drawn).map_or(drawn, String::as_str)
+    }
+
+    /// Colour `drawn` by `field`, one of its own other fields or itself, and hand the colour bar
+    /// to what is now shown. Returns `false`, changing nothing, for a field that is neither.
+    fn colour(&mut self, drawn: &str, field: &str) -> bool {
+        if field == drawn {
+            self.colour_by.remove(drawn);
+        } else if self.run.fields_of(drawn).iter().any(|f| f == field) {
+            self.colour_by.insert(drawn.to_string(), field.to_string());
+        } else {
+            return false;
+        }
+        if self.panel == drawn {
+            self.span = self.run.scale_of(self.shown(drawn)).unwrap_or((0.0, 1.0));
+        }
+        true
+    }
+
+    /// The field `C` steps the selected panel to next: its own, then each other field of it in
+    /// the order the run names them, then its own again. `None` for a panel with no other.
+    fn next_colour(&self) -> Option<String> {
+        let others = self.run.fields_of(&self.panel);
+        if others.is_empty() {
+            return None;
+        }
+        let now = self.shown(&self.panel);
+        Some(if now == self.panel {
+            others[0].clone()
+        } else {
+            match others.iter().position(|f| f == now) {
+                Some(i) if i + 1 < others.len() => others[i + 1].clone(),
+                _ => self.panel.clone(),
+            }
+        })
     }
 
     /// The scale bar: a round number of metres, and how much of the half-width it covers.
@@ -561,7 +666,7 @@ impl App {
     /// The framing `F` steps to next: the whole run, then each panel in the order they appear,
     /// then the whole run again.
     fn next_framing(&self) -> Option<String> {
-        let names = self.run.panels();
+        let names = self.run.drawn();
         match &self.framed {
             None => names.first().cloned(),
             Some(now) => names
@@ -584,12 +689,10 @@ impl App {
     /// colours are `editor_core::value_colour` over `bar_value`, which is the editor's own bar, so
     /// the two legends cannot disagree about which colour a number is.
     fn legend(&self, aspect: f64) -> (Vec<Vertex>, Vec<Vertex>) {
-        let Some(panel) = self
-            .run
-            .frames
-            .get(self.frame)
-            .and_then(|f| f.panels.iter().find(|p| p.name() == self.panel))
-        else {
+        let Some(panel) = self.run.frames.get(self.frame).and_then(|f| {
+            let shown = self.shown(&self.panel);
+            f.panels.iter().find(|p| p.name() == shown)
+        }) else {
             return (Vec::new(), Vec::new());
         };
         let (lo, hi) = self.span;
@@ -844,12 +947,10 @@ impl App {
     /// scale go **into** the picture beside this, and a line of text is what a person pastes into a
     /// note.
     fn describe(&self) {
-        let Some(panel) = self
-            .run
-            .frames
-            .get(self.frame)
-            .and_then(|f| f.panels.iter().find(|p| p.name() == self.panel))
-        else {
+        let Some(panel) = self.run.frames.get(self.frame).and_then(|f| {
+            let shown = self.shown(&self.panel);
+            f.panels.iter().find(|p| p.name() == shown)
+        }) else {
             return;
         };
         let (lo, hi) = self.span;
@@ -899,7 +1000,18 @@ impl App {
         // bench whose glass is a solid and whose rays are paths is two panels, and showing one of
         // them is a picture with the light missing and no note to say so. The legend and the
         // readout still name the selected panel, because a colour bar belongs to one quantity.
-        for panel in &frame.panels {
+        //
+        // **Every panel that stands for a domain, in the field it is coloured by.** Another field
+        // of one is the same solid in the same place: drawn as a panel of its own it went over the
+        // domain, and the last one a structure wrote — its creep strain — was the colour on screen
+        // under the name of its displacement.
+        for panel in frame.panels.iter().filter(|p| p.of().is_none()) {
+            let shown = self.shown(panel.name());
+            let panel = frame
+                .panels
+                .iter()
+                .find(|p| p.name() == shown)
+                .unwrap_or(panel);
             let (t, l) = self.panel_vertices(panel, aspect);
             tris.extend(t);
             out.extend(l);
@@ -1230,6 +1342,15 @@ impl ApplicationHandler for App {
                             None => println!("  framed on the whole run"),
                         }
                     }
+                    PhysicalKey::Code(KeyCode::KeyC) => match self.next_colour() {
+                        Some(field) => {
+                            let drawn = self.panel.clone();
+                            self.colour(&drawn, &field);
+                            println!("  {drawn} coloured by {field}");
+                            self.describe();
+                        }
+                        None => println!("  {} has no other field to colour it by", self.panel),
+                    },
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => {}
                 }
@@ -2314,5 +2435,115 @@ mod tests {
             [None, Some("bar".into()), Some("sky".into()), None],
             "F did not cycle whole, bar, sky, whole"
         );
+    }
+
+    /// A run of one frame holding `panels`, each `(name, of, values)`: a 2x2x2 field on one box.
+    fn fields_run(panels: &[(&str, Option<&str>, [f64; 8])]) -> viewer_core::Run {
+        let text: Vec<String> = panels
+            .iter()
+            .map(|(name, of, values)| {
+                let of = of.map(|o| format!(r#""of": "{o}", "#)).unwrap_or_default();
+                format!(
+                    r#"{{"name": "{name}", "unit": "u", {of}"kind": "field", "nx": 2, "ny": 2,
+                        "nz": 2, "extent_m": [0, 0, 0, 0.01, 0.01, 0.01], "values": {values:?}}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"format": 4, "title": "fields", "frames": [{{"t": 0, "panels": [{}],
+                "readings": []}}]}}"#,
+            text.join(", ")
+        );
+        viewer_core::Run::from_json(&json).expect("the run parses")
+    }
+
+    /// Every vertex the window would draw, position and colour.
+    fn drawn(app: &super::App) -> Vec<([f32; 3], [f32; 3])> {
+        let (tris, lines) = app.vertices(16.0 / 9.0);
+        tris.iter()
+            .chain(&lines)
+            .map(|v| (v.position, v.colour))
+            .collect()
+    }
+
+    const OWN: [f64; 8] = [0., 1., 2., 3., 4., 5., 6., 7.];
+    const STRESS: [f64; 8] = [7., 3., 5., 1., 6., 2., 4., 0.];
+    const STRAIN: [f64; 8] = [1., 1., 1., 1., 2., 2., 2., 9.];
+
+    /// **Another field of a panel is drawn in its place, never over it.**
+    ///
+    /// A structure's stress and strain are the same solid as its displacement, and this shell drew
+    /// every panel: the structure was three solids in one place, the last on top, so scene 38's
+    /// rubber strip showed its uniform von Mises stress as one flat colour under the name of a
+    /// displacement that runs from the clamp to the grip. The picture with the other fields in the
+    /// run has to be the picture without them, vertex for vertex; and coloured by one of them, the
+    /// picture of that field alone.
+    #[test]
+    fn another_field_is_drawn_in_place_of_its_panel_never_over_it() {
+        let with = || {
+            fields_run(&[
+                ("body", None, OWN),
+                ("body - stress", Some("body"), STRESS),
+                ("body - strain", Some("body"), STRAIN),
+            ])
+        };
+        let mut app = super::App::new(with(), "body".into());
+        let alone = super::App::new(fields_run(&[("body", None, OWN)]), "body".into());
+        let picture = drawn(&app);
+        assert!(!picture.is_empty(), "a 2x2x2 field draws a shell");
+        assert_eq!(
+            picture,
+            drawn(&alone),
+            "the other fields changed the picture"
+        );
+
+        assert!(app.colour("body", "body - stress"));
+        let stress = super::App::new(fields_run(&[("body", None, STRESS)]), "body".into());
+        assert_eq!(
+            drawn(&app),
+            drawn(&stress),
+            "coloured by its stress, the body is not the stress's own picture"
+        );
+        assert_ne!(drawn(&app), picture, "the colours did not move");
+        // The colour bar follows what is shown, on its own run-wide range.
+        assert_eq!(app.span, (0.0, 7.0));
+        assert!(app.colour("body", "body - strain"));
+        assert_eq!(app.span, (1.0, 9.0));
+
+        // Framing and stepping see one panel, because there is one solid.
+        assert_eq!(app.run.drawn(), ["body"]);
+        assert_eq!(app.next_framing(), Some("body".into()));
+    }
+
+    /// **C walks a panel's own field, then each other one in order, then its own again**, and a
+    /// field is only ever painted on the panel it belongs to.
+    #[test]
+    fn c_cycles_through_a_panels_own_fields_and_no_others() {
+        let mut app = super::App::new(
+            fields_run(&[
+                ("body", None, OWN),
+                ("lid", None, OWN),
+                ("body - stress", Some("body"), STRESS),
+                ("body - strain", Some("body"), STRAIN),
+            ]),
+            "body".into(),
+        );
+        let mut seen = vec![app.shown("body").to_string()];
+        for _ in 0..3 {
+            let next = app.next_colour().expect("body has other fields");
+            assert!(app.colour("body", &next));
+            seen.push(app.shown("body").to_string());
+        }
+        assert_eq!(seen, ["body", "body - stress", "body - strain", "body"]);
+        assert_eq!(app.span, (0.0, 7.0), "back on its own field, its own range");
+
+        assert!(
+            !app.colour("lid", "body - stress"),
+            "a body field on the lid"
+        );
+        assert!(!app.colour("body", "nothing"), "a field the run lacks");
+        assert_eq!(app.shown("lid"), "lid");
+        app.frame_on(Some("lid".into()));
+        assert_eq!(app.next_colour(), None, "the lid has no other field");
     }
 }

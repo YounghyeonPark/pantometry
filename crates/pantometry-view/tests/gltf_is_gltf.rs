@@ -18,6 +18,7 @@ fn frame() -> Frame {
                 name: "rays".into(),
                 unit: "nm",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::paths(
                     vec![
                         vec![[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 1.0]],
@@ -30,6 +31,7 @@ fn frame() -> Frame {
                 name: "bodies".into(),
                 unit: "m/s",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::Points {
                     positions: vec![[0.0, 0.0, 0.0], [3.0, 1.0, -1.0]],
                     values: vec![1.0, 9.0],
@@ -43,6 +45,7 @@ fn frame() -> Frame {
                 name: "block".into(),
                 unit: "K",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::Field {
                     nx: 2,
                     ny: 2,
@@ -58,6 +61,7 @@ fn frame() -> Frame {
                 name: "profile".into(),
                 unit: "K",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::Field {
                     nx: 4,
                     ny: 1,

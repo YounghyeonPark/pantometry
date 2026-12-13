@@ -122,7 +122,7 @@ mod plastic;
 mod stress;
 mod waves;
 
-pub use block::{Block, Cycled, Face, Growth, Kinematics};
+pub use block::{Block, BlockField, Cycled, Face, Growth, Kinematics, Observable};
 pub use creep::Creep;
 pub use element::Formulation;
 pub use fatigue::{EnergyLife, Paris, PartitionedLife};

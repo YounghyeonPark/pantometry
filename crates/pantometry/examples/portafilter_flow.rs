@@ -580,6 +580,7 @@ fn trace(puck: &mut Puck, seed: u64) -> Traced {
                 name: format!("{name} — the machine and the water"),
                 unit: "kg/m3",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::paths(runs, values),
             }],
             readings: vec![

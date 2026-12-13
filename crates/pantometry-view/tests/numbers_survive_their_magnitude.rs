@@ -33,6 +33,7 @@ fn frames() -> Vec<Frame> {
                 name: "cavity".into(),
                 unit: "V/m",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::Field {
                     nx: 2,
                     ny: 2,

@@ -12,6 +12,13 @@ Drag to rotate, scroll to zoom, space to play, left and right to scrub, **F** to
 in turn and then the whole run again. `--frame-panel NAME` opens framed on one panel, in the
 window or in a snapshot, and refuses a name the run does not have with the names it does.
 
+A panel that is another field of one — `"of"` in the run, a structure's von Mises stress beside
+its displacement — is drawn **in that panel's place** and never over it: **C** colours the selected
+panel by each of its other fields in turn and back, and `--colour-by "strip - von Mises"` opens on
+one, the colour bar with it. Before `of`, every panel was drawn and a structure was six solids in
+one place, the last one written on top. `Run::drawn` is what a picture frames and steps through;
+`Run::panels` is every name in the file.
+
 ## Framing one panel, because zoom cannot
 
 The window frames every panel at once, which is the right default and was the only choice. Scene

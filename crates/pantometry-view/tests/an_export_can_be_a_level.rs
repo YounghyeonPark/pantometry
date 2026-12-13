@@ -41,6 +41,7 @@ fn ball(n: usize) -> Frame {
             name: String::from("ball"),
             unit: "m",
             place: Placed::HERE,
+            of: None,
             data: PanelData::Field {
                 nx: n,
                 ny: n,

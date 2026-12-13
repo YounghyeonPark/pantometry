@@ -25,6 +25,7 @@ fn frames() -> Vec<Frame> {
                         name: "sheet".into(),
                         unit: "Pa",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Field {
                             nx: 3,
                             ny: 2,
@@ -44,6 +45,7 @@ fn frames() -> Vec<Frame> {
                         name: "lump".into(),
                         unit: "K",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Field {
                             nx: 2,
                             ny: 2,
@@ -73,6 +75,7 @@ fn frames() -> Vec<Frame> {
                         name: "wire".into(),
                         unit: "K",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Field {
                             nx: 4,
                             ny: 1,
@@ -88,6 +91,7 @@ fn frames() -> Vec<Frame> {
                         place: Placed::HERE,
                         // Two paths of three vertices each, going different ways, so a view that
                         // drew only the first or joined them into one is distinguishable.
+                        of: None,
                         data: PanelData::paths(
                             vec![
                                 vec![[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 1.0 + t]],
@@ -100,6 +104,7 @@ fn frames() -> Vec<Frame> {
                         name: "specks".into(),
                         unit: "m/s",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Points {
                             positions: vec![[t, 0.0, 0.0], [0.0, 1.0, -1.0]],
                             // Climbs past the static body, which matters for
@@ -382,6 +387,7 @@ fn paths_keep_their_runs() {
         name: "thin".into(),
         unit: "",
         place: Placed::HERE,
+        of: None,
         data: thin,
     };
     assert_eq!(

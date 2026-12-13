@@ -60,6 +60,7 @@ pub fn readings_csv(frames: &[Frame]) -> String {
 /// | 1 | every run written before the key existed, which a reader takes an absent `format` to be |
 /// | 2 | `place`: where a panel's own coordinates sit in the world |
 /// | 3 | the `surface` panel kind, and `labels` and `bonds` on `points` |
+/// | 4 | `of`: the panel a panel is another field of, on any kind |
 ///
 /// The scene format has carried a version since it had consumers; this one did not, and the gap
 /// only mattered once something wanted to add a shape to it. A reader that meets a panel kind it
@@ -71,7 +72,7 @@ pub fn readings_csv(frames: &[Frame]) -> String {
 /// so a format-2 reader, `deny_unknown_fields` on purpose, met them as an unknown variant and an
 /// unknown field: right to refuse, and wrong about why. `the_format_number_moves_whenever_the_shape_does`
 /// holds each key the writer emits against a table of what each number is.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The frames as JSON, for a viewer this crate does not contain.
 ///
@@ -114,9 +115,16 @@ pub fn to_json(title: &str, frames: &[Frame]) -> String {
                     compact(r[3])
                 )
             };
+            // **Which panel this is another field of**, written only when it is one, for the
+            // reason `place` is: a run with none keeps its bytes.
+            let of = panel
+                .of
+                .as_ref()
+                .map(|o| format!("\"of\": {}, ", quote(o)))
+                .unwrap_or_default();
             out.push_str(&format!(
                 "
-      {{ \"name\": {}, \"unit\": {}, {place}",
+      {{ \"name\": {}, \"unit\": {}, {place}{of}",
                 quote(&panel.name),
                 quote(panel.unit)
             ));

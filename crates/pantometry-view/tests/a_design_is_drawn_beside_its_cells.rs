@@ -32,6 +32,7 @@ fn cells() -> Frame {
             name: "part".into(),
             unit: "K",
             place: Placed::HERE,
+            of: None,
             data: PanelData::Field {
                 nx: 2,
                 ny: 2,

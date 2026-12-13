@@ -34,6 +34,7 @@ fn run() -> Vec<Frame> {
                         name: "block".into(),
                         unit: "K",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Field {
                             nx: 2,
                             ny: 2,
@@ -48,6 +49,7 @@ fn run() -> Vec<Frame> {
                         name: "mean speed".into(),
                         unit: "m/s",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::Points {
                             positions: vec![[t, 0.0, 0.0], [1.0 + t, 0.5, 0.0]],
                             values: vec![1.0, 2.0 + t],
@@ -61,6 +63,7 @@ fn run() -> Vec<Frame> {
                         name: "rays".into(),
                         unit: "nm",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::paths(
                             vec![vec![[0.0, 0.0, 0.0], [1.0, 0.2, 0.0], [2.0, 0.0, 0.0]]],
                             vec![486.1],
@@ -252,6 +255,7 @@ fn a_line_of_samples_is_not_geometry_and_the_writer_says_so() {
             name: "wire".into(),
             unit: "K",
             place: Placed::HERE,
+            of: None,
             data: PanelData::Field {
                 nx: 4,
                 ny: 1,

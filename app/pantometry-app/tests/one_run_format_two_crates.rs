@@ -38,6 +38,7 @@ fn what_the_writer_produces_is_what_the_reader_reads() {
             name: String::from("bar"),
             unit: "K",
             place: Placed::HERE,
+            of: None,
             data: PanelData::Field {
                 nx: 2,
                 ny: 1,
@@ -122,6 +123,18 @@ fn format_3() -> std::collections::BTreeMap<String, Vec<String>> {
     .collect()
 }
 
+/// What format 4 is: format 3 and `of`, the panel a panel is another field of, on every kind.
+fn format_4() -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut table = format_3();
+    for (place, keys) in table.iter_mut() {
+        if place.starts_with("panel ") {
+            keys.push("of".to_string());
+            keys.sort();
+        }
+    }
+    table
+}
+
 /// One frame holding one panel of every shape the format has, each with every optional key present.
 ///
 /// **The optional keys are written only when they differ from their default**, so a panel at the
@@ -137,6 +150,8 @@ fn every_shape() -> Vec<pantometry::scene::Frame> {
             at_m: [0.01, 0.0, 0.0],
             turn: [0.0, 0.0, 0.0, 1.0],
         },
+        // Every kind another field of something, or the key would be watched on none of them.
+        of: Some("elsewhere".to_string()),
         data,
     };
     vec![Frame {
@@ -207,10 +222,10 @@ fn the_format_number_moves_whenever_the_shape_does() {
     }
     let format = pantometry::view::data::FORMAT;
     let want = match format {
-        3 => format_3(),
+        4 => format_4(),
         n => panic!(
             "FORMAT is {n} and there is no table of what format {n} is. Write it down beside \
-             format_3, from what this test prints"
+             format_4, from what this test prints"
         ),
     };
     assert_eq!(
@@ -222,4 +237,7 @@ fn the_format_number_moves_whenever_the_shape_does() {
     let run =
         viewer_core::Run::from_json(&json).expect("the reader takes every shape the writer has");
     assert_eq!(run.frames[0].panels.len(), 4, "one panel of each kind");
+    for p in &run.frames[0].panels {
+        assert_eq!(p.of(), Some("elsewhere"), "{} read back its `of`", p.name());
+    }
 }

@@ -343,8 +343,30 @@ pub struct Panel {
     pub unit: &'static str,
     /// Where this panel's own coordinates sit in the world. See [`Placed`].
     pub place: Placed,
+    /// The panel this one is **another field of**, by name, or `None` for a panel that stands for
+    /// its domain.
+    ///
+    /// A structure has a displacement, a stress and a plastic strain all at once, in the same
+    /// place, and [`capture`] can nominate one of them. The others are pushed beside it through
+    /// [`sample_field`], and before this key they were panels like any other — so every view that
+    /// draws all its panels drew three solids in one place, and the last one pushed painted over
+    /// the one the domain had chosen. Measured on the scenes that have a structure: a rubber strip
+    /// whose tile showed its displacement running from the clamp to the grip came out one flat
+    /// colour, its von Mises stress, which is uniform along a strip pulled at its ends.
+    ///
+    /// So a picture draws the panel this names and offers this one as a colour for it, and a
+    /// format that keeps numbers rather than pictures — VTK, JSON, CSV — keeps every one.
+    pub of: Option<String>,
     /// The shape of what was captured.
     pub data: PanelData,
+}
+
+impl Panel {
+    /// Whether a picture draws this panel by default: one that is not [another field](Panel::of)
+    /// of a panel it would be drawn over.
+    pub fn stands_alone(&self) -> bool {
+        self.of.is_none()
+    }
 }
 
 /// A continuum sampled on a grid, bodies at positions, runs of connected points, or a surface of
@@ -739,6 +761,7 @@ fn sample(name: &str, field: &dyn ScalarField, extent: Extent, pose: Pose, t: Ti
         name: name.to_string(),
         unit: field.unit(),
         place: Placed::of(pose),
+        of: None,
         data: PanelData::Field {
             nx,
             ny,
@@ -828,6 +851,7 @@ fn points(name: &str, bodies: &dyn pantometry_core::Bodies, pose: Pose) -> Panel
         name: name.to_string(),
         unit: bodies.value_unit(),
         place: Placed::of(pose),
+        of: None,
         data: PanelData::Points {
             // **What the bodies are, and which of them are joined.** A domain that has nothing to
             // say gives nothing — `Bodies::label` and `Bodies::bonds` default to none — and one

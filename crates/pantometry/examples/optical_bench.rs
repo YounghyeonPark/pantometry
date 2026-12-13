@@ -778,6 +778,7 @@ fn main() {
                     name: "glass".into(),
                     unit: "refractive index",
                     place: Placed::HERE,
+                    of: None,
                     data: PanelData::surface(
                         elements.iter().flat_map(|e| e.points.clone()).collect(),
                         {
@@ -800,6 +801,7 @@ fn main() {
                     name: "bench".into(),
                     unit: "deg field, 4 = glass",
                     place: Placed::HERE,
+                    of: None,
                     data: panel,
                 },
             ],

@@ -241,3 +241,82 @@ fn a_length_keeps_its_zeros_when_they_are_not_after_a_point() {
     assert_eq!(editor_core::metres(0.0), "0 m");
     assert!(editor_core::metres(3.11e11).contains('e'));
 }
+
+/// A copper bar warmed over half its length and held to it: a structure, whose run carries its
+/// displacement, its stress and its plastic strain as fields of it.
+const STRUCTURE: &str = r#"{
+  "title": "a bar with fields of its own",
+  "duration_s": 2.0,
+  "frames": 2,
+  "conservation_tolerance": 1e-6,
+  "domains": [
+    { "kind": "block", "name": "hot", "cells": [4, 2, 2], "cell_mm": 2.0,
+      "initial_c": 20.0, "material": "copper",
+      "dissipation": [{ "watts": 40.0, "from": [0, 0, 0], "to": [2, 2, 2] }] },
+    { "kind": "structure", "name": "body", "cells": [4, 2, 2], "cell_mm": 2.0,
+      "material": "copper", "follows": "hot", "reference_c": 20.0,
+      "held": [{ "face": "x-min", "as": "clamp" }, { "face": "x-max", "as": "roller" }],
+      "plastic": [{ "material": "copper", "hardening_mpa": 1000.0 }] }
+  ]
+}"#;
+
+/// **A structure is one row, which names its other fields, and Results can read every one.**
+///
+/// Its stress and strain are the same cells as its displacement. As rows of their own each had an
+/// eye that drew it over the structure, and the viewport drew all of them, the last on top.
+#[test]
+fn a_structure_is_one_row_that_names_its_other_fields() {
+    let files = editor_core::OnDisk;
+    let checked = editor_core::check(STRUCTURE, &files);
+    assert!(checked.error.is_none(), "{:?}", checked.error);
+    let json = editor_core::run(STRUCTURE, &files).expect("the scene runs");
+    let run = viewer_core::Run::from_json(&json).expect("and the viewer reads it");
+    let others = [
+        "body - displacement x",
+        "body - displacement y",
+        "body - displacement z",
+        "body - von Mises",
+        "body - plastic strain",
+    ];
+    assert_eq!(run.fields_of("body"), others);
+
+    let tree = editor_core::tree(&checked, Some(&run), 1);
+    let rows: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter_map(|n| n.path.strip_prefix("/run/"))
+        .collect();
+    assert_eq!(rows, ["hot", "body"], "one row per solid");
+    let body = tree
+        .nodes
+        .iter()
+        .find(|n| n.path == "/run/body")
+        .expect("the body's row");
+    let named = body
+        .detail
+        .iter()
+        .find(|(k, _)| k == "other fields")
+        .map(|(_, v)| v.as_str())
+        .expect("the body's row names its other fields");
+    assert_eq!(named, format!("{} — read in Results", others.join(", ")));
+    let hot = tree
+        .nodes
+        .iter()
+        .find(|n| n.path == "/run/hot")
+        .expect("hot");
+    assert!(
+        hot.detail.iter().all(|(k, _)| k != "other fields"),
+        "a block with no other field says it has some"
+    );
+
+    // Results reads a field of a structure like any other: the stress is a slice away.
+    let fields = editor_core::post::fields(&run);
+    for name in others {
+        assert!(fields.iter().any(|f| f == name), "{name} not in {fields:?}");
+    }
+    let grid = editor_core::post::grid(&run.frames[1], "body - von Mises").expect("a grid");
+    assert!(
+        grid.values.iter().any(|v| *v > 0.0),
+        "a warmed, held bar carries stress"
+    );
+}

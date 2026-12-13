@@ -47,6 +47,7 @@ fn placed(place: Placed) -> Vec<Frame> {
             name: "part".into(),
             unit: "K",
             place,
+            of: None,
             data: PanelData::Field {
                 nx: 2,
                 ny: 2,
@@ -178,6 +179,7 @@ fn two_placed_domains_do_not_export_on_top_of_each_other() {
         name: name.into(),
         unit: "K",
         place,
+        of: None,
         data: PanelData::Field {
             nx: 2,
             ny: 2,
@@ -229,6 +231,7 @@ fn a_path_is_placed_too_and_used_not_to_be() {
             name: "rays".into(),
             unit: "nm",
             place: sixty_about_z(),
+            of: None,
             data: PanelData::paths(vec![vec![[0.0, 0.0, 0.0], [1.0, 0.2, 0.0]]], vec![486.1]),
         }],
     }];
@@ -251,6 +254,7 @@ fn one_of_each(place: Placed) -> Frame {
                 name: "here".into(),
                 unit: "K",
                 place: Placed::HERE,
+                of: None,
                 data: PanelData::Field {
                     nx: 2,
                     ny: 2,
@@ -264,6 +268,7 @@ fn one_of_each(place: Placed) -> Frame {
                 name: "there".into(),
                 unit: "K",
                 place,
+                of: None,
                 data: PanelData::Field {
                     nx: 2,
                     ny: 2,

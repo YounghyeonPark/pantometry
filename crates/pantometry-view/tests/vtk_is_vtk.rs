@@ -89,6 +89,7 @@ fn field(
         name: name.into(),
         unit: "K",
         place,
+        of: None,
         data: PanelData::Field {
             nx: n[0],
             ny: n[1],
@@ -438,6 +439,7 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
         name: "atoms".into(),
         unit: "e",
         place,
+        of: None,
         data: PanelData::Points {
             positions: local.clone(),
             values: values.clone(),
@@ -486,6 +488,7 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
         name: "rays".into(),
         unit: "nm",
         place,
+        of: None,
         data: PanelData::Paths {
             vertices: local.clone(),
             starts: vec![0, 3],
@@ -513,6 +516,7 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
         name: "lens".into(),
         unit: "",
         place,
+        of: None,
         data: PanelData::Surface {
             positions: local.clone(),
             triangles: vec![[0, 1, 2], [2, 3, 4]],
@@ -897,6 +901,7 @@ fn writes_the_probe_an_outside_reader_checked() {
         name: "atoms".into(),
         unit: "e",
         place,
+        of: None,
         data: PanelData::Points {
             positions: local.clone(),
             values: vec![1.0, 2.0, 3.0, 4.0, 5.0],
@@ -910,6 +915,7 @@ fn writes_the_probe_an_outside_reader_checked() {
         name: "rays".into(),
         unit: "nm",
         place,
+        of: None,
         data: PanelData::Paths {
             vertices: local.clone(),
             starts: vec![0, 3],
@@ -921,6 +927,7 @@ fn writes_the_probe_an_outside_reader_checked() {
         name: "lens".into(),
         unit: "",
         place,
+        of: None,
         data: PanelData::Surface {
             positions: local,
             triangles: vec![[0, 1, 2], [2, 3, 4]],

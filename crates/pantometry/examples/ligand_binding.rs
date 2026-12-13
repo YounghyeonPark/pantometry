@@ -1173,12 +1173,14 @@ fn closing(open: &Structure, closed: &Structure, ligand: &[Atom]) -> Vec<Frame> 
                         name: "backbone".into(),
                         unit: "A moved",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::surface(skin.points, skin.faces, skin.values),
                     },
                     Panel {
                         name: "AP5A".into(),
                         unit: "the molecule",
                         place: Placed::HERE,
+                        of: None,
                         data: PanelData::surface(
                             molecule.points.clone(),
                             molecule.faces.clone(),

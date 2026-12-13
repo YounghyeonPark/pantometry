@@ -116,7 +116,7 @@ impl Placed {
 /// in different workspaces on purpose -- this crate does not link the library -- so a constant
 /// each is the only way, and a test comparing them is the only thing that makes it one number.
 /// What each number added is tabled beside the writer's.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// Read an array of numbers in which a hole is written `null`.
 ///
@@ -225,6 +225,10 @@ pub enum Panel {
         /// without a placement meant. Absent reads as the identity, which is the same thing.
         #[serde(default)]
         place: Placed,
+        /// The panel this one is another field of, by name; see [`Panel::of`]. Absent in a run
+        /// written before format 4, and in any panel that stands for its domain.
+        #[serde(default)]
+        of: Option<String>,
         /// Samples along x.
         nx: usize,
         /// Along y.
@@ -273,6 +277,10 @@ pub enum Panel {
         /// without a placement meant. Absent reads as the identity, which is the same thing.
         #[serde(default)]
         place: Placed,
+        /// The panel this one is another field of, by name; see [`Panel::of`]. Absent in a run
+        /// written before format 4, and in any panel that stands for its domain.
+        #[serde(default)]
+        of: Option<String>,
         /// Whether the bounding box is a real wall.
         boxed: bool,
         /// `[x0,y0,z0,x1,y1,z1]`.
@@ -311,6 +319,10 @@ pub enum Panel {
         /// without a placement meant. Absent reads as the identity, which is the same thing.
         #[serde(default)]
         place: Placed,
+        /// The panel this one is another field of, by name; see [`Panel::of`]. Absent in a run
+        /// written before format 4, and in any panel that stands for its domain.
+        #[serde(default)]
+        of: Option<String>,
         /// `[x0,y0,z0,x1,y1,z1]`.
         bounds: [f64; 6],
         /// Where each run begins, as an index into `vertices` divided by three.
@@ -338,6 +350,10 @@ pub enum Panel {
         /// Where this panel's own coordinates sit in the world.
         #[serde(default)]
         place: Placed,
+        /// The panel this one is another field of, by name; see [`Panel::of`]. Absent in a run
+        /// written before format 4, and in any panel that stands for its domain.
+        #[serde(default)]
+        of: Option<String>,
         /// `[x0,y0,z0,x1,y1,z1]`.
         bounds: [f64; 6],
         /// Flattened `xyz` per vertex.
@@ -377,6 +393,21 @@ impl Panel {
             | Panel::Points { values, .. }
             | Panel::Paths { values, .. }
             | Panel::Surface { values, .. } => values,
+        }
+    }
+
+    /// The panel this one is **another field of**, or `None` for one that stands for its domain.
+    ///
+    /// A structure's stress and strain are the same solid as its displacement, in the same place,
+    /// and a view that drew every panel drew them one over another with the last one written on
+    /// top. So a picture draws the panels with none of these — [`Run::drawn`] — and offers the
+    /// rest as colours for the one they name — [`Run::fields_of`].
+    pub fn of(&self) -> Option<&str> {
+        match self {
+            Panel::Field { of, .. }
+            | Panel::Points { of, .. }
+            | Panel::Paths { of, .. }
+            | Panel::Surface { of, .. } => of.as_deref(),
         }
     }
 
@@ -689,6 +720,38 @@ impl Run {
         for frame in &self.frames {
             for p in &frame.panels {
                 if !names.iter().any(|n| n == p.name()) {
+                    names.push(p.name().to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// Every panel a picture draws, in the order they first appear: those that are not
+    /// [another field](Panel::of) of one.
+    ///
+    /// What a view frames, steps through and colours by default. [`Run::panels`] is every name
+    /// the file holds, which is what a format that keeps numbers wants and what a picture does
+    /// not: two panels of one solid in one place are one drawn over the other.
+    pub fn drawn(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for frame in &self.frames {
+            for p in &frame.panels {
+                if p.of().is_none() && !names.iter().any(|n| n == p.name()) {
+                    names.push(p.name().to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// The other fields of panel `name`, in the order they first appear: what a picture of it can
+    /// be coloured by instead. Empty for a panel that has none, and for a name the run lacks.
+    pub fn fields_of(&self, name: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for frame in &self.frames {
+            for p in &frame.panels {
+                if p.of() == Some(name) && !names.iter().any(|n| n == p.name()) {
                     names.push(p.name().to_string());
                 }
             }

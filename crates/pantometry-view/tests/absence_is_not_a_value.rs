@@ -34,6 +34,7 @@ fn holed() -> Frame {
             name: "block".into(),
             unit: "K",
             place: Placed::HERE,
+            of: None,
             data: PanelData::Field {
                 nx: 3,
                 ny: 1,

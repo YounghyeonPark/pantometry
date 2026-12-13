@@ -113,6 +113,9 @@ impl<'a> Grid<'a> {
             name,
             unit,
             place,
+            // Another field of a domain is a field like any other here: a slice, a line or a
+            // probe of a structure's stress is the question its displacement could not answer.
+            of: _,
             nx,
             ny,
             nz,

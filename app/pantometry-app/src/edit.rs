@@ -3031,7 +3031,9 @@ impl App {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         if let Some(view) = &self.run {
-            for panel in view.run.panels() {
+            // The panels the viewport draws: a structure's stress, in pascals, is a level no
+            // surface here is drawn at, and a slider spanning it is a slider of empty viewports.
+            for panel in view.run.drawn() {
                 if let Some((a, b)) = view.run.scale_of(&panel) {
                     lo = lo.min(a);
                     hi = hi.max(b);
@@ -3056,7 +3058,7 @@ impl App {
         let frame = view.run.frames.get(view.frame)?;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for panel in &frame.panels {
-            if matches!(panel, viewer_core::Panel::Field { .. }) {
+            if matches!(panel, viewer_core::Panel::Field { .. }) && panel.of().is_none() {
                 for v in panel.values().iter().filter(|v| v.is_finite()) {
                     lo = lo.min(*v);
                     hi = hi.max(*v);
@@ -3970,7 +3972,9 @@ impl App {
         };
 
         for panel in &frame.panels {
-            if !self.draws(panel.name()) {
+            // Another field of a domain is the same cells again, and drawn it covers the domain;
+            // Results is where it is read.
+            if !self.draws(panel.name()) || panel.of().is_some() {
                 continue;
             }
             let scale = view.run.scale_of(panel.name());
@@ -4970,7 +4974,7 @@ impl App {
             .map(|f| {
                 f.panels
                     .iter()
-                    .filter(|p| self.draws(p.name()))
+                    .filter(|p| self.draws(p.name()) && p.of().is_none())
                     .map(|p| p.name().to_string())
                     .collect()
             })
@@ -5960,6 +5964,47 @@ mod tests {
         app.frame_selection();
         let framing = app.settle_framing(world, ASPECT);
         (app, framing)
+    }
+
+    /// **The viewport draws a structure and not its other fields over it.**
+    ///
+    /// Scene 38's strip carries its displacement along each axis and its von Mises stress as
+    /// fields of it, on the same cells. Drawn as panels they were five more solids in one place,
+    /// and the stress — uniform along a strip pulled at its ends — would be the one colour on
+    /// screen. The viewport with them in the run has to be the viewport without them.
+    #[test]
+    fn a_structures_other_fields_are_not_drawn_over_it() {
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pantometry-world/scenes/38-a-rubber-strip-pulled-far.json");
+        let mut app = App::new(Some(scene.to_string_lossy().into_owned()));
+        app.run_here().expect("scene 38 runs");
+        let world = app.world().expect("scene 38 has geometry");
+        let framing = app.settle_framing(world, ASPECT);
+        let view = app.run.as_ref().expect("a run");
+        assert!(
+            view.run.fields_of("strip").len() >= 4,
+            "the strip has no fields: {:?}",
+            view.run.panels()
+        );
+        let picture = |app: &App| {
+            let (solid, lines, _, _) = app.batches(&framing);
+            assert!(!solid.indices.is_empty(), "the strip draws a solid");
+            (
+                solid.positions,
+                solid.colours,
+                solid.indices,
+                lines.positions,
+                lines.colours,
+            )
+        };
+        let with = picture(&app);
+        for frame in &mut app.run.as_mut().expect("a run").run.frames {
+            frame.panels.retain(|p| p.of().is_none());
+        }
+        assert!(
+            with == picture(&app),
+            "the other fields changed the viewport"
+        );
     }
 
     /// The GPU's view of a framing-local vertex: `Camera::matrix` applied in `f32`, as the

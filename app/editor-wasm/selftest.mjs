@@ -197,8 +197,10 @@ ok('the report carries the determinism line', (verified.report || '').includes('
 // Shortening the run does not make it clean either -- a one-cell spike trips the window check
 // instead, at every duration and frame count from 0.1 s and 4 frames to 1 s and 16 -- so the claim
 // is the one this path exists for: `pantometry verify` on the same scene, natively, prints digest
-// 05c4c2408b996043 and exactly this one finding, and the page has to say the same.
-ok('verify gives the native digest', (verified.report || '').includes('digest          05c4c2408b996043'),
+// 4a38ba05ac7bddfa and exactly this one finding, and the page has to say the same.
+// The digest is over the run's JSON, so a format number moves it: it was 05c4c2408b996043 at
+// format 3, and that run's bytes with `"format": 4` set back to 3 hash to it exactly.
+ok('verify gives the native digest', (verified.report || '').includes('digest          4a38ba05ac7bddfa'),
    (verified.report || '').split('\n').find(l => l.startsWith('digest')));
 ok('and the one finding native verify gives', verified.findings === 1
    && (verified.report || '').includes('the grid is not carrying the answer'),

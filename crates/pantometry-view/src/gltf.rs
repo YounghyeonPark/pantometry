@@ -107,6 +107,16 @@ pub struct Exported {
     pub notes: Vec<String>,
 }
 
+/// Why a picture leaves out a panel that is [another field](pantometry_scene::Panel::of) of one it
+/// draws: both would be the same solid in the same place, and the one written second would hide
+/// the first. Shared with USD, which leaves them out for the same reason.
+pub(crate) fn other_field(name: &str, of: &str) -> String {
+    format!(
+        "{name}: another field of {of}, on the same cells — drawn too, it would hide {of}; a .vtm \
+         or a .json run keeps its numbers"
+    )
+}
+
 /// A colour for a value in `0..=1`, as glTF wants it.
 ///
 /// **Linear, not sRGB, and that was a real defect.** glTF 2.0 specifies `COLOR_0` and
@@ -196,6 +206,10 @@ pub fn gltf_with(title: &str, frame: &Frame, drawing: &mesh::Drawing) -> Exporte
     let mut coloured = false;
 
     for panel in &frame.panels {
+        if let Some(of) = &panel.of {
+            skipped.push(other_field(&panel.name, of));
+            continue;
+        }
         match &panel.data {
             PanelData::Paths {
                 vertices,

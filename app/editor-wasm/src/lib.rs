@@ -467,7 +467,9 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         let index = frame_index.min(run.frames.len().saturating_sub(1));
         if let Some(frame) = run.frames.get(index) {
             t = frame.t;
-            for panel in &frame.panels {
+            // Not another field of a panel drawn here: the same cells again, coloured by
+            // something else, drawn over the domain they belong to.
+            for panel in frame.panels.iter().filter(|p| p.of().is_none()) {
                 let scale = run.scale_of(panel.name());
                 match panel {
                     // The browser editor draws dots and strokes on a 2D canvas; a solid has

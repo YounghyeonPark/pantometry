@@ -12,6 +12,8 @@ use crate::{Creep, Elastic, PlasticStrain, PointResponse, Stress, Yield};
 
 mod crack;
 pub use crack::{Cycled, Growth};
+mod field;
+pub use field::{BlockField, Observable};
 mod large;
 pub use large::Kinematics;
 
@@ -2299,49 +2301,15 @@ impl ScalarField for Block {
     ///
     /// Clamped rather than extrapolated: outside the body no displacement is defined, and continuing
     /// the gradient would draw material moving where there is none.
+    ///
+    /// Zero, not NaN, for a position that is not a number, which is what it always answered; the
+    /// fields [`Block::field`] hands over answer NaN.
     fn at(&self, p: pantometry_core::units::LengthVec, _t: pantometry_core::units::Time) -> f64 {
-        let (nx, ny, nz) = self.nodes;
-        let q = p.to_si() / self.dx;
-        // NaN spelled out rather than folded into a comparison: a visualiser can hand one over and it
-        // must not reach the cast below.
-        if q.is_nan() {
-            return 0.0;
-        }
-        let axis = |v: f64, n: usize| -> (usize, f64) {
-            let last = n.saturating_sub(1);
-            if v <= 0.0 {
-                return (0, 0.0);
-            }
-            if v >= last as f64 {
-                return (last, 0.0);
-            }
-            let i = v.floor();
-            (i as usize, v - i)
-        };
-        let (i, fx) = axis(q.x, nx);
-        let (j, fy) = axis(q.y, ny);
-        let (k, fz) = axis(q.z, nz);
-        let (i1, j1, k1) = (
-            (i + 1).min(nx - 1),
-            (j + 1).min(ny - 1),
-            (k + 1).min(nz - 1),
-        );
-        let mag = |a: usize, b: usize, c: usize| {
-            let n = 3 * self.node(a, b, c);
+        self.trilinear(p, |n| {
+            let n = 3 * n;
             (self.u[n] * self.u[n] + self.u[n + 1] * self.u[n + 1] + self.u[n + 2] * self.u[n + 2])
                 .sqrt()
-        };
-        let lerp = |lo: f64, hi: f64, t: f64| lo * (1.0 - t) + hi * t;
-        let z0 = lerp(
-            lerp(mag(i, j, k), mag(i1, j, k), fx),
-            lerp(mag(i, j1, k), mag(i1, j1, k), fx),
-            fy,
-        );
-        let z1 = lerp(
-            lerp(mag(i, j, k1), mag(i1, j, k1), fx),
-            lerp(mag(i, j1, k1), mag(i1, j1, k1), fx),
-            fy,
-        );
-        lerp(z0, z1, fz)
+        })
+        .unwrap_or(0.0)
     }
 }

@@ -23,6 +23,25 @@ protects nothing.
 
 ### Added
 
+- **A structure's stress, strain and displacement reach every view, not only its peaks.**
+  `Block::field(Observable)` hands over each component of the displacement, nodal and trilinear,
+  and each element's von Mises stress and mean equivalent plastic and creep strain, one value per
+  element, as a `ScalarField`; `as_field` could nominate only `|u|`, so the stress a structure was
+  solved for left the run as the largest number among its readings. `World::capture` samples
+  them for every structure, after the kernel's panels, and a strain only where a material of the
+  structure can flow or creep. Checked against a bar pulled elastically, the same bar pulled past
+  yield and one creeping under a dead load, every element to `1e-9`, and a cantilever whose every
+  element differs read back to the bit. 9 sabotages.
+- **`Panel::of`: a panel can say it is another field of one, and a picture draws it in that one's
+  place rather than over it.** The first version of the entry above pushed the fields as panels
+  like any other, and every view that draws all its panels drew a structure as six solids in one
+  place, the last on top: scene 38's tile, which shows the strip's displacement running from the
+  clamp to the grip, came out one flat colour, the von Mises stress of a strip pulled at its ends.
+  glTF and USD now leave such a panel out and name it in `skipped`; VTK, the JSON run, the
+  filmstrip and the report keep every one. `pantometry view` draws each domain once, `C` colours
+  the selected one by each of its other fields in turn and `--colour-by FIELD` does it for a
+  snapshot; the editor's outliner gives a structure one row naming its other fields, and Results
+  slices and probes them like any field. All 34 tiles regenerate byte for byte. 16 sabotages.
 - **`pantometry_view::vtk_series` and `pantometry run scene.json out.pvd`: the whole run for
   ParaView.** A `.pvd` collection names each frame's `.vtm` at its time, and each `.vtm` is byte
   for byte what `vtk` writes for that frame alone, its datasets in a directory of its own
@@ -1149,6 +1168,12 @@ protects nothing.
 
 ### Changed — breaking
 
+- **`pantometry_scene::Panel` has a public field `of`, and the run format is 4.** A `Panel { .. }`
+  literal needs `of: None` — thirty-nine across the two workspaces did — and `to_json` writes
+  `"of"` only where it is set, so a run without one keeps its panels' bytes and changes only its
+  `format`. A reader of format 3 refuses every run written now, by its number rather than by a
+  parse error, which is what `FORMAT` is for; see *A structure's stress* and *`Panel::of`* under
+  Added.
 - **`LumpedMass::{equilibrium_rise, time_constant, biot_number}` and
   `ThermalNetwork::{time_constant, biot_number}` return `Result`** (`pantometry-thermal`). Each
   answered for a body its step refuses — see *A size, a source, a heat or a step no body can have
