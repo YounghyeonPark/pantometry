@@ -637,8 +637,35 @@ pub fn run_streaming(
     text: &str,
     files: &dyn Parts,
     stop: &std::sync::atomic::AtomicBool,
-    mut emit: impl FnMut(Streamed),
+    emit: impl FnMut(Streamed),
 ) -> Result<RunEnd, String> {
+    run_streaming_kept(text, files, stop, emit).map(|ran| ran.end)
+}
+
+/// What a streamed run ran and what it captured, kept for a shell that writes it out.
+///
+/// The JSON a shell is streamed carries seven significant figures, which is enough for a picture
+/// and not for a file whose point is the numbers: a `.vtm` written from that JSON would hold the
+/// run rounded. So the frames themselves come back, the ones [`Streamed::Whole`] was written
+/// from, beside the scene that produced them.
+#[derive(Debug)]
+pub struct Ran {
+    /// Finished, or stopped between frames.
+    pub end: RunEnd,
+    /// The scene as it was parsed when the run started — not the text in a buffer since edited.
+    pub scene: Scene,
+    /// Every frame captured: the settled whole when [`RunEnd::Finished`], a prefix with each
+    /// frame's own framing when [`RunEnd::Stopped`].
+    pub frames: Vec<pantometry_world::Frame>,
+}
+
+/// [`run_streaming`], handing back the scene and its frames as well — see [`Ran`].
+pub fn run_streaming_kept(
+    text: &str,
+    files: &dyn Parts,
+    stop: &std::sync::atomic::AtomicBool,
+    mut emit: impl FnMut(Streamed),
+) -> Result<Ran, String> {
     use std::sync::atomic::Ordering;
 
     let scene: Scene =
@@ -665,7 +692,11 @@ pub fn run_streaming(
     let mut taken = 0usize;
     for i in 1..=scene.frames {
         if stop.load(Ordering::Relaxed) {
-            return Ok(RunEnd::Stopped);
+            return Ok(Ran {
+                end: RunEnd::Stopped,
+                scene,
+                frames,
+            });
         }
         let want = (i * steps).div_ceil(scene.frames);
         for _ in taken..want {
@@ -685,7 +716,11 @@ pub fn run_streaming(
     }
     pantometry::scene::settle_framing(&mut frames);
     emit(Streamed::Whole(pantometry::view::to_json(&title, &frames)));
-    Ok(RunEnd::Finished)
+    Ok(Ran {
+        end: RunEnd::Finished,
+        scene,
+        frames,
+    })
 }
 
 /// Run the verification battery and return its rendered report, with the findings count so

@@ -529,6 +529,14 @@ The file's name sits at the left of that strip, with the full path on hover, and
 when the pane is dirty. It used to be an editable 220-point path field, which is what it was for:
 typing a path was the only way into a file on disk. `Open…` and `Save as…` are that now.
 
+**File → Export run…** writes the last run that finished as any file `pantometry run` writes —
+`.html`, `.svg`, `.csv`, `.json`, `.gltf`, `.usda`, `.vtm`, `.pvd` — chosen by the extension, and
+through the same function, so the window's file is the command line's to the byte. It writes the
+run's own frames, which `run_streaming_kept` hands back beside the scene that produced them, and
+not the seven-figure JSON the window was streamed; and the scene that *ran*, not the text edited
+since. It is greyed, with the reason on hover, while a run streams, after one is stopped and
+before any: a prefix written out is a file of something that did not happen.
+
 Seven menus, and each is named for one subject: **File** opens and writes, **Edit** takes edits
 back and chooses a handle, **View** is about the picture, **Window** about which panels are on
 screen, **Domain** adds and removes one, **Run** runs and verifies, **Watch** follows the file.

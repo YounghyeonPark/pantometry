@@ -32,10 +32,6 @@
 //! drew nothing at all.
 
 use pantometry::prelude::ThermalNetwork;
-// The views are a library now — `pantometry-view`, above `pantometry-scene`, above the kernel. They
-// were modules in this binary, which is `publish = false`, so a consumer who could state a
-// simulation and run it could not draw one.
-use pantometry::view::{html_with, readings_csv, svg as filmstrip, to_json};
 use pantometry_world::{Beside, Scene, World};
 
 /// Build a scene **with the accelerator attached**.
@@ -388,27 +384,9 @@ fn work(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // **The shapes the scene designed, for the writers that draw geometry.** A run is the
-    // simulation's *output* and an STL is its input, so the mesh is not in the run at all and the
-    // exporters are handed it here — see `mesh::Designed` for the three ways of putting it in the
-    // run instead and why each is worse.
-    //
-    // Read through `editor-core` because that is where the reader already lives and the editor's
-    // viewport is its other caller. It needs nothing from the editor and `pantometry-world` would
-    // be the tidier home; moving it is a refactor rather than part of this.
-    let drawing = pantometry::view::mesh::Drawing::of(surfaces).and(
-        editor_core::designed(&scene, &Beside::of(&beside))
-            .into_iter()
-            .map(|m| pantometry::view::mesh::Designed {
-                // The site, `bracket/parts[0]`, which is the string a rasterisation finding
-                // already carries — so a loss printed by `--check` names the node in the file.
-                name: m.site,
-                domain: m.name,
-                place: m.place,
-                surface: pantometry::view::mesh::mesh_surface(&m.triangles, 0),
-            })
-            .collect(),
-    );
+    // **The shapes the scene designed, for the writers that draw geometry** — see
+    // `export::drawing`, which the editor's File → Export… calls too.
+    let drawing = crate::export::drawing(&scene, &Beside::of(&beside), surfaces);
 
     println!("{}", scene.title);
     println!(
@@ -524,200 +502,22 @@ fn work(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         println!("{f}");
     }
 
-    // The asset to write is chosen by the extension, not by a flag.
-    //
-    // A run has several shapes and only one of them is a picture. A field is a raster, a body is
-    // a point in space, and a source is a number over time — and for eight of the fourteen
-    // shipped scenes at least one domain is that last thing, which the SVG could not draw at
-    // all. `.csv` is the asset those domains always had and nothing collected.
-    //
-    // Extension rather than `--format` because the caller is already naming the file, and two
-    // ways to say the same thing is one way to disagree with yourself.
+    // The asset to write is chosen by the extension, not by a flag — in `export`, which the
+    // editor's File → Export… calls too, so the two doors write one file.
     match out {
-        Some(path) => {
-            let ext = std::path::Path::new(path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            match ext.as_str() {
-                "svg" => {
-                    let svg = filmstrip(&world.scene().title, &frames, 6);
-                    // A zero-byte file used to be written and reported as "0 KiB" — which a
-                    // legitimate 937-byte strip also reports, so the one number on the line
-                    // could not tell them apart. Bytes now, and an empty picture is refused
-                    // rather than saved.
-                    if svg.is_empty() {
-                        eprintln!(
-                            "\nnothing to draw: none of the {} domain(s) has a field or bodies. \
-                             Try a .csv, which every domain can fill.",
-                            world.scene().domains.len()
-                        );
-                        std::process::exit(1);
-                    }
-                    write(path, &svg)?;
-                    println!("  wrote {path} ({} bytes, filmstrip)", svg.len());
+        Some(path) => match crate::export::export(path, &world.scene().title, &frames, &drawing) {
+            Ok(written) => {
+                for line in &written.said {
+                    println!("  {line}");
                 }
-                "csv" => {
-                    let csv = readings_csv(&frames);
-                    write(path, &csv)?;
-                    println!(
-                        "  wrote {path} ({} bytes, {} columns over {} rows)",
-                        csv.len(),
-                        frames.first().map_or(0, |f| f.readings.len()),
-                        frames.len()
-                    );
-                }
-                "html" => {
-                    // The report draws the design over the volume render, which is the one card
-                    // where a designed part has cells to be over.
-                    let page = html_with(world.scene().title.as_str(), &frames, &drawing);
-                    write(path, &page)?;
-                    println!(
-                        "  wrote {path} ({} bytes, a report that opens in a browser)",
-                        page.len()
-                    );
-                }
-                "gltf" => {
-                    // The last frame, because glTF is geometry and not an animation: it moves
-                    // node transforms and morph targets, and a field whose values change is
-                    // neither. The frames themselves are what `.json` is for.
-                    let Some(last) = frames.last() else {
-                        eprintln!(
-                            "
-nothing to export: the run produced no frames"
-                        );
-                        std::process::exit(1);
-                    };
-                    let out =
-                        pantometry::view::gltf_with(world.scene().title.as_str(), last, &drawing);
-                    for note in &out.skipped {
-                        println!("  not exported: {note}");
-                    }
-                    // The choices, not only the omissions. A sphere has a radius that no body set
-                    // carries, a subsampled surface is a coarser object than the one that ran, and
-                    // the colour scale here is one frame's where every other view's is the run's.
-                    // A reader who is not told is a reader who assumes otherwise.
-                    for note in &out.notes {
-                        println!("  note: {note}");
-                    }
-                    if out.document.contains("\"nodes\":[]") {
-                        eprintln!(
-                            "\nnothing in this scene is geometry, so the file would open \
-                             empty. Try .html or .csv."
-                        );
-                        std::process::exit(1);
-                    }
-                    write(path, &out.document)?;
-                    println!(
-                        "  wrote {path} ({} bytes, geometry for Blender, three.js or a USD tool)",
-                        out.document.len()
-                    );
-                }
-                "usda" | "usd" => {
-                    // **The whole run, not one frame.** USD has time samples on any attribute, so
-                    // a field's colours animate and a body's positions animate, which is exactly
-                    // what glTF cannot express and why `.gltf` above takes the last frame only.
-                    let out = pantometry::view::usda_with(
-                        world.scene().title.as_str(),
-                        &frames,
-                        &drawing,
-                    );
-                    for note in &out.skipped {
-                        println!("  not exported: {note}");
-                    }
-                    for note in &out.notes {
-                        println!("  note: {note}");
-                    }
-                    write(path, &out.document)?;
-                    println!(
-                        "  wrote {path} ({} bytes, {} frames on the timeline). Open it with \
-                         `usdview {path}`, or in Omniverse, Houdini or Maya; `usdcat -o out.usdc \
-                         {path}` if a pipeline wants the binary crate",
-                        out.document.len(),
-                        frames.len()
-                    );
-                }
-                "vtm" | "pvd" => {
-                    // **The field's numbers, not a picture of them**, for ParaView. `.vtm` is the
-                    // last frame, as `.gltf` is; `.pvd` is every frame on ParaView's time slider.
-                    // Either way the datasets go in a directory named for the file and beside it,
-                    // `out.pvd` and `out/`, which is where the index's relative paths point.
-                    let file = std::path::Path::new(path);
-                    let dir = file
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| format!("{path}: no file name to name its directory by"))?;
-                    let (index, files, skipped, notes) = if ext == "pvd" {
-                        let s = pantometry::view::vtk_series(&frames, dir);
-                        (s.collection, s.files, s.skipped, s.notes)
-                    } else {
-                        let Some(last) = frames.last() else {
-                            eprintln!("\nnothing to export: the run produced no frames");
-                            std::process::exit(1);
-                        };
-                        let w = pantometry::view::vtk(last, dir);
-                        (w.index, w.datasets, w.skipped, w.notes)
-                    };
-                    for note in &skipped {
-                        println!("  not exported: {note}");
-                    }
-                    for note in &notes {
-                        println!("  note: {note}");
-                    }
-                    let datasets = files.iter().filter(|d| !d.file.ends_with(".vtm")).count();
-                    if datasets == 0 {
-                        eprintln!(
-                            "\nnothing in this scene has a field, bodies or geometry, so ParaView \
-                             would open nothing. Try .csv, which every domain can fill."
-                        );
-                        std::process::exit(1);
-                    }
-                    let beside = file.parent().unwrap_or(std::path::Path::new(""));
-                    let mut bytes = index.len();
-                    for d in &files {
-                        let at = beside.join(&d.file);
-                        if let Some(parent) = at.parent() {
-                            std::fs::create_dir_all(parent)
-                                .map_err(|e| format!("{}: {e}", parent.display()))?;
-                        }
-                        std::fs::write(&at, &d.document)
-                            .map_err(|e| format!("{}: {e}", at.display()))?;
-                        bytes += d.document.len();
-                    }
-                    write(path, &index)?;
-                    println!(
-                        "  wrote {path} and {datasets} dataset(s) in {} ({bytes} bytes{}). Open \
-                         it in ParaView or VisIt",
-                        beside.join(dir).display(),
-                        if ext == "pvd" {
-                            format!(", {} frames on the time slider", frames.len())
-                        } else {
-                            ", the last frame".to_string()
-                        }
-                    );
-                }
-                "json" => {
-                    let json = to_json(world.scene().title.as_str(), &frames);
-                    write(path, &json)?;
-                    println!(
-                        "  wrote {path} ({} bytes, {} frames)",
-                        json.len(),
-                        frames.len()
-                    );
-                }
-                other => {
-                    eprintln!(
-                        "\ndon't know how to write {other:?}. Known: .html a report, .svg a \
-                         filmstrip, .csv every domain's scalars over time, .json the frames \
-                         themselves, .gltf the last frame's geometry, .usda the whole run as USD, \
-                         .vtm the last frame's fields for ParaView, .pvd every frame's."
-                    );
-                    std::process::exit(1);
-                }
+                written.write()?;
+                println!("  {}", written.wrote);
             }
-        }
+            Err(refused) => {
+                eprintln!("\n{refused}");
+                std::process::exit(1);
+            }
+        },
         None => {
             println!("  name an output file: .html, .svg, .csv, .json, .gltf, .usda, .vtm or .pvd")
         }

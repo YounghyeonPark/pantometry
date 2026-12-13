@@ -597,3 +597,23 @@ pub fn pick_save(suggest: &str) -> Option<String> {
     }
     d.save_file().map(|p| p.to_string_lossy().into_owned())
 }
+
+/// Ask where to export a run, offering every kind [`crate::export::export`] writes.
+///
+/// Beside the scene and named for it, as a report: `.html` is the one to reach for when you do
+/// not already know how you want a run drawn. The extension chosen is the format, as it is on
+/// the command line.
+pub fn pick_export(scene: &str) -> Option<String> {
+    let path = std::path::Path::new(scene);
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "run".to_string(), |s| s.to_string_lossy().into_owned());
+    let mut d = rfd::FileDialog::new().set_file_name(format!("{stem}.html"));
+    for (ext, what) in crate::export::KINDS {
+        d = d.add_filter(format!(".{ext} — {what}"), &[ext]);
+    }
+    if let Some(dir) = path.parent().filter(|p| p.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    d.save_file().map(|p| p.to_string_lossy().into_owned())
+}

@@ -174,8 +174,9 @@ fn open(passed: &[String]) -> eframe::Result {
 enum Job {
     /// One captured frame to append, or the settled whole run — see [`editor_core::Streamed`].
     Frames(editor_core::Streamed),
-    /// How the streaming run ended: finished, stopped, or the violation that refused it.
-    RunEnded(Result<editor_core::RunEnd, String>),
+    /// How the streaming run ended — finished or stopped, with what it ran and captured — or the
+    /// violation that refused it.
+    RunEnded(Result<Box<editor_core::Ran>, String>),
     /// The battery's rendered report and its findings count, or why it could not start.
     Verified(Result<(String, usize), String>),
     /// One value of a sweep, run — see [`crate::sweeping`].
@@ -939,6 +940,11 @@ struct App {
     checked: editor_core::Checked,
     /// The last run — possibly still growing, streamed frame by frame.
     run: Option<RunView>,
+    /// The last run that **finished**, its scene and its frames at full precision — what
+    /// File → Export… writes. `None` while a run streams, after one is stopped or refused, and
+    /// before any: a prefix exported would be a file of something that did not happen, and the
+    /// command line has never written one either.
+    kept: Option<Box<editor_core::Ran>>,
     /// The verify report, its findings count, and whether its window is open.
     verify: Option<(String, usize)>,
     verify_open: bool,
@@ -1152,6 +1158,7 @@ impl App {
             fresh_run: false,
             checked,
             run: None,
+            kept: None,
             verify: None,
             verify_open: false,
             deep: false,
@@ -1364,11 +1371,15 @@ impl App {
         // Only when the thread will really start: `spawn` refuses while another job runs, and a
         // flag set then would make that job's next frame throw its own run away.
         self.fresh_run = self.busy.is_none();
+        // What Export would write stops being what is on screen the moment new frames arrive.
+        if self.fresh_run {
+            self.kept = None;
+        }
         self.spawn("running", move |tx| {
-            let end = editor_core::run_streaming(&text, &beside, &stop, |streamed| {
+            let end = editor_core::run_streaming_kept(&text, &beside, &stop, |streamed| {
                 let _ = tx.send(Job::Frames(streamed));
             });
-            let _ = tx.send(Job::RunEnded(end));
+            let _ = tx.send(Job::RunEnded(end.map(Box::new)));
         });
     }
 
@@ -1381,9 +1392,19 @@ impl App {
     /// a frame built without an event loop has nowhere for that to arrive, so this takes the
     /// batch call `editor_core::run` and the same `viewer_core::Run::from_json` the channel does.
     fn run_here(&mut self) -> Result<(), String> {
-        let json = editor_core::run(&self.text, &self.files())?;
+        // The window's own call with nobody listening, so what Export holds afterwards is what it
+        // holds after a run in the window; its last payload is `editor_core::run`'s bytes, which
+        // `the_two_run_paths_are_one_run` pins.
+        let ran = editor_core::run_streaming_kept(
+            &self.text,
+            &self.files(),
+            &AtomicBool::new(false),
+            |_| {},
+        )?;
+        let json = pantometry::view::to_json(&ran.scene.title, &ran.frames);
         let run = viewer_core::Run::from_json(&json)
             .map_err(|e| format!("the run's own JSON did not read back: {e}"))?;
+        self.kept = Some(Box::new(ran));
         let last = run.frames.len().saturating_sub(1);
         self.status = format!("ran: {} frames", run.frames.len());
         self.run = Some(RunView {
@@ -1497,6 +1518,13 @@ impl App {
             None => {}
             Some(Job::RunEnded(end)) => {
                 self.busy = None;
+                let end = end.map(|ran| match ran.end {
+                    editor_core::RunEnd::Finished => {
+                        self.kept = Some(ran);
+                        editor_core::RunEnd::Finished
+                    }
+                    stopped => stopped,
+                });
                 match end {
                     Ok(editor_core::RunEnd::Finished) => {
                         if let Some(v) = &mut self.run {
@@ -1848,6 +1876,19 @@ impl App {
                                 );
                             }
                             self.recent = crate::start::remembered();
+                        }
+                        ui.close();
+                    }
+                    // **The run, written out** — the file `pantometry run` writes, chosen by the
+                    // extension typed or picked. Greyed with the reason while there is no
+                    // finished run, rather than offered and then refused.
+                    let why = self.cannot_export();
+                    let export = ui
+                        .add_enabled(why.is_none(), egui::Button::new("Export run…"))
+                        .on_disabled_hover_text(why.unwrap_or_default());
+                    if export.clicked() {
+                        if let Some(p) = crate::start::pick_export(&self.path) {
+                            self.export_to(&p);
                         }
                         ui.close();
                     }
@@ -2640,6 +2681,52 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Why File → Export… cannot write anything now, or `None` when it can.
+    fn cannot_export(&self) -> Option<&'static str> {
+        if self.kept.is_some() {
+            return None;
+        }
+        Some(match (&self.busy, &self.run) {
+            (Some(("running", _)), _) => "the run is still going; export it when it finishes",
+            (_, Some(v)) if v.partial => {
+                "what is on screen is a prefix of a run that did not finish — run it to the end"
+            }
+            (_, Some(_)) => "the run on screen did not finish — run it to the end",
+            (_, None) => "nothing has run yet — run the scene first",
+        })
+    }
+
+    /// Write the last finished run to `path`, the kind chosen by its extension — the file
+    /// `pantometry run scene.json path` writes for the same scene, through the same function.
+    ///
+    /// The run that **ran**, not the text in the pane: an edit since the run has not been run, and
+    /// a file named for it would be a picture of a scene nobody computed. Its title is the run's.
+    /// What the writer left out or chose goes in the status line under the line it wrote, as the
+    /// command line prints them.
+    fn export_to(&mut self, path: &str) {
+        if let Some(why) = self.cannot_export() {
+            self.status = format!("not exported: {why}");
+            return;
+        }
+        let Some(kept) = self.kept.as_ref() else {
+            return;
+        };
+        let drawing = crate::export::drawing(
+            &kept.scene,
+            &self.files(),
+            pantometry::view::mesh::Surfaces::Boundary,
+        );
+        self.status = match crate::export::export(path, &kept.scene.title, &kept.frames, &drawing)
+            .and_then(|written| written.write().map(|()| written))
+        {
+            Ok(written) => std::iter::once(written.wrote)
+                .chain(written.said)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => format!("not exported: {e}"),
+        };
     }
 
     /// Write the pane to `path`, and the files it holds beside it.
@@ -6007,6 +6094,207 @@ mod tests {
         );
     }
 
+    /// Every file under `dir`, relative to it with `/`, with its bytes, sorted by name.
+    fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).expect("the directory was written") {
+                let p = e.expect("an entry").path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    let rel = p
+                        .strip_prefix(dir)
+                        .expect("under dir")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, std::fs::read(&p).expect("readable")));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A fresh, empty directory for one export.
+    fn fresh(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join("pantometry-export-test")
+            .join(std::process::id().to_string())
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        dir
+    }
+
+    /// **File → Export… writes the file `pantometry run` writes, byte for byte**, every kind.
+    ///
+    /// The editor exports frames its streaming run kept and the command line writes frames
+    /// `World::run` returned, so this is also the claim that the two paths are one run at full
+    /// precision: a `.vtm`'s arrays are the doubles themselves, where the JSON the two-paths test
+    /// compares keeps seven figures. One executable makes both, so the platform's `exp` cannot
+    /// tell them apart the way it does two binaries.
+    ///
+    /// **The designed part is only in the drawing**, which each door builds for itself from the
+    /// scene, so a scene with an STL is here: scene 29's bracket, cut to two frames over the same
+    /// step and beside a copy of its part. Scene 22 was here first, chosen for having `parts` —
+    /// which there are a volume-fraction mixture, no geometry at all, and an editor that drew no
+    /// designed part at all exported identical bytes for it.
+    #[test]
+    fn an_exported_run_is_the_file_the_command_line_writes() {
+        let scenes =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pantometry-world/scenes");
+        let every: Vec<&str> = crate::export::KINDS.iter().map(|(e, _)| *e).collect();
+        let drawn = ["html", "gltf", "usda"];
+
+        let bracket = fresh("bracket-scene");
+        std::fs::create_dir_all(bracket.join("parts")).expect("a parts directory");
+        std::fs::copy(
+            scenes.join("parts/l-bracket.stl"),
+            bracket.join("parts/l-bracket.stl"),
+        )
+        .expect("the bracket's part is shipped");
+        let mut short: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(scenes.join("29-a-designed-bracket-becomes-cells.json"))
+                .expect("scene 29 is shipped"),
+        )
+        .expect("scene 29 parses");
+        let (seconds, frames) = (short["duration_s"].as_f64(), short["frames"].as_f64());
+        let per_frame = seconds
+            .zip(frames)
+            .map(|(s, f)| s / f)
+            .expect("29 is timed");
+        short["duration_s"] = (2.0 * per_frame).into();
+        short["frames"] = 2.into();
+        let short_path = bracket.join("short.json");
+        std::fs::write(&short_path, short.to_string()).expect("the short scene is written");
+
+        // Refused, and named: scene 10's field is one-dimensional and a glTF of it would open
+        // empty. The command line exits on a refusal, so it is not asked for these; what is held
+        // is that the editor refuses exactly them, with the sentence the command line prints.
+        for (name, scene, kinds, refused) in [
+            (
+                "07",
+                scenes.join("07-bouncing-ball.json"),
+                &every[..],
+                &[][..],
+            ),
+            (
+                "10",
+                scenes.join("10-lamp-on-a-mirror.json"),
+                &every[..],
+                &["gltf"][..],
+            ),
+            ("29, short", short_path, &drawn[..], &[][..]),
+        ] {
+            let scene = scene.to_string_lossy().into_owned();
+            let mut app = App::new(Some(scene.clone()));
+            app.run_here().expect("the scene runs");
+            let mut said_no = Vec::new();
+            for ext in kinds {
+                let ours = fresh(&format!("{name}-{ext}-editor"));
+                let theirs = fresh(&format!("{name}-{ext}-cli"));
+                let file = format!("out.{ext}");
+                app.export_to(&ours.join(&file).to_string_lossy());
+                if app.status.starts_with("not exported: nothing") {
+                    assert!(
+                        files_under(&ours).is_empty(),
+                        "{name} .{ext}: refused and wrote"
+                    );
+                    said_no.push(*ext);
+                    continue;
+                }
+                assert!(
+                    app.status.starts_with("wrote "),
+                    "{name} .{ext}: {}",
+                    app.status
+                );
+                let code = crate::cli::run(&[
+                    scene.clone(),
+                    theirs.join(&file).to_string_lossy().into_owned(),
+                ]);
+                assert_eq!(code, 0, "{name} .{ext}: the command line refused");
+                let (a, b) = (files_under(&ours), files_under(&theirs));
+                assert!(!a.is_empty(), "{name} .{ext}: nothing was exported");
+                assert_eq!(
+                    a.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                    b.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                    "{name} .{ext}: the files"
+                );
+                for ((n, x), (_, y)) in a.iter().zip(&b) {
+                    assert!(
+                        x == y,
+                        "{name} .{ext}: {n} differs ({} against {} bytes)",
+                        x.len(),
+                        y.len()
+                    );
+                }
+                if name.starts_with("29") {
+                    assert!(
+                        a.iter()
+                            .any(|(_, x)| String::from_utf8_lossy(x).contains("bracket/parts[0]")),
+                        "{name} .{ext}: the designed part is not in it"
+                    );
+                }
+            }
+            assert_eq!(said_no, refused, "{name}: the kinds refused");
+        }
+    }
+
+    /// **Nothing is exported without a finished run, and the reason is on screen.** A prefix of a
+    /// stopped run written out would be a file of something that did not happen, and an
+    /// extension nothing writes is refused with the ones that are, as the command line does.
+    #[test]
+    fn export_is_refused_without_a_finished_run() {
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pantometry-world/scenes/07-bouncing-ball.json")
+            .to_string_lossy()
+            .into_owned();
+        let dir = fresh("refused");
+        let out = dir.join("out.json").to_string_lossy().into_owned();
+
+        let mut app = App::new(Some(scene));
+        assert!(app.cannot_export().is_some(), "nothing has run");
+        app.export_to(&out);
+        assert!(
+            app.status.starts_with("not exported: nothing has run yet"),
+            "{}",
+            app.status
+        );
+
+        app.run_here().expect("scene 07 runs");
+        assert!(
+            app.cannot_export().is_none(),
+            "a finished run is exportable"
+        );
+
+        // A run that stopped: the frames on screen are a prefix and nothing is kept.
+        app.kept = None;
+        app.run.as_mut().expect("a run").partial = true;
+        app.export_to(&out);
+        assert!(
+            app.status
+                .starts_with("not exported: what is on screen is a prefix"),
+            "{}",
+            app.status
+        );
+
+        app.run_here().expect("scene 07 runs again");
+        app.export_to(&dir.join("out.stl").to_string_lossy());
+        assert!(
+            app.status
+                .starts_with("not exported: don't know how to write \"stl\""),
+            "{}",
+            app.status
+        );
+        assert!(
+            files_under(&dir).is_empty(),
+            "a refusal wrote {:?}",
+            files_under(&dir).iter().map(|(n, _)| n).collect::<Vec<_>>()
+        );
+    }
+
     /// The GPU's view of a framing-local vertex: `Camera::matrix` applied in `f32`, as the
     /// shader does, then divided through by `w`. Returns the normalised device position and
     /// whether the clip test keeps it.
@@ -6287,6 +6575,56 @@ mod tests {
         let ran: Vec<f64> = app.sweeping.points.iter().map(|p| p.value).collect();
         assert_eq!(ran, [20.0], "the first sweep's rows stayed");
         assert_eq!(app.status, "swept 1 value(s)");
+    }
+
+    /// **The window's run is what Export holds — once it finishes, and not before or after a
+    /// stop.** `run_here` is the dump's path; this is the button's, through the thread and the
+    /// channel. Pressing run drops the last run's frames at once, since the screen is about to
+    /// stop showing them; a finished run exports the bytes `run_here`'s does; a stopped one holds
+    /// nothing and says it is a prefix.
+    #[test]
+    fn the_window_run_is_what_is_exported() {
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pantometry-world/scenes/10-lamp-on-a-mirror.json");
+        let dir = fresh("window");
+        let at = |f: &str| dir.join(f).to_string_lossy().into_owned();
+        let mut app = App::new(Some(scene.to_string_lossy().into_owned()));
+        app.run_here().expect("scene 10 runs");
+        app.export_to(&at("here.json"));
+        assert!(app.status.starts_with("wrote "), "{}", app.status);
+
+        app.start_run();
+        assert_eq!(
+            app.cannot_export(),
+            Some("the run is still going; export it when it finishes"),
+            "the last run was still exportable under a new one"
+        );
+        drain(&mut app);
+        assert!(app.cannot_export().is_none(), "{}", app.status);
+        app.export_to(&at("window.json"));
+        assert!(app.status.starts_with("wrote "), "{}", app.status);
+        assert!(
+            std::fs::read(at("here.json")).expect("written")
+                == std::fs::read(at("window.json")).expect("written"),
+            "the window's run exported other bytes than the dump's"
+        );
+
+        app.start_run();
+        app.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drain(&mut app);
+        assert!(
+            app.status.starts_with("stopped"),
+            "the run was not stopped: {}",
+            app.status
+        );
+        app.export_to(&at("stopped.json"));
+        assert!(
+            app.status
+                .starts_with("not exported: what is on screen is a prefix"),
+            "{}",
+            app.status
+        );
+        assert!(!dir.join("stopped.json").exists(), "a prefix was written");
     }
 
     /// Poll a job to its end, as `logic` does on a window's clock.

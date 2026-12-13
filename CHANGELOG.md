@@ -23,6 +23,19 @@ protects nothing.
 
 ### Added
 
+- **The editor exports a run: File → Export run…, every kind `pantometry run` writes.** The
+  editor could write its scene and nothing it computed; a run on screen reached a file only by
+  running it again from the command line. The command line's writer was inline among its
+  `println!`s and exits, so it moved to one function, `export::export`, that decides what a path's
+  extension makes of a run and says why when it would make nothing, and both doors call it.
+  `editor_core::run_streaming_kept` hands back the scene that ran and its frames, so the editor
+  writes the run's own doubles rather than the seven-figure JSON it was streamed. Only a run that
+  finished is exported: the item is greyed with the reason while a run streams, after one is
+  stopped and before any, and an export that is refused writes nothing. Checked byte for byte
+  against the command line's files in every kind on scenes 07 and 10 and on scene 29's designed
+  bracket cut to two frames, where the drawing carries the part; scene 10's `.gltf` is refused by
+  both. 12 sabotages, each failing the test it names.
+
 - **A structure's stress, strain and displacement reach every view, not only its peaks.**
   `Block::field(Observable)` hands over each component of the displacement, nodal and trilinear,
   and each element's von Mises stress and mean equivalent plastic and creep strain, one value per

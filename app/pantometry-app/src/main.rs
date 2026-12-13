@@ -35,6 +35,7 @@
 mod aim;
 mod cli;
 mod edit;
+mod export;
 mod glyphs;
 mod render;
 mod results;
