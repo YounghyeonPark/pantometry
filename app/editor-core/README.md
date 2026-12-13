@@ -100,6 +100,13 @@ format reads any string there and resolves the name at build.
 spread, and no inputs: those are on the form beside the tree. The two used to share the inspector,
 inputs above results, and the line between them is now a line between two panels.
 
+**Colour by** is in the inspector too, as a way of looking rather than an input. A run row with other fields — a structure's
+displacement along each axis and its von Mises stress — offers its own field and each of those,
+and the viewport draws the chosen one in the panel's place: `coloured` is the substitution, and it
+gives back the panel itself for any name that is not a field of it. The colour bar, the readout and
+the isosurface's range follow; a click still selects the panel's row. The browser editor does not
+have it yet, so the outliner's row still says the fields are read in Results.
+
 **Domain → Add** puts a new domain in, from a starting example of each of the twenty-two kinds the
 format defines, named so it does not collide with anything already there; **Domain → Delete**
 takes the selected one out along with the comma that held it. The list lives in

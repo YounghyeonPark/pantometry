@@ -23,6 +23,17 @@ protects nothing.
 
 ### Added
 
+- **The editor colours a structure by its stress: "colour by" in the inspector.** The viewer had
+  `C` since `Panel::of`; the editor's outliner said a structure's other fields were "read in
+  Results", and a stress was seen only as a slice of it away from the part. A run row with other
+  fields now offers its own field and each of the others, one button each because `--ui-dump`
+  presses one point at a time. `editor_core::coloured` is what both viewports draw in the panel's
+  place, falling back to the panel for any name that is not a field of it, so a choice kept
+  across runs cannot paint one panel's field on another. The colour bar, the readout and the
+  isosurface's range follow the choice, and the mesh cache's key holds it; a click still selects
+  the panel's row. Checked on scene 38's strip: the stress's own shell drawn, the bar reading
+  `strip - von Mises / Pa` after the press through `--ui-dump`, the opening picture back to the
+  bit on choosing the strip's own field. 10 sabotages, each failing the test it names.
 - **A structure in VTK is one dataset ParaView can warp by its displacement and colour by its
   stress.** Each of a structure's other fields was a `.vti` of its own — scene 25's solder seven
   files of one solid in one place — and a filter acts on one dataset: *Warp By Vector* had no vector to read and a

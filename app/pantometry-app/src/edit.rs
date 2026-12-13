@@ -995,6 +995,12 @@ struct App {
     hidden: std::collections::BTreeSet<String>,
     /// Draw only the selection, for reading one thing out of a crowded scene.
     solo: bool,
+    /// Which field each drawn panel is coloured by, where it is not its own: a structure's von
+    /// Mises stress on the structure. Set from the inspector; [`editor_core::coloured`] reads it.
+    ///
+    /// **Kept across runs**, keyed by name: re-running a scene is not asking to see something
+    /// else, and a name the new run lacks falls back to the panel's own field.
+    colour_by: std::collections::BTreeMap<String, String>,
     // The shaded viewport.
     /// The meshes on the GPU, shared with the paint callback.
     ///
@@ -1178,6 +1184,7 @@ impl App {
             collapsed: std::collections::BTreeSet::new(),
             hidden: std::collections::BTreeSet::new(),
             solo: false,
+            colour_by: std::collections::BTreeMap::new(),
             gpu: Arc::new(Mutex::new(render::Shared::default())),
             built: None,
             shaded: true,
@@ -2855,6 +2862,36 @@ impl App {
         self.visible(&format!("/run/{name}")) && self.visible(&format!("/domains/{name}"))
     }
 
+    /// The field panel `drawn` is coloured by: another field of it if one was chosen and this run
+    /// has it, else itself.
+    fn shown(&self, drawn: &str) -> String {
+        self.colour_by
+            .get(drawn)
+            .filter(|f| {
+                self.run
+                    .as_ref()
+                    .is_some_and(|v| v.run.fields_of(drawn).contains(*f))
+            })
+            .map_or_else(|| drawn.to_string(), String::clone)
+    }
+
+    /// Colour `drawn` by `field`, one of its own other fields or itself. Returns `false`, changing
+    /// nothing, for a field that is neither — the viewer's `App::colour`, which this mirrors.
+    fn colour(&mut self, drawn: &str, field: &str) -> bool {
+        if field == drawn {
+            self.colour_by.remove(drawn);
+        } else if self
+            .run
+            .as_ref()
+            .is_some_and(|v| v.run.fields_of(drawn).iter().any(|f| f == field))
+        {
+            self.colour_by.insert(drawn.to_string(), field.to_string());
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// The outliner: what is in this scene, as a tree you can select, hide and collapse.
     /// The asset panel: the files beside this scene that a domain could read.
     ///
@@ -3120,8 +3157,9 @@ impl App {
         if let Some(view) = &self.run {
             // The panels the viewport draws: a structure's stress, in pascals, is a level no
             // surface here is drawn at, and a slider spanning it is a slider of empty viewports.
+            // In the field each is coloured by, because that is the field the shell is cut from.
             for panel in view.run.drawn() {
-                if let Some((a, b)) = view.run.scale_of(&panel) {
+                if let Some((a, b)) = view.run.scale_of(&self.shown(&panel)) {
                     lo = lo.min(a);
                     hi = hi.max(b);
                 }
@@ -3144,8 +3182,13 @@ impl App {
         let view = self.run.as_ref()?;
         let frame = view.run.frames.get(view.frame)?;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for panel in &frame.panels {
-            if matches!(panel, viewer_core::Panel::Field { .. }) && panel.of().is_none() {
+        for panel in frame.panels.iter().filter(|p| p.of().is_none()) {
+            let panel = editor_core::coloured(
+                frame,
+                panel,
+                self.colour_by.get(panel.name()).map(String::as_str),
+            );
+            if matches!(panel, viewer_core::Panel::Field { .. }) {
                 for v in panel.values().iter().filter(|v| v.is_finite()) {
                     lo = lo.min(*v);
                     hi = hi.max(*v);
@@ -3226,6 +3269,41 @@ impl App {
         });
         if node.bounds.is_some() && ui.button("frame this").clicked() {
             self.frame_selection();
+        }
+        // **Colour by**, for a panel with other fields: the viewer's `C`, as a choice that names
+        // what it chooses. One button a field rather than a drop-down, because a drop-down is two
+        // clicks and `--ui-dump` drives one point at a time, so a control reachable only through
+        // one is a control nothing here can say still works.
+        if let Some(drawn) = path.strip_prefix("/run/") {
+            let others = self
+                .run
+                .as_ref()
+                .map(|v| v.run.fields_of(drawn))
+                .unwrap_or_default();
+            if !others.is_empty() {
+                let now = self.shown(drawn);
+                ui.label(egui::RichText::new("colour by").weak().size(11.0));
+                let mut pick = None;
+                for field in std::iter::once(drawn.to_string()).chain(others) {
+                    // The field's own name less the panel's, which the world's repeat; a name
+                    // that does not is shown whole.
+                    let short = if field == drawn {
+                        format!("{drawn} (its own)")
+                    } else {
+                        field
+                            .strip_prefix(drawn)
+                            .and_then(|s| s.strip_prefix(" - "))
+                            .unwrap_or(&field)
+                            .to_string()
+                    };
+                    if ui.selectable_label(now == field, short).clicked() {
+                        pick = Some(field);
+                    }
+                }
+                if let Some(field) = pick {
+                    self.colour(drawn, &field);
+                }
+            }
         }
         ui.separator();
 
@@ -3900,6 +3978,8 @@ impl App {
         self.text.hash(&mut h);
         self.hidden.hash(&mut h);
         self.solo.hash(&mut h);
+        // What a panel is coloured by is its colours, and every colour is in the mesh.
+        self.colour_by.hash(&mut h);
         self.selected.hash(&mut h);
         // **The isosurface level changes the mesh, so it belongs in the key.** Left out, the
         // slider moved and the viewport kept the geometry it had already built — the control
@@ -4064,6 +4144,12 @@ impl App {
             if !self.draws(panel.name()) || panel.of().is_some() {
                 continue;
             }
+            // **In the field it is coloured by**, which is drawn in its place: the readout names
+            // that field, and the row a click selects is still the panel's.
+            let path = format!("/run/{}", panel.name());
+            let host = panel.name();
+            let panel =
+                editor_core::coloured(frame, panel, self.colour_by.get(host).map(String::as_str));
             let scale = view.run.scale_of(panel.name());
             match panel {
                 viewer_core::Panel::Field {
@@ -4091,7 +4177,7 @@ impl App {
                         });
                     let Some(b) = from_run
                         .as_ref()
-                        .or_else(|| self.checked.boxes.iter().find(|b| &b.name == name))
+                        .or_else(|| self.checked.boxes.iter().find(|b| b.name == host))
                     else {
                         continue;
                     };
@@ -4118,7 +4204,6 @@ impl App {
                     // The readout offers the **surface's** vertices, because that is what is on
                     // screen: naming an interior cell a reader cannot see would answer about a
                     // different object.
-                    let path = format!("/run/{name}");
                     for (at, cell) in shell.probes() {
                         let c = cell as usize;
                         let (i, j, k) = (
@@ -5167,6 +5252,15 @@ impl App {
                 if !visible_names.iter().any(|n| n == panel.name()) {
                     continue;
                 }
+                // In the field it is coloured by, as the shaded pass draws it; the colour bar
+                // names that field, and a click still selects the panel's own row.
+                let path = format!("/run/{}", panel.name());
+                let host = panel.name();
+                let panel = editor_core::coloured(
+                    frame,
+                    panel,
+                    self.colour_by.get(host).map(String::as_str),
+                );
                 let scale = view.run.scale_of(panel.name());
                 if legend.is_none() {
                     if let Some((lo, hi)) = scale {
@@ -5201,19 +5295,12 @@ impl App {
                             if !self.shaded {
                                 painter.circle_filled(at, 3.5, shade(values[i], scale));
                             }
-                            probe.offer(
-                                pointer,
-                                at,
-                                6.0,
-                                depths[i],
-                                &format!("/run/{name}"),
-                                || {
-                                    format!(
-                                        "{name} body {i}   {} {unit}",
-                                        editor_core::magnitude(values[i])
-                                    )
-                                },
-                            );
+                            probe.offer(pointer, at, 6.0, depths[i], &path, || {
+                                format!(
+                                    "{name} body {i}   {} {unit}",
+                                    editor_core::magnitude(values[i])
+                                )
+                            });
                         }
                     }
                     viewer_core::Panel::Paths {
@@ -5290,7 +5377,7 @@ impl App {
                                 });
                         let placed = from_run
                             .as_ref()
-                            .or_else(|| self.checked.boxes.iter().find(|b| &b.name == name));
+                            .or_else(|| self.checked.boxes.iter().find(|b| b.name == host));
                         let Some(b) = placed else {
                             continue;
                         };
@@ -5311,7 +5398,7 @@ impl App {
                                 scale,
                                 pointer,
                                 &mut probe,
-                                name,
+                                (&path, name),
                                 *lattice,
                             )
                         };
@@ -5714,7 +5801,9 @@ fn draw_field(
     scale: Option<(f64, f64)>,
     pointer: Option<egui::Pos2>,
     probe: &mut Probe,
-    name: &str,
+    // The row a click selects, and the field the readout names: two names once a panel is
+    // coloured by another field of it, whose row is the panel's.
+    (path, name): (&str, &str),
     lattice: viewer_core::Lattice,
 ) -> Option<&'static str> {
     let out = editor_core::field_splats(&placed.corners, counts, lattice, values, unit, scale);
@@ -5761,19 +5850,12 @@ fn draw_field(
             .get(gi + nx * (gj + ny * gk))
             .copied()
             .unwrap_or(f64::NAN);
-        probe.offer(
-            pointer,
-            at,
-            radius.max(4.0),
-            depth,
-            &format!("/run/{name}"),
-            || {
-                format!(
-                    "{name} [{gi},{gj},{gk}]   {} {unit}",
-                    editor_core::magnitude(v)
-                )
-            },
-        );
+        probe.offer(pointer, at, radius.max(4.0), depth, path, || {
+            format!(
+                "{name} [{gi},{gj},{gk}]   {} {unit}",
+                editor_core::magnitude(v)
+            )
+        });
     }
     Some(out.note)
 }
@@ -6092,6 +6174,145 @@ mod tests {
             with == picture(&app),
             "the other fields changed the viewport"
         );
+    }
+
+    /// **Colour by puts another field of a structure in its place, and a click still finds it.**
+    ///
+    /// Scene 38's strip, coloured from the inspector by its von Mises stress. The viewport has to
+    /// draw the stress's own shell — its cells, on its run-wide scale — where the strip's was;
+    /// the readout has to name the stress and select the strip's row, which is the only row
+    /// there is; the isosurface has to span pascals; and the mesh cache has to know, or the
+    /// shaded pass keeps the picture it had.
+    #[test]
+    fn colour_by_draws_another_field_in_the_panels_place() {
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pantometry-world/scenes/38-a-rubber-strip-pulled-far.json");
+        let mut app = App::new(Some(scene.to_string_lossy().into_owned()));
+        app.run_here().expect("scene 38 runs");
+        let world = app.world().expect("scene 38 has geometry");
+        let framing = app.settle_framing(world, ASPECT);
+        let stress = "strip - von Mises";
+        {
+            let view = app.run.as_mut().expect("a run");
+            // The last frame, where the strip has been pulled and carries a stress.
+            view.frame = view.run.frames.len() - 1;
+        }
+        let own = app.batches(&framing);
+        let own_key = app.geometry_key(&framing);
+        let own_iso = app.iso_range();
+        let own_frame = app.frame_range();
+
+        assert!(
+            !app.colour("strip", "no such field"),
+            "a name that is no field"
+        );
+        assert!(app.colour_by.is_empty(), "and it changed nothing");
+        assert!(
+            app.colour("strip", stress),
+            "the strip's stress is a field of it"
+        );
+        assert_ne!(
+            app.geometry_key(&framing),
+            own_key,
+            "the mesh cache cannot tell the stress from the displacement"
+        );
+
+        let (solid, _, probes, _) = app.batches(&framing);
+        let view = app.run.as_ref().expect("a run");
+        let frame = &view.run.frames[view.frame];
+        let rider = frame
+            .panels
+            .iter()
+            .find(|p| p.name() == stress)
+            .expect("the stress is in the frame");
+        let viewer_core::Panel::Field {
+            nx,
+            ny,
+            nz,
+            lattice,
+            values,
+            unit,
+            ..
+        } = rider
+        else {
+            panic!("the stress is a field");
+        };
+        let shell = editor_core::field_shell(
+            &rider.placed_corners().expect("the stress has its box"),
+            (*nx, *ny, *nz),
+            *lattice,
+            values,
+            unit,
+            view.run.scale_of(stress),
+            None,
+        );
+        // `Batch::push` stores a colour's three floats as they are.
+        let want: Vec<f32> = shell.colours.iter().flatten().copied().collect();
+        assert!(!want.is_empty(), "the stress has a surface");
+        assert!(
+            solid
+                .colours
+                .windows(want.len())
+                .any(|w| w == want.as_slice()),
+            "the stress's own shell is not what the viewport drew"
+        );
+        assert!(
+            solid.colours != own.0.colours,
+            "colouring by the stress left the colours as they were"
+        );
+
+        let strips: Vec<&Probed> = probes.iter().filter(|p| p.path == "/run/strip").collect();
+        assert!(!strips.is_empty(), "nothing on screen selects the strip");
+        assert!(
+            probes.iter().all(|p| !p.path.contains(" - ")),
+            "a readout selects a row the outliner does not have: {:?}",
+            probes.iter().map(|p| &p.path).collect::<Vec<_>>()
+        );
+        assert!(
+            strips
+                .iter()
+                .all(|p| p.label.starts_with(&format!("{stress} [")) && p.label.ends_with(" Pa")),
+            "the readout names something other than the stress: {}",
+            strips[0].label
+        );
+
+        // The strip is pulled evenly and its stress is one value, 1804289 Pa in both frames,
+        // which has no range: `iso_range` then spans `0..1`, its rule for a field with none.
+        // The displacement's range is what it spanned before, and is the thing to tell apart.
+        let want = match view.run.scale_of(stress) {
+            Some((lo, hi)) if hi > lo => (lo, hi),
+            _ => (0.0, 1.0),
+        };
+        assert_ne!(want, own_iso, "the stress's range is the displacement's");
+        assert_eq!(
+            app.iso_range(),
+            want,
+            "the isosurface spans the displacement"
+        );
+        // And what this frame reaches, which places the slider's default and its note: the
+        // stress's own values here, where the displacement's were.
+        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(lo <= hi, "the stress has no finite value in this frame");
+        assert_ne!(
+            Some((lo, hi)),
+            own_frame,
+            "the stress reaches what the displacement does"
+        );
+        assert_eq!(
+            app.frame_range(),
+            Some((lo, hi)),
+            "this frame's reach is the displacement's"
+        );
+
+        // And back: its own is the picture it had.
+        assert!(app.colour("strip", "strip"));
+        let back = app.batches(&framing);
+        assert!(
+            back.0.colours == own.0.colours && back.0.positions == own.0.positions,
+            "colouring by its own field is not the picture it opened on"
+        );
+        assert_eq!(app.geometry_key(&framing), own_key);
     }
 
     /// Every file under `dir`, relative to it with `/`, with its bytes, sorted by name.

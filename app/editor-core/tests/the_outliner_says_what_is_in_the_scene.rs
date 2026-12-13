@@ -320,3 +320,56 @@ fn a_structure_is_one_row_that_names_its_other_fields() {
         "a warmed, held bar carries stress"
     );
 }
+
+/// **A panel is drawn in another field of it, and in nothing else.**
+///
+/// `coloured` is what both of the editor's viewports draw in a panel's place. Handed a field that
+/// is some other panel's, or a name the frame lacks, it has to give back the panel itself: the
+/// editor keeps a choice across runs, and a choice that drew a stranger's field on this panel
+/// would be a structure's stress painted on a block that has none.
+#[test]
+fn a_panel_is_coloured_by_its_own_fields_only() {
+    let files = editor_core::OnDisk;
+    let json = editor_core::run(STRUCTURE, &files).expect("the scene runs");
+    let run = viewer_core::Run::from_json(&json).expect("and the viewer reads it");
+    let frame = &run.frames[1];
+    let panel = |name: &str| {
+        frame
+            .panels
+            .iter()
+            .find(|p| p.name() == name)
+            .unwrap_or_else(|| panic!("no panel {name}"))
+    };
+    let (body, hot) = (panel("body"), panel("hot"));
+    let named = |p: &viewer_core::Panel| p.name().to_string();
+
+    assert_eq!(
+        named(editor_core::coloured(frame, body, Some("body - von Mises"))),
+        "body - von Mises",
+        "a structure coloured by its stress"
+    );
+    assert_eq!(named(editor_core::coloured(frame, body, None)), "body");
+    assert_eq!(
+        named(editor_core::coloured(frame, body, Some("body"))),
+        "body"
+    );
+    assert_eq!(
+        named(editor_core::coloured(frame, body, Some("no such field"))),
+        "body",
+        "a name the frame lacks"
+    );
+    assert_eq!(
+        named(editor_core::coloured(frame, hot, Some("body - von Mises"))),
+        "hot",
+        "another panel's field drawn on this one"
+    );
+    // Not by position: the field handed back is the one named, among five.
+    assert_eq!(
+        named(editor_core::coloured(
+            frame,
+            body,
+            Some("body - plastic strain")
+        )),
+        "body - plastic strain"
+    );
+}

@@ -1365,6 +1365,28 @@ pub fn value_colour(value: f64, scale: Option<(f64, f64)>) -> [u8; 3] {
     }
 }
 
+/// The panel a picture of `drawn` shows: the field named `by` when that is
+/// [another field](viewer_core::Panel::of) of `drawn` in this frame, and `drawn` itself otherwise.
+///
+/// **The other field in place of the panel, never beside it**, for the reason
+/// [`viewer_core::Run::drawn`] gives: it is the same solid in the same place, and drawn as well it
+/// covers the panel. `None`, a name the frame lacks, and a name that is some other panel's field all
+/// fall back to `drawn`, so a choice made on one run can be carried to the next without drawing a
+/// stranger's field on this one.
+pub fn coloured<'a>(
+    frame: &'a viewer_core::Frame,
+    drawn: &'a viewer_core::Panel,
+    by: Option<&str>,
+) -> &'a viewer_core::Panel {
+    by.and_then(|by| {
+        frame
+            .panels
+            .iter()
+            .find(|p| p.name() == by && p.of() == Some(drawn.name()))
+    })
+    .unwrap_or(drawn)
+}
+
 /// Whether a run-wide scale is a swing about zero, so a shell can say which scale its bar shows.
 pub fn scale_is_signed(scale: Option<(f64, f64)>) -> bool {
     scale.is_some_and(|(lo, hi)| hi > lo && pantometry::view::ramp::is_signed(lo, hi))
