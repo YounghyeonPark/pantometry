@@ -181,6 +181,170 @@ fn the_binarys_frame_is_the_last_one() {
     );
 }
 
+/// **A structure is one dataset ParaView can warp by its displacement and colour by its stress.**
+///
+/// Its displacement components and its element fields have to land in the structure's own `.vti`
+/// — which they do only if each is on the structure's image to the bit — and the three components
+/// have to be the vector *Warp By Vector* reads.
+///
+/// Two scenes. Scene 25's solder flows and creeps, so its structure has every field a structure
+/// can have; it is cut to the first two of its twelve frames, since every field is there from the
+/// start and the whole run is a hundred seconds of a debug build for nothing more. And scene 38's
+/// strip **at five cells of 1.1 mm along its length instead of twelve of 2**: the elements' box
+/// and the nodes' can be written two ways, `n · (cell · 1e-3)` and `(n · cell) · 1e-3`, and at
+/// every size a shipped structure uses (1.5, 2, 0.0625 and 0.125 mm) the two round alike —
+/// measured, so a world that sampled its elements on the body's own size passes on every shipped
+/// scene. A width a bit apart is not enough either: twelve cells of 1.1 mm differ in the width and
+/// not in the spacing, which is what places the points, and a sabotage passed there. Five cells
+/// of 1.1 mm differ in the spacing, and there the stress is a dataset of its own.
+///
+/// The check that the vector is on the right points is the structure's own `|u|`, which the
+/// world samples through the body's one nominated field, independently of the three components
+/// the vector is built from: at every node, the vector's length is `|u|` there.
+#[test]
+fn a_structure_is_one_dataset_with_its_displacement_as_a_vector() {
+    let solder = scene_path("25-what-140-kelvin-does-to-the-solder.json");
+    let mut short = json(&solder);
+    let per_frame =
+        short["duration_s"].as_f64().expect("timed") / short["frames"].as_f64().expect("framed");
+    short["duration_s"] = (2.0 * per_frame).into();
+    short["frames"] = 2.into();
+    one_dataset(
+        &solder,
+        short,
+        "stress",
+        &["von Mises [Pa]", "plastic strain", "creep strain"],
+    );
+
+    let strip = scene_path("38-a-rubber-strip-pulled-far.json");
+    let mut odd = json(&strip);
+    odd["domains"][0]["cell_mm"] = 1.1.into();
+    odd["domains"][0]["cells"][0] = 5.into();
+    one_dataset(&strip, odd, "strip", &["von Mises [Pa]"]);
+}
+
+fn json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).expect("the scene is shipped"))
+        .expect("the scene parses")
+}
+
+/// Run `scene`, and hold its last frame's structure `name` to one dataset with its displacement
+/// as the vector and `cells` among its cell data.
+fn one_dataset(path: &std::path::Path, scene: serde_json::Value, name: &str, cells: &[&str]) {
+    let scene: Scene = serde_json::from_value(scene).expect("the scene parses");
+    let frames = World::build_with_accelerator(scene, &Beside::of(path), &pantometry_gpu::OnTheGpu)
+        .expect("the scene builds")
+        .run()
+        .expect("the scene runs");
+    let last = frames.last().unwrap();
+    let w = pantometry::view::vtk(last, "end");
+    assert!(
+        !w.notes.iter().any(|n| n.contains("is another field of")),
+        "{name}: a field of the structure is a dataset of its own: {:?}",
+        w.notes
+    );
+    let files: Vec<&str> = w.datasets.iter().map(|d| d.file.as_str()).collect();
+    let hits: Vec<_> = w
+        .datasets
+        .iter()
+        .filter(|d| d.file.ends_with(&format!("-{name}.vti")))
+        .collect();
+    assert_eq!(hits.len(), 1, "{name}: {files:?}");
+    assert!(
+        !files.iter().any(|f| f.contains(&format!("{name}_-_"))),
+        "{name}: a field of the structure has a file of its own: {files:?}"
+    );
+    let doc = &hits[0].document;
+    assert!(
+        doc.contains(&format!(
+            "<PointData Scalars=\"{name} [m]\" Vectors=\"{name} - displacement [m]\">"
+        )),
+        "{name}: the point data does not name the vector"
+    );
+    let cell_data = &doc[doc
+        .find("<CellData")
+        .unwrap_or_else(|| panic!("{name}: no cell data"))..];
+    for cell in cells {
+        assert!(
+            cell_data.contains(&format!("Name=\"{name} - {cell}\"")),
+            "{name}: no {cell} in the structure's cell data"
+        );
+    }
+
+    // The vector, decoded, against the structure's |u| at the same nodes.
+    let vector = float_array(doc, &format!("{name} - displacement [m]"));
+    let host = last
+        .panels
+        .iter()
+        .find(|p| p.name == name && p.of.is_none())
+        .expect("the structure's panel");
+    let pantometry::scene::PanelData::Field { values: u, .. } = &host.data else {
+        panic!("the structure is a field")
+    };
+    assert_eq!(vector.len(), 3 * u.len());
+    let peak = u.iter().fold(0.0f64, |m, v| m.max(*v));
+    assert!(peak > 0.0, "{name} did not move, so this cannot tell");
+    let mut worst = 0.0f64;
+    for (k, u) in u.iter().enumerate() {
+        let c = &vector[3 * k..3 * k + 3];
+        let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        worst = worst.max((length - u).abs() / peak);
+    }
+    // Rounding: the components and |u| are interpolated at the same sample from the same nodal
+    // values, so they differ by the last bits of a few products on numbers of order `peak`.
+    // Measured 2026-12-13: 2.3e-16 of the peak on scene 25, 8.1e-17 on the strip — about an ulp,
+    // where a vector on the wrong nodes would be off by the field's change across a cell.
+    assert!(
+        worst < 1e-14,
+        "{name}: |vector| strays from |u| by {worst:e} of the peak"
+    );
+}
+
+/// The `Float64` array named `name` in a VTK document, decoded from its base64 after the
+/// eight-byte length.
+fn float_array(doc: &str, name: &str) -> Vec<f64> {
+    let at = doc
+        .find(&format!("Name=\"{name}\""))
+        .unwrap_or_else(|| panic!("no {name}"));
+    let body = &doc[at..];
+    let body = &body[body.find('>').unwrap() + 1..body.find("</DataArray>").unwrap()];
+    let bytes = un_base64(&body[12..]);
+    assert_eq!(
+        un_base64(&body[..12]),
+        (bytes.len() as u64).to_le_bytes(),
+        "{name}: the header"
+    );
+    bytes
+        .chunks(8)
+        .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+fn un_base64(s: &str) -> Vec<u8> {
+    let digit = |c: u8| -> u32 {
+        match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 26,
+            b'0'..=b'9' => (c - b'0') as u32 + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("{c:?} is not base64"),
+        }
+    };
+    let mut out = Vec::new();
+    for q in s.as_bytes().chunks(4) {
+        let pad = q.iter().filter(|&&c| c == b'=').count();
+        let mut n = 0u32;
+        for &c in &q[..4 - pad] {
+            n = (n << 6) | digit(c);
+        }
+        n <<= 6 * pad as u32;
+        let b = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&b[..3 - pad]);
+    }
+    out
+}
+
 /// A run with nothing ParaView could draw is refused and writes nothing, rather than leaving an
 /// index of empty multiblocks that opens as a blank window.
 #[test]

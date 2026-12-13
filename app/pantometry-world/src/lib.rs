@@ -7317,8 +7317,14 @@ impl World {
                 continue;
             };
             let nodes = placement.extent.expect("filtered for an extent");
-            let (ex, ey, ez) = body.elements();
-            let elements = Extent::volume(body.size(), ex, ey, ez);
+            // The elements on the nodes' own box, so the two images are the same points to the
+            // bit and a `.vti` carries the stress on the cells of the shape it warps. The body's
+            // own `size()` is `n · (cell · 1e-3)` where the box is `(n · cell) · 1e-3`, and the two
+            // need not round alike.
+            let elements = Extent {
+                samples: body.elements(),
+                ..nodes
+            };
             let materials = body.materials();
             let flows = materials.iter().any(|m| body.yield_of(*m).is_some());
             let creeps = materials.iter().any(|m| body.creep_of(*m).is_some());

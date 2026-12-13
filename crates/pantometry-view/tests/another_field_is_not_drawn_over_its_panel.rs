@@ -92,22 +92,26 @@ fn a_usd_stage_holds_the_panel_and_names_the_fields_it_left_out() {
     }
 }
 
-/// **VTK writes a dataset for every field**, the structure's and each other one, because a
-/// `.vtm` is numbers a person colours in ParaView rather than a picture drawn here.
+/// **VTK keeps every field**, because a `.vtm` is numbers a person colours in ParaView rather
+/// than a picture drawn here — as arrays of the structure's own dataset, since they are on its
+/// image. `vtk_is_vtk` holds where each array's values land.
 #[test]
 fn vtk_keeps_every_field() {
     let (_, with) = alone_and_with();
     let written = vtk(&with, "run");
     let files: Vec<&str> = written.datasets.iter().map(|d| d.file.as_str()).collect();
-    assert_eq!(written.datasets.len(), 3, "{files:?}");
-    for name in ["body", "body - von Mises", "body - creep strain"] {
+    assert_eq!(written.datasets.len(), 1, "{files:?}");
+    assert!(written.index.contains("name=\"body\""), "{}", written.index);
+    for name in ["body [m]", "body - von Mises [Pa]", "body - creep strain"] {
         assert!(
-            written.index.contains(&format!("name=\"{name}\"")),
-            "the index names no {name}:\n{}",
-            written.index
+            written.datasets[0]
+                .document
+                .contains(&format!("Name=\"{name}\"")),
+            "the dataset holds no {name}"
         );
     }
     assert!(written.skipped.is_empty(), "{:?}", written.skipped);
+    assert!(written.notes.is_empty(), "{:?}", written.notes);
 }
 
 /// **The JSON run says which panel each field belongs to**, and only where it belongs to one: a

@@ -36,7 +36,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 | `out.json` | The frames themselves — fields as grids, bodies as positions in space, readings beside them |
 | `out.gltf` | The last frame as **surfaces** — a field's boundary, a body's sphere, with normals — for Blender, three.js or any glTF reader |
 | `out.usda` | The **whole run** as USD: geometry, colour and every domain's scalars, animated on a timeline, for usdview, Omniverse, Houdini or Maya |
-| `out.pvd` | Every frame's **numbers**, for ParaView or VisIt: a field as image data (a centred field's values on its cells), bodies, paths and surfaces as poly data, on the time slider, with the datasets in `out/`. `out.vtm` is the last frame alone. A structure's displacement along each axis, von Mises stress and plastic or creep strain are datasets of their own here, and in `.json`; `.gltf` and `.usda` draw the structure once |
+| `out.pvd` | Every frame's **numbers**, for ParaView or VisIt: a field as image data (a centred field's values on its cells), bodies, paths and surfaces as poly data, on the time slider, with the datasets in `out/`. `out.vtm` is the last frame alone. A structure is one dataset here: its `|u|`, its displacement along each axis and as one vector — the one ParaView's *Warp By Vector* takes — and its von Mises stress and plastic or creep strain on its cells, so the warped part can be coloured by its stress. Each is a panel of its own in `.json`; `.gltf` and `.usda` draw the structure once |
 
 The editor's **File → Export run…** writes the same files for a run it finished, through the same
 function.

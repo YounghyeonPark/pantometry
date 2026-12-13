@@ -22,7 +22,19 @@
 //! | paths | `.vtp` poly data, a polyline each | cell data, one per path |
 //! | a surface | `.vtp` poly data, its triangles | point data |
 //!
-//! A frame of several domains is a `.vtm` multiblock that names one file per panel.
+//! A frame of several domains is a `.vtm` multiblock that names one file per panel — except a
+//! panel that is another field of one, below.
+//!
+//! # Another field of a panel, on its image
+//!
+//! A panel that is [another field of](Panel::of) one — a structure's displacement components and
+//! its stress, beside the `|u|` the structure is drawn as — goes into that panel's `.vti` as one
+//! more array when its image is that panel's to the bit, rather than into a file of its own. One
+//! dataset is what ParaView needs to **warp a part by its displacement and colour the warped part
+//! by its stress**: a filter acts on one dataset, and two datasets of the same solid are two
+//! solids in one place. Three such fields named `"… x"`, `"… y"` and `"… z"` are also written as
+//! one three-component vector, the attribute's `Vectors`, which is what *Warp By Vector* reads.
+//! A field of a panel on another image keeps its own file, and a note says so.
 //!
 //! **A centred field is written as cells, not as points**, and that is the decision the rest
 //! follows from. A finite-volume solver's value is the average over a cell; written as a point at
@@ -106,8 +118,20 @@ pub fn vtk(frame: &Frame, dir: &str) -> Written {
         "<VTKFile type=\"vtkMultiBlockDataSet\" version=\"1.0\" byte_order=\"LittleEndian\" \
          header_type=\"UInt64\">\n  <vtkMultiBlockDataSet>\n",
     );
+    // Every field's image, worked out once: whether it can be written, and where its points are.
+    let grids: Vec<Option<Grid>> = frame.panels.iter().map(|p| grid(p, &mut skipped)).collect();
+    let hosts = hosts(&frame.panels, &grids, &mut notes);
     for (n, panel) in frame.panels.iter().enumerate() {
-        let Some((ext, document)) = dataset(frame, panel, &mut skipped, &mut notes) else {
+        if hosts[n].is_some() {
+            continue;
+        }
+        let riders: Vec<&Panel> = (0..frame.panels.len())
+            .filter(|&m| hosts[m] == Some(n))
+            .map(|m| &frame.panels[m])
+            .collect();
+        let Some((ext, document)) =
+            dataset(frame, panel, grids[n], &riders, &mut skipped, &mut notes)
+        else {
             continue;
         };
         let file = format!("{dir}/{:02}-{}.{ext}", n + 1, file_name(&panel.name));
@@ -234,32 +258,54 @@ fn once(into: &mut Vec<String>, said: Vec<String>) {
     }
 }
 
+/// For each panel, the panel whose dataset it is written into, or `None` for a panel that is a
+/// dataset of its own.
+///
+/// A panel goes into another's when it [is another field of](Panel::of) that panel and its image
+/// is that panel's **to the bit**: the same points in the same place. Then it is the same solid
+/// and the values are one more array on it, which is what lets ParaView warp a structure by its
+/// displacement and colour the warped shape by its stress. A field of a panel on any other image
+/// keeps a dataset of its own, and the note says so — a stress array on the wrong points would
+/// be drawn on the wrong points, with nothing to show it.
+fn hosts(panels: &[Panel], grids: &[Option<Grid>], notes: &mut Vec<String>) -> Vec<Option<usize>> {
+    panels
+        .iter()
+        .enumerate()
+        .map(|(i, panel)| {
+            let (Some(of), Some(own)) = (&panel.of, grids[i]) else {
+                return None;
+            };
+            // A host is a panel of its own: a field of a field would ride on a panel that is not
+            // written, and be lost with it.
+            let host = panels.iter().enumerate().position(|(j, p)| {
+                j != i && p.of.is_none() && &p.name == of && grids[j].is_some_and(|g| g.same(&own))
+            });
+            if host.is_none() {
+                notes.push(format!(
+                    "{} is another field of {of} but not on the image {of} is written as, so it \
+                     is a dataset of its own",
+                    panel.name
+                ));
+            }
+            host
+        })
+        .collect()
+}
+
 /// One panel as a VTK document and the extension it wants, or `None` with the reason in
-/// `skipped`.
+/// `skipped`. `riders` are the other fields written into it as arrays of their own; only a field
+/// has any.
 fn dataset(
     frame: &Frame,
     panel: &Panel,
+    grid: Option<Grid>,
+    riders: &[&Panel],
     skipped: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Option<(&'static str, String)> {
     match &panel.data {
-        PanelData::Field {
-            nx,
-            ny,
-            nz,
-            extent_m,
-            lattice,
-            values,
-        } => image(
-            frame,
-            panel,
-            [*nx, *ny, *nz],
-            *extent_m,
-            *lattice,
-            values,
-            skipped,
-        )
-        .map(|d| ("vti", d)),
+        // The reason a field has no image was said when its grid was worked out.
+        PanelData::Field { .. } => grid.map(|g| ("vti", image(frame, panel, g, riders))),
         PanelData::Points {
             positions,
             values,
@@ -352,16 +398,42 @@ fn dataset(
     }
 }
 
-/// A field as image data.
-fn image(
-    frame: &Frame,
-    panel: &Panel,
-    counts: [usize; 3],
-    extent: [f64; 6],
-    lattice: Lattice,
-    values: &[f64],
-    skipped: &mut Vec<String>,
-) -> Option<String> {
+/// Where an image's points are: how many along each axis, how far apart, the first one's place in
+/// the world and the turn of its axes.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    points: [usize; 3],
+    spacing: [f64; 3],
+    origin: [f64; 3],
+    direction: [f64; 9],
+}
+
+impl Grid {
+    /// The same points in the same place, to the bit.
+    fn same(&self, other: &Grid) -> bool {
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        self.points == other.points
+            && bits(&self.spacing) == bits(&other.spacing)
+            && bits(&self.origin) == bits(&other.origin)
+            && bits(&self.direction) == bits(&other.direction)
+    }
+}
+
+/// A field's image, or `None` — with the reason in `skipped` — for a field that cannot be one.
+/// `None` and nothing said for a panel that is not a field.
+fn grid(panel: &Panel, skipped: &mut Vec<String>) -> Option<Grid> {
+    let PanelData::Field {
+        nx,
+        ny,
+        nz,
+        extent_m,
+        lattice,
+        values,
+    } = &panel.data
+    else {
+        return None;
+    };
+    let (counts, extent, lattice) = ([*nx, *ny, *nz], *extent_m, *lattice);
     let total = counts[0] * counts[1] * counts[2];
     if total == 0 || values.len() != total {
         skipped.push(format!(
@@ -430,8 +502,35 @@ fn image(
         extent[1] + first[1] * (extent[4] - extent[1]),
         extent[2] + first[2] * (extent[5] - extent[2]),
     ];
-    let origin = panel.place.apply(local);
-    let direction = rotation(panel.place);
+    Some(Grid {
+        points,
+        spacing,
+        origin: panel.place.apply(local),
+        direction: rotation(panel.place),
+    })
+}
+
+/// A field's lattice and values. Only called on fields.
+fn values_of(panel: &Panel) -> (Lattice, &[f64]) {
+    match &panel.data {
+        PanelData::Field {
+            lattice, values, ..
+        } => (*lattice, values),
+        _ => unreachable!("only a field has an image"),
+    }
+}
+
+/// A field as image data, with each of `riders` — other fields of it on the same image — as an
+/// array beside its own: point data for a nodal one, cell data for a centred one.
+///
+/// **Three riders that name one vector are written once more as that vector.** Fields named
+/// `"{stem} x"`, `"{stem} y"` and `"{stem} z"`, on one lattice and in one unit, are the
+/// components of `"{stem}"`, and the three-component array is what ParaView's *Warp By Vector*
+/// reads. It is named as the attribute's `Vectors`, so it is the vector the filter picks first.
+/// The components stay as arrays of their own, because a person who wants `x` alone should not
+/// have to take it apart.
+fn image(frame: &Frame, panel: &Panel, grid: Grid, riders: &[&Panel]) -> String {
+    let points = grid.points;
     let whole = format!(
         "0 {} 0 {} 0 {}",
         points[0] - 1,
@@ -442,29 +541,86 @@ fn image(
     let mut out = header("ImageData");
     out.push_str(&format!(
         "  <ImageData WholeExtent=\"{whole}\" Origin=\"{}\" Spacing=\"{}\" Direction=\"{}\">\n",
-        list(&origin),
-        list(&spacing),
-        list(&direction)
+        list(&grid.origin),
+        list(&grid.spacing),
+        list(&grid.direction)
     ));
     field_data(&mut out, frame, panel);
     out.push_str(&format!("    <Piece Extent=\"{whole}\">\n"));
-    let (tag, hidden) = match lattice {
-        Lattice::Nodal => ("PointData", HIDDEN_POINT),
-        Lattice::Centred => ("CellData", HIDDEN_CELL),
-    };
-    let name = array_name(panel);
-    out.push_str(&format!("      <{tag} Scalars=\"{}\">\n", attr(&name)));
-    array(&mut out, "Float64", &name, 1, &f64_bytes(values));
-    if values.iter().any(|v| !v.is_finite()) {
-        let ghost: Vec<u8> = values
-            .iter()
-            .map(|v| if v.is_finite() { 0 } else { hidden })
+    let (own, _) = values_of(panel);
+    // Point data before cell data, the order VTK's own writer puts them in.
+    for (lattice, tag, hidden) in [
+        (Lattice::Nodal, "PointData", HIDDEN_POINT),
+        (Lattice::Centred, "CellData", HIDDEN_CELL),
+    ] {
+        let here: Vec<&Panel> = std::iter::once(panel)
+            .filter(|_| own == lattice)
+            .chain(riders.iter().copied().filter(|r| values_of(r).0 == lattice))
             .collect();
-        array(&mut out, "UInt8", "vtkGhostType", 1, &ghost);
+        let Some(first) = here.first() else {
+            continue;
+        };
+        let vectors = vectors(&here);
+        let mut open = format!("      <{tag} Scalars=\"{}\"", attr(&array_name(first)));
+        if let Some((name, _)) = vectors.first() {
+            open.push_str(&format!(" Vectors=\"{}\"", attr(name)));
+        }
+        out.push_str(&open);
+        out.push_str(">\n");
+        for p in &here {
+            array(
+                &mut out,
+                "Float64",
+                &array_name(p),
+                1,
+                &f64_bytes(values_of(p).1),
+            );
+        }
+        for (name, interleaved) in &vectors {
+            array(&mut out, "Float64", name, 3, &f64_bytes(interleaved));
+        }
+        // A value is hidden where any array of this attribute is absent there: a point whose
+        // displacement is missing along one axis has no place to be drawn at.
+        let absent: Vec<bool> = (0..values_of(first).1.len())
+            .map(|k| here.iter().any(|p| !values_of(p).1[k].is_finite()))
+            .collect();
+        if absent.iter().any(|&a| a) {
+            let ghost: Vec<u8> = absent.iter().map(|&a| if a { hidden } else { 0 }).collect();
+            array(&mut out, "UInt8", "vtkGhostType", 1, &ghost);
+        }
+        out.push_str(&format!("      </{tag}>\n"));
     }
-    out.push_str(&format!("      </{tag}>\n"));
     out.push_str("    </Piece>\n  </ImageData>\n</VTKFile>\n");
-    Some(out)
+    out
+}
+
+/// The vectors among one attribute's fields: each stem whose `" x"`, `" y"` and `" z"` are all
+/// there in one unit, as its array name and its values interleaved `x y z` per sample, in the
+/// order the `x` components appear.
+fn vectors(fields: &[&Panel]) -> Vec<(String, Vec<f64>)> {
+    let mut out = Vec::new();
+    for x in fields {
+        let Some(stem) = x.name.strip_suffix(" x") else {
+            continue;
+        };
+        let find = |axis: &str| {
+            fields
+                .iter()
+                .find(|p| p.name == format!("{stem} {axis}") && p.unit == x.unit)
+        };
+        let (Some(y), Some(z)) = (find("y"), find("z")) else {
+            continue;
+        };
+        let (vx, vy, vz) = (values_of(x).1, values_of(y).1, values_of(z).1);
+        let interleaved: Vec<f64> = (0..vx.len()).flat_map(|k| [vx[k], vy[k], vz[k]]).collect();
+        let name = if x.unit.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{stem} [{}]", x.unit)
+        };
+        out.push((name, interleaved));
+    }
+    out
 }
 
 /// Where a poly dataset's values belong.

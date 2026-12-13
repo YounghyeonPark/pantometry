@@ -56,6 +56,17 @@ fn places() -> [Placed; 3] {
 
 /// `g` sampled where a field of this lattice keeps its samples, x fastest.
 fn sampled(lattice: Lattice, n: [usize; 3], box_m: [f64; 6], place: Placed) -> Vec<f64> {
+    sampled_by(g, lattice, n, box_m, place)
+}
+
+/// Any function of the world position, sampled as [`sampled`] samples `g`.
+fn sampled_by(
+    g: impl Fn([f64; 3]) -> f64,
+    lattice: Lattice,
+    n: [usize; 3],
+    box_m: [f64; 6],
+    place: Placed,
+) -> Vec<f64> {
     let mut out = Vec::new();
     for k in 0..n[2] {
         for j in 0..n[1] {
@@ -243,12 +254,16 @@ fn named<'a>(all: &'a [Array], name: &str) -> &'a Array {
 /// Where VTK puts each value of an image, x fastest: a point at `Origin + D · (i·s)`, a cell at
 /// the middle of its points — and along an axis with one point, at that point.
 fn image_places(doc: &str) -> Vec<[f64; 3]> {
+    places_as(doc, doc.contains("<CellData"))
+}
+
+/// [`image_places`] for one attribute of an image that has both: its points, or its cells.
+fn places_as(doc: &str, cells: bool) -> Vec<[f64; 3]> {
     let im = opening(doc, "ImageData");
     let whole = numbers(&value(im, "WholeExtent").unwrap());
     let origin = numbers(&value(im, "Origin").unwrap());
     let s = numbers(&value(im, "Spacing").unwrap());
     let d = numbers(&value(im, "Direction").unwrap());
-    let cells = doc.contains("<CellData");
     let mut count = [0usize; 3];
     let mut half = [0.0; 3];
     for a in 0..3 {
@@ -675,6 +690,204 @@ fn a_field_that_cannot_be_an_image_is_left_out_and_said() {
     assert!(!w.index.contains("<DataSet"));
 }
 
+/// A linear function of the world position, `c0 + c1·x + c2·y + c3·z`, and what rounding alone can
+/// put on it at `p` — [`slack`]'s reasoning, for these coefficients.
+fn linear(c: [f64; 4]) -> (impl Fn([f64; 3]) -> f64, impl Fn([f64; 3]) -> f64) {
+    (
+        move |p: [f64; 3]| c[0] + c[1] * p[0] + c[2] * p[1] + c[3] * p[2],
+        move |p: [f64; 3]| {
+            64.0 * f64::EPSILON
+                * (c[0].abs() + (c[1] * p[0]).abs() + (c[2] * p[1]).abs() + (c[3] * p[2]).abs())
+        },
+    )
+}
+
+/// **Another field of a panel, on its image, is an array of that panel's dataset**, at the places
+/// its own lattice puts it; three named `x`, `y` and `z` are also one vector, interleaved, which
+/// is what ParaView warps a part by; and a field of the panel on any other image is a file of its
+/// own, said.
+///
+/// Each field is a different linear function of the world position, so an array written on the
+/// wrong attribute, a component in the wrong slot of the vector or a rider on another panel's
+/// points disagrees with its closed form. The stress is centred on `[3, 2, 1]` cells of the same
+/// box, which is the nodal `[4, 3, 2]` image's cells exactly — a structure's elements and its
+/// nodes.
+#[test]
+fn another_field_on_its_image_is_an_array_and_three_are_a_vector() {
+    let thick = [0.01, 0.02, 0.03, 0.05, 0.08, 0.07];
+    let place = places()[2];
+    let nodes = [4, 3, 2];
+    let cells = [3, 2, 1];
+    let forms = [
+        [0.5, 1.0, -2.0, 0.25],
+        [-0.1, 0.3, 4.0, -1.0],
+        [2.0, -3.0, 0.5, 6.0],
+    ];
+    let rider = |name: &str, unit: &'static str, lattice: Lattice, n, c: [f64; 4]| {
+        let (f, _) = linear(c);
+        let mut p = field(
+            name,
+            lattice,
+            n,
+            thick,
+            place,
+            sampled_by(f, lattice, n, thick, place),
+        );
+        p.unit = unit;
+        p.of = Some("part".into());
+        p
+    };
+    let mut ux = rider("part - u x", "m", Lattice::Nodal, nodes, forms[0]);
+    let uy = rider("part - u y", "m", Lattice::Nodal, nodes, forms[1]);
+    let uz = rider("part - u z", "m", Lattice::Nodal, nodes, forms[2]);
+    let mut stress = rider("part - stress", "Pa", Lattice::Centred, cells, forms[1]);
+    // Two of a vector are not one.
+    let wx = rider("part - w x", "m", Lattice::Nodal, nodes, forms[0]);
+    let wy = rider("part - w y", "m", Lattice::Nodal, nodes, forms[1]);
+    // Three in two units are not one either.
+    let qx = rider("part - q x", "m", Lattice::Nodal, nodes, forms[0]);
+    let qy = rider("part - q y", "m", Lattice::Nodal, nodes, forms[1]);
+    let qz = rider("part - q z", "Pa", Lattice::Nodal, nodes, forms[2]);
+    // A field of a field has no dataset to ride on, since its panel's values are an array of
+    // another; it is written on its own rather than lost.
+    let mut chain = rider("chain", "m", Lattice::Nodal, nodes, forms[2]);
+    chain.of = Some("part - u x".into());
+    // On a box a millimetre longer: the same panel, another image.
+    let mut off = rider("part - elsewhere", "m", Lattice::Nodal, nodes, forms[0]);
+    if let PanelData::Field { extent_m, .. } = &mut off.data {
+        extent_m[3] += 0.001;
+    }
+    // One absent value in each attribute.
+    if let PanelData::Field { values, .. } = &mut ux.data {
+        values[5] = f64::NAN;
+    }
+    if let PanelData::Field { values, .. } = &mut stress.data {
+        values[2] = f64::NAN;
+    }
+    let host = field(
+        "part",
+        Lattice::Nodal,
+        nodes,
+        thick,
+        place,
+        sampled(Lattice::Nodal, nodes, thick, place),
+    );
+    let w = vtk(
+        &frame(vec![
+            ux.clone(),
+            host,
+            uy.clone(),
+            stress.clone(),
+            uz.clone(),
+            wx,
+            off,
+            wy,
+            qx,
+            qy,
+            qz,
+            chain,
+        ]),
+        "run",
+    );
+    let files: Vec<&str> = w.datasets.iter().map(|d| d.file.as_str()).collect();
+    assert_eq!(
+        files,
+        vec![
+            "run/02-part.vti",
+            "run/07-part_-_elsewhere.vti",
+            "run/12-chain.vti"
+        ]
+    );
+    assert_eq!(
+        w.notes,
+        vec![
+            "part - elsewhere is another field of part but not on the image part is written as, \
+             so it is a dataset of its own",
+            "chain is another field of part - u x but not on the image part - u x is written as, \
+             so it is a dataset of its own"
+        ]
+    );
+    let doc = &w.datasets[0].document;
+    assert!(
+        doc.contains("<PointData Scalars=\"part [K]\" Vectors=\"part - u [m]\">"),
+        "the point data does not name the panel and the vector:\n{doc}"
+    );
+    assert!(
+        doc.contains("<CellData Scalars=\"part - stress [Pa]\">"),
+        "the cell data does not name the stress:\n{doc}"
+    );
+    assert!(
+        doc.find("<PointData").unwrap() < doc.find("<CellData").unwrap(),
+        "point data first"
+    );
+    let all = arrays(doc);
+    let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("part - w [")),
+        "two components made a vector"
+    );
+    assert!(
+        !names.iter().any(|n| n.starts_with("part - q [")),
+        "three components in two units made a vector"
+    );
+    assert_eq!(
+        all.iter().filter(|a| a.components == 3).count(),
+        1,
+        "{names:?}"
+    );
+
+    // Every scalar at the place its lattice puts it.
+    let points = places_as(doc, false);
+    let centres = places_as(doc, true);
+    assert_eq!((points.len(), centres.len()), (24, 6));
+    let mut checked = 0;
+    for (name, at, c) in [
+        ("part - u x [m]", &points, forms[0]),
+        ("part - u y [m]", &points, forms[1]),
+        ("part - u z [m]", &points, forms[2]),
+        ("part - w y [m]", &points, forms[1]),
+        ("part - stress [Pa]", &centres, forms[1]),
+    ] {
+        let (f, slack) = linear(c);
+        let v = named(&all, name).f64s();
+        assert_eq!(v.len(), at.len(), "{name}");
+        for (k, (p, v)) in at.iter().zip(&v).enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            assert!((f(*p) - v).abs() <= slack(*p), "{name}[{k}] at {p:?}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 24 * 3 - 1 + 24 + 6 - 1);
+
+    // The vector is its components, interleaved, to the bit -- the absent one included.
+    let vector = named(&all, "part - u [m]");
+    assert_eq!(vector.components, 3);
+    let of = |p: &Panel| match &p.data {
+        PanelData::Field { values, .. } => values.clone(),
+        _ => unreachable!(),
+    };
+    let want: Vec<f64> = (0..24)
+        .flat_map(|k| [of(&ux)[k], of(&uy)[k], of(&uz)[k]])
+        .collect();
+    assert_eq!(bits(&vector.f64s()), bits(&want));
+
+    // Each attribute hides its own absent value, and only that one.
+    let ghosts: Vec<&Array> = all.iter().filter(|a| a.name == "vtkGhostType").collect();
+    assert_eq!(
+        ghosts.len(),
+        2,
+        "a ghost array per attribute with an absence"
+    );
+    let mut hidden_point = vec![0u8; 24];
+    hidden_point[5] = 2;
+    let mut hidden_cell = vec![0u8; 6];
+    hidden_cell[2] = 32;
+    assert_eq!(ghosts[0].bytes, hidden_point, "point data's ghost");
+    assert_eq!(ghosts[1].bytes, hidden_cell, "cell data's ghost");
+}
+
 /// Every `<DataSet .../>` of a `.pvd` collection, as `(timestep, file)` in the order written.
 fn entries(collection: &str) -> Vec<(f64, String)> {
     let mut out = Vec::new();
@@ -866,6 +1079,13 @@ fn a_series_says_what_its_times_cannot() {
 /// `.vtm` it names, resolved from the collection's directory, opened with
 /// `vtkXMLMultiBlockDataReader` — every block's `TimeValue` equal to its entry's `timestep` to
 /// the bit at `0`, `0.1` and `1/3`, and its eight cells the values written.
+///
+/// The `body` block — a panel with its displacement and a stress as fields of it — was checked
+/// 2026-12-13 with the same wheel: one image, its point data `body [K]`, the three components and
+/// `body - u [m]` of three components, its cell data the stress; `GetVectors()` that vector, equal
+/// to its components to the bit; every array within 1.8e-15 of its own linear form at the point or
+/// cell centre VTK reads; and `vtkWarpVector`, given no array, moving every point by exactly `u`
+/// with the stress carried through to the bit.
 #[test]
 #[ignore = "writes files for an outside reader; see the doc comment"]
 fn writes_the_probe_an_outside_reader_checked() {
@@ -888,6 +1108,55 @@ fn writes_the_probe_an_outside_reader_checked() {
             values[5] = f64::NAN;
         }
         panels.push(field(name, lattice, n, box_m, place, values));
+    }
+    // A structure's shape: a nodal panel, its displacement as three fields of it and a centred
+    // stress on its cells — one dataset, with the vector *Warp By Vector* takes.
+    panels.push(field(
+        "body",
+        Lattice::Nodal,
+        [4, 3, 2],
+        thick,
+        place,
+        sampled(Lattice::Nodal, [4, 3, 2], thick, place),
+    ));
+    for (name, lattice, n, c) in [
+        (
+            "body - u x",
+            Lattice::Nodal,
+            [4, 3, 2],
+            [0.5, 1.0, -2.0, 0.25],
+        ),
+        (
+            "body - u y",
+            Lattice::Nodal,
+            [4, 3, 2],
+            [-0.1, 0.3, 4.0, -1.0],
+        ),
+        (
+            "body - u z",
+            Lattice::Nodal,
+            [4, 3, 2],
+            [2.0, -3.0, 0.5, 6.0],
+        ),
+        (
+            "body - stress",
+            Lattice::Centred,
+            [3, 2, 1],
+            [1.0, 2.0, 3.0, 4.0],
+        ),
+    ] {
+        let (f, _) = linear(c);
+        let mut p = field(
+            name,
+            lattice,
+            n,
+            thick,
+            place,
+            sampled_by(f, lattice, n, thick, place),
+        );
+        p.of = Some("body".into());
+        p.unit = "m";
+        panels.push(p);
     }
     let local = vec![
         [0.0, 0.0, 0.0],

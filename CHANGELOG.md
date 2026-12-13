@@ -23,6 +23,21 @@ protects nothing.
 
 ### Added
 
+- **A structure in VTK is one dataset ParaView can warp by its displacement and colour by its
+  stress.** Each of a structure's other fields was a `.vti` of its own — scene 25's solder seven
+  files of one solid in one place — and a filter acts on one dataset: *Warp By Vector* had no vector to read and a
+  warped shape had no stress on it. A field of a panel on that panel's image, to the bit, is now an
+  array of its dataset — point data if nodal, cell data if centred — and three named `… x`, `… y`
+  and `… z` in one unit are also one three-component vector, named as the attribute's `Vectors`.
+  A field on any other image keeps its own file and a note says so. The world sampled a
+  structure's elements on the body's own size, `n · (cell · 1e-3)`, against the nodes'
+  `(n · cell) · 1e-3`; they round alike at every shipped cell size and not at five cells of
+  1.1 mm, where the stress would have been a file of its own, so the elements now take the nodes'
+  box. Checked by closed forms at the place VTK reads each value, against the structure's own
+  `|u|` on scenes 25 and 38 (2.3e-16 of the peak), and once with VTK 9.7.2: `GetVectors()` the
+  vector, `vtkWarpVector` moving every point by exactly `u`. 11 sabotages, each failing the test
+  it names; the first try at the five-cell case was twelve cells, where the width differs and the
+  spacing does not, and the sabotage passed.
 - **The editor exports a run: File → Export run…, every kind `pantometry run` writes.** The
   editor could write its scene and nothing it computed; a run on screen reached a file only by
   running it again from the command line. The command line's writer was inline among its
