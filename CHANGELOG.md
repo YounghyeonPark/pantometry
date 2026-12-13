@@ -34,6 +34,13 @@ protects nothing.
   the panel's row. Checked on scene 38's strip: the stress's own shell drawn, the bar reading
   `strip - von Mises / Pa` after the press through `--ui-dump`, the opening picture back to the
   bit on choosing the strip's own field. 10 sabotages, each failing the test it names.
+  **And in the browser editor**, as a menu in the page's header: `pantometry_draw` takes
+  `colour_by` and draws through the same `coloured`, and returns `colourings`, the choices with
+  the shown field's unit and run-wide range, since the page has no colour bar. `selftest.mjs`
+  holds it to scene 38's strip, whose stress is one value: 104 nodes in more than one colour in
+  its own field, 36 elements in one colour in its stress, and its own dots for any name that is
+  not its field. The page's script was run once under Node against the release module, menu
+  pressed. 8 sabotages.
 - **A structure in VTK is one dataset ParaView can warp by its displacement and colour by its
   stress.** Each of a structure's other fields was a `.vti` of its own — scene 25's solder seven
   files of one solid in one place — and a filter acts on one dataset: *Warp By Vector* had no vector to read and a

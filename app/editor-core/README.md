@@ -104,8 +104,9 @@ inputs above results, and the line between them is now a line between two panels
 displacement along each axis and its von Mises stress — offers its own field and each of those,
 and the viewport draws the chosen one in the panel's place: `coloured` is the substitution, and it
 gives back the panel itself for any name that is not a field of it. The colour bar, the readout and
-the isosurface's range follow; a click still selects the panel's row. The browser editor does not
-have it yet, so the outliner's row still says the fields are read in Results.
+the isosurface's range follow; a click still selects the panel's row. The browser editor offers
+the same choice as a menu in its header, through the same `coloured`, with the shown field's
+unit and run-wide range beside it, because that page has no colour bar.
 
 **Domain → Add** puts a new domain in, from a starting example of each of the twenty-two kinds the
 format defines, named so it does not collide with anything already there; **Domain → Delete**

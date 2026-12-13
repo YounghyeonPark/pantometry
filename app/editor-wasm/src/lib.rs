@@ -321,8 +321,11 @@ pub extern "C" fn pantometry_verify(deep: u32) -> *mut u8 {
 
 /// Project one frame for the page to paint.
 ///
-/// Takes the camera as JSON — `{azimuth, elevation, distance, scale, aspect, frame, fit}` — and
-/// returns primitives with every colour resolved: `lines`, `dots`, `labels`, `readings`. **The
+/// Takes the camera as JSON — `{azimuth, elevation, distance, scale, aspect, frame, fit}`, and
+/// `colour_by`, a panel's name to another field of it to draw in its place — and returns
+/// primitives with every colour resolved: `lines`, `dots`, `labels`, `readings`. `colourings`
+/// lists every panel with another field, its choices and what is shown, for the page to offer.
+/// **The
 /// page paints and decides nothing**, which is what keeps one camera and one colour rule across
 /// the native window and the browser.
 ///
@@ -463,13 +466,60 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         labels.push(serde_json::json!([at.x, at.y, b.name]));
     }
 
+    // **What each panel is coloured by**, `{"strip": "strip - von Mises"}`: the page's choice,
+    // kept by the page and handed over with the camera. `editor_core::coloured` decides what it
+    // means, so a name that is not one of the panel's fields draws the panel itself.
+    let colour_by = req.get("colour_by").and_then(|v| v.as_object());
+    let chosen = |panel: &str| {
+        colour_by
+            .and_then(|m| m.get(panel))
+            .and_then(|v| v.as_str())
+    };
+    let mut colourings: Vec<serde_json::Value> = Vec::new();
+
     if let Some(run) = &s.run {
+        // **The choices, for the page to offer**: every drawn panel that has another field, its
+        // own first, and what is shown now with its unit and run-wide range — this page has no
+        // colour bar, so the range is how a reader knows what a colour is worth.
+        for drawn in run.drawn() {
+            let others = run.fields_of(&drawn);
+            if others.is_empty() {
+                continue;
+            }
+            let shown = chosen(&drawn)
+                .filter(|f| others.iter().any(|o| o == f))
+                .unwrap_or(&drawn)
+                .to_string();
+            let unit = run
+                .frames
+                .iter()
+                .flat_map(|f| &f.panels)
+                .find(|p| p.name() == shown)
+                .map_or(String::new(), |p| p.unit().to_string());
+            let range = match run.scale_of(&shown) {
+                Some((lo, hi)) if hi > lo => format!(
+                    "{} .. {}",
+                    editor_core::magnitude(lo),
+                    editor_core::magnitude(hi)
+                ),
+                Some((lo, _)) => format!("{} throughout", editor_core::magnitude(lo)),
+                None => String::new(),
+            };
+            let mut fields = vec![drawn.clone()];
+            fields.extend(others);
+            colourings.push(serde_json::json!({
+                "panel": drawn, "fields": fields, "shown": shown, "unit": unit, "range": range,
+            }));
+        }
         let index = frame_index.min(run.frames.len().saturating_sub(1));
         if let Some(frame) = run.frames.get(index) {
             t = frame.t;
             // Not another field of a panel drawn here: the same cells again, coloured by
-            // something else, drawn over the domain they belong to.
+            // something else, drawn over the domain they belong to. Drawn *in its place* when
+            // the page chose it, which is `editor_core::coloured`, the native editor's call.
             for panel in frame.panels.iter().filter(|p| p.of().is_none()) {
+                let host = panel.name();
+                let panel = editor_core::coloured(frame, panel, chosen(host));
                 let scale = run.scale_of(panel.name());
                 match panel {
                     // The browser editor draws dots and strokes on a 2D canvas; a solid has
@@ -538,7 +588,6 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                         }
                     }
                     viewer_core::Panel::Field {
-                        name,
                         unit,
                         nx,
                         ny,
@@ -553,7 +602,8 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                         let from_run = panel.extent_m().map(editor_core::corners_of);
                         let corners = match from_run {
                             Some(c) => c,
-                            None => match s.checked.boxes.iter().find(|b| &b.name == name) {
+                            // By the panel's name: a field of it has none of its own in the scene.
+                            None => match s.checked.boxes.iter().find(|b| b.name == host) {
                                 Some(b) => b.corners,
                                 None => continue,
                             },
@@ -622,7 +672,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
     give(
         serde_json::json!({
             "lines": lines, "dots": dots, "labels": labels, "notes": notes,
-            "readings": readings, "t": t,
+            "readings": readings, "t": t, "colourings": colourings,
             "camera": { "azimuth": camera.azimuth, "elevation": camera.elevation,
                         "distance": camera.distance, "scale": camera.scale },
         })

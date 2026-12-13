@@ -48,6 +48,7 @@
   <label><input id="deep" type="checkbox"> deep</label>
   <button id="fit">fit view</button>
   <label title="for a scene with nothing to place, whose canvas is its readings against time"><input id="log" type="checkbox"> log</label>
+  <span id="colouring" style="display:flex;gap:8px;align-items:center"></span>
   <span class="sp"></span>
   <button id="play">play</button>
   <input id="frame" type="range" min="0" max="0" value="0" disabled>
@@ -141,6 +142,10 @@ function sendPart(name, u8) {
 // --- state ----------------------------------------------------------------------------------
 const cam = { azimuth: 0.7, elevation: 0.4, distance: 2.5, scale: 1.0 };
 let frames = 0, playing = false, needsFit = true, lastDraw = null;
+// What each panel is coloured by, `{"strip": "strip - von Mises"}`. Kept here and handed over with
+// the camera; the module decides what a name means, and one that is not a field of the panel
+// draws the panel itself, so a choice carried into another scene is harmless.
+const colourBy = {};
 
 // --- drawing ---------------------------------------------------------------------------------
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -163,8 +168,9 @@ function draw() {
 
   const out = call(wasm.pantometry_draw, JSON.stringify({
     ...cam, aspect: w / Math.max(1, h), frame: +$('frame').value, fit: needsFit,
-    width: w, height: h, log: $('log').checked,
+    width: w, height: h, log: $('log').checked, colour_by: colourBy,
   }));
+  showColouring(out.colourings || []);
   needsFit = false;
   lastDraw = out;
 
@@ -242,6 +248,47 @@ function draw() {
   $('readings').textContent = (out.readings || [])
     .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
   $('clock').textContent = frames ? `t = ${out.t.toFixed(4)} s` : 't = —';
+}
+
+// **colour by**: a menu for every panel with another field — a structure's displacement along
+// each axis and its stress — and what is shown, with its unit and the run's range, because this
+// canvas has no colour bar to say what a colour is worth. Rebuilt only when the choices change: a
+// menu rebuilt on every frame of playback closes under the hand that opened it.
+let colouringKey = '';
+function showColouring(list) {
+  const box = $('colouring');
+  const key = JSON.stringify(list.map(c => [c.panel, c.fields, c.shown]));
+  if (key !== colouringKey) {
+    colouringKey = key;
+    box.innerHTML = '';
+    for (const c of list) {
+      const label = document.createElement('label');
+      label.textContent = `${c.panel}: colour by `;
+      const pick = document.createElement('select');
+      for (const f of c.fields) {
+        const o = document.createElement('option');
+        o.value = f;
+        // The field's name less the panel's, which every one of them repeats.
+        o.textContent = f === c.panel ? 'its own'
+          : (f.startsWith(c.panel + ' - ') ? f.slice(c.panel.length + 3) : f);
+        o.selected = f === c.shown;
+        pick.appendChild(o);
+      }
+      pick.onchange = () => {
+        if (pick.value === c.panel) delete colourBy[c.panel]; else colourBy[c.panel] = pick.value;
+        draw();
+      };
+      const range = document.createElement('span');
+      range.className = 'range';
+      range.style.cssText = 'color:var(--dim);font:11px ui-monospace,monospace';
+      label.appendChild(pick);
+      box.append(label, range);
+    }
+  }
+  box.querySelectorAll('.range').forEach((r, i) => {
+    const c = list[i];
+    r.textContent = c ? `${c.unit ? c.unit + ', ' : ''}${c.range}` : '';
+  });
 }
 
 function wrap(text, x, y, max) {

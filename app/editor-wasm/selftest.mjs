@@ -184,6 +184,46 @@ take(w.pantometry_run());
 const cool = call(w.pantometry_draw, JSON.stringify({ aspect: 1.6, frame: 0, fit: true }));
 ok('a cool field says it is false colour',
    (cool.notes || []).some(n => n.includes('false colour')), JSON.stringify(cool.notes));
+ok('and a block with one field offers nothing to colour it by',
+   Array.isArray(cool.colourings) && cool.colourings.length === 0, JSON.stringify(cool.colourings));
+
+// --- colour by, which the native editor's inspector offers and this page offers in its header ---
+// Scene 38's strip is held on rollers and pulled evenly on one face, so its stress is the same in
+// every element while its displacement grows along it. That is the check: coloured by its stress,
+// the strip is its 12 x 3 x 1 elements in one colour; coloured by its own field, its 13 x 4 x 2
+// nodes in many. A page that drew the panel whatever it was asked would pass neither half.
+const STRIP = readFileSync(
+  join(here, '..', 'pantometry-world', 'scenes', '38-a-rubber-strip-pulled-far.json'), 'utf8');
+ok('the strip checks', !call(w.pantometry_check, STRIP).error);
+ok('and runs', !take(w.pantometry_run()).error);
+const stripDraw = by => call(w.pantometry_draw, JSON.stringify({
+  aspect: 1.6, frame: 99, fit: true, ...(by === undefined ? {} : { colour_by: by }),
+}));
+const colours = d => new Set(d.dots.map(x => x[3]));
+const own = stripDraw();
+const offer = own.colourings || [];
+ok('the strip is offered with its own field first and its stress among the rest',
+   offer.length === 1 && offer[0].panel === 'strip' && offer[0].fields[0] === 'strip'
+   && offer[0].fields.includes('strip - von Mises') && offer[0].shown === 'strip'
+   && offer[0].unit === 'm', JSON.stringify(offer));
+ok('drawn in its own field: a cell per node, in more than one colour',
+   own.dots.length === 13 * 4 * 2 && colours(own).size > 1,
+   `${own.dots.length} dots, ${colours(own).size} colours`);
+const stress = stripDraw({ strip: 'strip - von Mises' });
+const shown = (stress.colourings || [])[0] || {};
+ok('coloured by its stress, the stress is what is shown, in pascals',
+   shown.shown === 'strip - von Mises' && shown.unit === 'Pa' && shown.range.endsWith('throughout'),
+   JSON.stringify(shown));
+ok('and drawn as a cell per element, every one the same colour',
+   stress.dots.length === 12 * 3 * 1 && colours(stress).size === 1,
+   `${stress.dots.length} dots, ${colours(stress).size} colours`);
+// And a name that is not the strip's field draws the strip, as a choice carried from another scene
+// would be: the native editor's rule, through the same call.
+for (const by of [{ strip: 'no such field' }, { strip: 'strip' }, { elsewhere: 'strip - von Mises' }]) {
+  const d = stripDraw(by);
+  ok(`colour_by ${JSON.stringify(by)} draws the strip in its own field`,
+     JSON.stringify(d.dots) === JSON.stringify(own.dots) && d.colourings[0].shown === 'strip');
+}
 
 // The battery runs in the page too, and says the same things.
 call(w.pantometry_check, HOT);
