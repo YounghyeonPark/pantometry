@@ -1559,6 +1559,17 @@ protects nothing.
 
 ### Fixed
 
+- **The beam test credited the centre-sampled beam's error to the grid** (`pantometry`'s tests).
+  `beam_heats_where_it_lands` held a settled hot spot to its quadrature reference and said the
+  grid added 0.26%, +0.2613%. Half of it was the beam's: `Flux::profiled` gives each face the
+  profile at its centre, as it documents, and under 1 mm on 81 faces the middle face takes 1.02%
+  more than its integral, `1 + h²/6w² + h⁴/360w⁴` to 1.6e-7. With the beam integrated across each
+  face, by `erf`, the grid's is +0.1299% and the sampling's +0.1312% over it, and each falls by four
+  as the cells double, 3.998 and 3.97 and 4.13 and 4.00 over 41, 81 and 161. The settled-shape test
+  now uses the integrated beam and holds the grid under 0.15%, where it held both under 0.3%; a new
+  test holds the centre face to its closed form and both errors to second order. The kernel is
+  unchanged. `beam_hot_spot` says what its sampled beam costs: 0.19% on its 50 ms peak.
+
 - **`verify`'s arrival had no line for a bar, a lump or a network** (the app). It asked only
   blocks, so a `Bar1D`, a `ThermalNetwork` or a `LumpedMass` said nothing, measured or not, in the
   nine shipped scenes that have one. Each takes heat only over the bus and is now measured by a

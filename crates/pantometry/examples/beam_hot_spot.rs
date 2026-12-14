@@ -74,7 +74,10 @@ impl Domain for Beam {
     fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
         let joules = self.absorbed_power().to_si() * dt.to_si();
         // exp(-2r²/w²), written the way the physics is written. The kernel normalises it so
-        // the faces sum to `joules` exactly, and leaves the shape alone.
+        // the faces sum to `joules` exactly, and leaves the shape alone — sampled at each face's
+        // centre, which under this 1 mm beam gives the middle face 1.02% more than its integral
+        // and the 50 ms peak 0.19% more than an integrated beam does. Both are second order in
+        // the face; `tests/beam_heats_where_it_lands.rs` measures them.
         let flux = Flux::profiled(joules, &self.boundary, |u| {
             (-2.0 * ((u - 0.5) * SPAN / WAIST).powi(2)).exp()
         });

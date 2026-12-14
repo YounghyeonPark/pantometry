@@ -48,6 +48,9 @@ struct ProfiledBeam {
     waist: Length,
     /// How long the illuminated boundary is, so a waist can be compared to it.
     span: Length,
+    /// Each face's share of the beam integrated across the face, where `None` samples the beam
+    /// at each face's centre by [`Flux::profiled`]. See [`integrated_shares`].
+    shares: Option<Vec<f64>>,
     paid_out: f64,
 }
 
@@ -73,8 +76,19 @@ impl ProfiledBeam {
             boundary: boundary.clone(),
             waist,
             span,
+            shares: None,
             paid_out: 0.0,
         }
+    }
+
+    /// The same beam, landing on each face as its integral across the face.
+    fn integrated(mut self) -> ProfiledBeam {
+        self.shares = Some(integrated_shares(
+            &self.boundary,
+            self.span.to_si(),
+            self.waist.to_si(),
+        ));
+        self
     }
 
     fn absorbed_power(&self) -> Power {
@@ -96,9 +110,12 @@ impl Domain for ProfiledBeam {
         // A centred Gaussian, written as the physics writes it: `exp(-2r²/w²)` in the
         // boundary's own coordinate. The kernel normalises it to `joules` exactly.
         let (span, waist) = (self.span.to_si(), self.waist.to_si());
-        let flux = Flux::profiled(joules, &self.boundary, |u| {
-            (-2.0 * ((u - 0.5) * span / waist).powi(2)).exp()
-        });
+        let flux = match &self.shares {
+            Some(shares) => Flux::from_faces(shares.iter().map(|s| joules * s).collect()),
+            None => Flux::profiled(joules, &self.boundary, |u| {
+                (-2.0 * ((u - 0.5) * span / waist).powi(2)).exp()
+            }),
+        };
         bus.publish_on(&self.boundary, HEAT, &flux)?;
         self.paid_out += joules;
         Ok(())
@@ -149,6 +166,46 @@ fn beam_for(boundary: &Interface, waist_mm: f64) -> ProfiledBeam {
         Length::mm(waist_mm),
         Length::from_si(SPAN),
     )
+}
+
+/// What each face of an evenly cut `boundary` takes of a centred beam of waist `waist`: the
+/// Gaussian `exp(−2r²/w²)` integrated across the face, over its integral across the boundary.
+///
+/// **Why this exists beside [`Flux::profiled`].** The kernel gives each face the beam's value at the
+/// face's centre, and says so: its shape is midpoint-accurate. Under a 1 mm beam on 81 faces of
+/// 20 mm that gives the middle face **1.02%** more than its integral, `dx²/6w²` to leading order,
+/// and the reference solution below is of the beam and not of its samples. So a test that holds
+/// the bar to that reference with a sampled beam measures two errors, the grid's and the
+/// sampling's, and this file credited both to the grid; see
+/// `the_grid_and_the_sampling_each_converge_at_second_order`.
+///
+/// Across `[a, b]` the integral is proportional to `erf(y) − erf(x)`, `x = √2(a − ½)L/w`, and taken
+/// as `erfc(x) − erfc(y)` on a face wholly out on the right, its mirror on the left, where `erf` is
+/// near ±1 and the difference of two would round away a face's share.
+fn integrated_shares(boundary: &Interface, span: f64, waist: f64) -> Vec<f64> {
+    use pantometry::forcefield::ewald::{erf, erfc};
+    let n = boundary.faces();
+    let first = boundary.area_of(0).to_si();
+    assert!(
+        (0..n).all(|f| boundary.area_of(f).to_si() == first),
+        "integrated_shares cuts the boundary evenly, and this one is not"
+    );
+    let k = std::f64::consts::SQRT_2 * span / waist;
+    let edge = |e: usize| k * (e as f64 / n as f64 - 0.5);
+    let mass: Vec<f64> = (0..n)
+        .map(|f| {
+            let (x, y) = (edge(f), edge(f + 1));
+            if x >= 0.5 {
+                erfc(x) - erfc(y)
+            } else if y <= -0.5 {
+                erfc(-y) - erfc(-x)
+            } else {
+                erf(y) - erf(x)
+            }
+        })
+        .collect();
+    let total: f64 = mass.iter().sum();
+    mass.into_iter().map(|m| m / total).collect()
 }
 
 /// Total heat capacity of the bar, which is the denominator of the lumped answer and does
@@ -435,8 +492,10 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     let waist = 1e-3;
     let plate = bar(cells);
     let boundary = plate.boundary().unwrap().clone();
+    // Integrated across each face, so what is held to the reference is the bar's grid and not the
+    // beam's samples as well.
     let mut sim = Simulation::new(Schedule::Multirate)
-        .with(beam_for(&boundary, waist * 1e3))
+        .with(beam_for(&boundary, waist * 1e3).integrated())
         .with(plate);
 
     let sample = |sim: &Simulation| -> (f64, f64) {
@@ -449,12 +508,16 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     };
 
     // A coupling window of 0.5 ms, just over the bar's own 0.44 ms step, so the bar takes each
-    // in two substeps and each takes half the window's flux. The grid adds 0.26% to the excess,
-    // measured alone at windows of 0.2 ms and under, where the bar steps once a window: +0.2613%
-    // at 0.2, 0.1 and 0.05 ms, and +0.2613% here. The tolerance below is just over it. It was
-    // 0.5% while the first substep took the window's flux whole and this read 0.19% low, the
-    // window's 0.45% low against the grid's 0.26% high; and 2% before that, while the bar
-    // conducted its heat in the step that brought it and this read 1.04% low.
+    // in two substeps and each takes half the window's flux. The grid adds **0.13%** to the
+    // excess, +0.1299%, and it is second order: 0.519%, 0.130% and 0.0327% on 41, 81 and 161
+    // cells, which `the_grid_and_the_sampling_each_converge_at_second_order` holds. The bound
+    // below is that 81-cell error with a sixth over it.
+    //
+    // This said the grid added 0.26%, measured as +0.2613%, and held it under 0.3%. Half of that
+    // was the beam's: sampled at each face's centre, the middle face took 1.02% more than its
+    // integral, and the reference is of the beam. Integrated, the excess is +0.1299%. The bound
+    // was 0.5% while the first substep took the window's flux whole and this read 0.19% low, and
+    // 2% before that, while the bar conducted its heat in the step that brought it.
     let window = Time::ms(0.5);
     // Eight seconds, against a bar diffusion time L²/α of 5.8 s. The excess was measured
     // constant to twelve figures from six seconds on, so this is well past settled.
@@ -469,12 +532,12 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     let reference = quasi_steady_peak_above_mean(rate, alpha, SPAN, |u| {
         (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
     });
-    // Signed: the grid reads high and the slug read low, so an absolute bound of 0.3% passed both.
+    // Signed: the grid reads high and the slug read low, so an absolute bound passed both.
     let off = first_excess / reference - 1.0;
     assert!(
-        off > 0.0 && off < 0.003,
-        "the settled shape must match the reference, the grid's 0.26% above it: {first_excess} K \
-         against {reference} K"
+        off > 0.0 && off < 0.0015,
+        "the settled shape must match the reference, the grid's 0.13% above it: {first_excess} K \
+         against {reference} K ({off:+.6})"
     );
 
     // Settled, and it stays settled: another eight seconds doubles the mean and leaves the
@@ -508,6 +571,83 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
     assert!(sim.bus().unclaimed().next().is_none());
 }
 
+/// **Two errors, each second order, which this file had counted as one.**
+///
+/// The settled excess of a bar under a beam sampled at each face's centre is above the reference
+/// by the bar's grid and by the sampling, and this file called all of it the grid's: "+0.2613%".
+/// Integrated across each face the beam leaves the grid's alone, +0.1299% on 81 cells.
+///
+/// The sampling first, against its closed form. A face of width `h` under `exp(−2x²/w²)` at the
+/// beam's centre averages `1 − h²/6w² + h⁴/90w⁴ − …` of its centre value, so the centre face of a
+/// sampled beam takes `1 + h²/6w² + h⁴/360w⁴` of its integrated share, to a term in `(h/w)⁶` of
+/// about 2e-7 here; the two normalisations differ by far less, since a Gaussian's sum over a grid
+/// is its integral to within `exp(−π²w²/2h²)`. On 81 faces under 1 mm that is **1.0171%**.
+///
+/// Then the two settled errors, on 41, 81 and 161 cells with the windows the test above uses: the
+/// integrated beam's excess over the reference, which is the grid's, and the sampled beam's excess
+/// over the integrated one, which is the sampling's. Each falls by four as the cells double, the
+/// order of a second-order difference and of a midpoint rule, measured 3.998 and 3.97 for the grid
+/// and 4.13 and 4.00 for the sampling; held to an order between 1.9 and 2.1, which a first-order
+/// error, at 1, is nowhere near.
+#[test]
+fn the_grid_and_the_sampling_each_converge_at_second_order() {
+    let waist = 1e-3;
+    let plate = bar(81);
+    let boundary = plate.boundary().unwrap().clone();
+    let sampled = Flux::profiled(1.0, &boundary, |u| {
+        (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
+    });
+    let integrated = integrated_shares(&boundary, SPAN, waist);
+    let ratio = sampled.at(40) / integrated[40];
+    let s = (SPAN / 81.0 / waist) * (SPAN / 81.0 / waist);
+    let closed = 1.0 + s / 6.0 + s * s / 360.0;
+    println!("  centre face: sampled over integrated {ratio:.9}, closed form {closed:.9}");
+    assert!(
+        (ratio - closed).abs() < 1e-6,
+        "the centre face takes 1 + h²/6w² + h⁴/360w⁴ of its share sampled, {closed}, not {ratio}"
+    );
+
+    let alpha = Substance::aluminium_6061().diffusivity().unwrap().to_si();
+    let settled = |cells: usize, integrate: bool| -> (f64, f64) {
+        let plate = bar(cells);
+        let boundary = plate.boundary().unwrap().clone();
+        let beam = beam_for(&boundary, waist * 1e3);
+        let beam = if integrate { beam.integrated() } else { beam };
+        let mut sim = Simulation::new(Schedule::Multirate).with(beam).with(plate);
+        for _ in 0..16_000 {
+            sim.advance(Time::ms(0.5))
+                .expect("energy must be conserved");
+        }
+        let plate: &Bar1D = sim.domain_as("bar").unwrap();
+        let mean = plate.mean_temperature().in_celsius() - 20.0;
+        let excess = plate.temperature_at(cells / 2).in_celsius() - 20.0 - mean;
+        (mean / sim.time().to_si(), excess)
+    };
+    let mut grid = Vec::new();
+    let mut sampling = Vec::new();
+    for cells in [41, 81, 161] {
+        let (rate, whole) = settled(cells, true);
+        let (_, centred) = settled(cells, false);
+        let reference = quasi_steady_peak_above_mean(rate, alpha, SPAN, |u| {
+            (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
+        });
+        let (g, m) = (whole / reference - 1.0, centred / whole - 1.0);
+        println!("  {cells:>3} cells: grid {g:+.6e}, sampling {m:+.6e}");
+        grid.push(g);
+        sampling.push(m);
+    }
+    for (what, errors) in [("grid", &grid), ("sampling", &sampling)] {
+        for pair in errors.windows(2) {
+            let order = (pair[0] / pair[1]).log2();
+            assert!(
+                pair[1] > 0.0 && (1.9..=2.1).contains(&order),
+                "the {what}'s error is second order: {:?} gives {order}",
+                errors
+            );
+        }
+    }
+}
+
 /// **How often the domains talk does not move a constant beam's answer, and it did by 12%.**
 ///
 /// The bar's own stability limit is 0.44 ms on this grid, so a 10 ms coupling window is
@@ -520,7 +660,8 @@ fn the_profile_settles_to_a_shape_that_matches_the_reference_solution() {
 ///
 /// Shared, a beam of constant power arrives the same on every substep, and the window has no
 /// error left to make: 10, 1, 0.4 and 0.2 ms settle to the same excess, 0.2613% above the
-/// reference, which is the grid's and is measured alone in the test above. A beam whose power
+/// reference, which is the grid's 0.13% and the centre-sampled beam's 0.13%, each measured alone
+/// in `the_grid_and_the_sampling_each_converge_at_second_order`. A beam whose power
 /// changed within a window would still be read once a window, so the interval is still a
 /// choice; for a constant one it is not.
 ///
@@ -569,10 +710,13 @@ fn a_constant_beam_settles_the_same_whatever_the_coupling_interval() {
     let reference = quasi_steady_peak_above_mean(mean / 8.0, alpha, SPAN, |u| {
         (-2.0 * ((u - 0.5) * SPAN / waist).powi(2)).exp()
     });
+    // The beam here is sampled at each face's centre, as `Flux::profiled` lands it, so it is the
+    // grid's 0.13% and the sampling's 0.13% above the reference: +0.2613%.
     let off = fine / reference - 1.0;
     assert!(
         off > 0.0 && off < 0.003,
-        "a 0.2 ms window should be the grid's 0.26% above the reference, got {off:.4}"
+        "a 0.2 ms window should be the grid's and the sampling's 0.26% above the reference, got \
+         {off:.4}"
     );
 
     // Twenty-three substeps a window, three, and one: the bar adds its heat after its sweep, a

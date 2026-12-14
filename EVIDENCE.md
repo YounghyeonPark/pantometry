@@ -113,8 +113,13 @@ scene: a bar of 61 cells heated on its middle face ended a 0.2 s run with that c
 0.1129 K and its neighbours at 0.1384 K, because at the Fourier number of 0.4978 the scheduler
 gives it a slug excites a sawtooth that keeps 0.99 of itself a substep and flips its sign. With
 `Exchange::take_share_on` the flux arrives in equal shares, and windows of 10, 1, 0.4 and
-0.2 ms settle to the same excess within 1.6e-10 of each other, 0.2613% above the reference —
-the grid's, which is what the window test now holds.
+0.2 ms settle to the same excess within 1.6e-10 of each other, 0.2613% above the reference,
+which is what the window test now holds. That was called the grid's, and half of it is not: the
+beam is sampled at each face's centre, and under 1 mm on 81 faces the middle face takes 1.02%
+more than its integral, `1 + h²/6w² + h⁴/360w⁴` to 1.6e-7. Integrated across each face the
+excess is the grid's alone, +0.1299%, and the sampling's is +0.1312% over that; each falls by
+four a doubling of the cells. `the_grid_and_the_sampling_each_converge_at_second_order` holds
+both.
 
 And when a domain takes what arrives matters as much as how often it arrives. `Solid3D` put the
 bus's heat into its cells before its sweep read them, so its film shed a share `θ = dt·G/C` of the
@@ -133,8 +138,8 @@ taken and nothing arriving, to the bit: a settled bar read every cell one step's
 less its mean. Under constant power into the first of 16 cells the first gap carried
 `1 − F·n/(n − 1)` of its share, 0.467 at the limit, and the beam above read its settled hot spot
 1.04% low at a 0.5 ms window, where the heat after the sweep read 0.19% low and a window the bar
-takes in one step stops mattering at all; with the flux shared over the substeps it reads the
-grid's 0.26% high. Every total was right throughout. The grid test's
+takes in one step stops mattering at all; with the flux shared over the substeps it reads 0.26%
+high, the grid's 0.13% and the centre-sampled beam's 0.13%. Every total was right throughout. The grid test's
 first-order convergence, which a comment put down to sampling, was that and its coupling window
 together: at a window each grid takes in a step, the gap shrinks by 3.96 a doubling.
 `tests/a_bar_takes_its_heat_after_its_sweep.rs` holds each gap to Fourier's law at every step up
