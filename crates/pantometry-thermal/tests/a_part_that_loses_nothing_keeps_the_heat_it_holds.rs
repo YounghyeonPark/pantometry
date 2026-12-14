@@ -1112,12 +1112,14 @@ fn heat_with_nowhere_to_go_is_refused_where_it_is() {
     }
 }
 
-/// **A balance below absolute zero is refused**: a sink that takes more than can reach it has no
-/// steady state, in a part that loses nothing and in one that does, and the cell named is the
-/// sink's.
+/// **A balance below absolute zero is refused**, in a part that loses nothing and in one that
+/// does, and the cell named is the sink's. In one that loses heat its sinks take more than can
+/// reach them; **in one that loses nothing they take exactly what reaches them**, and what it
+/// lacks is the heat to carry that above zero, which the refusal says with the level that heat
+/// sets. It said they took more than can reach them.
 #[test]
 fn a_balance_below_absolute_zero_is_refused() {
-    let below = |why: &str, b: &Solid3D, cell: &str| -> f64 {
+    let below = |why: &str, b: &Solid3D, cell: &str, ends: &str| -> f64 {
         let e = refused(why, b);
         println!("  {why:56} -> {e}");
         // A balance the sweeps settled on, said without the hedge the mirror needed: "or more than
@@ -1126,14 +1128,14 @@ fn a_balance_below_absolute_zero_is_refused() {
         assert!(
             e.quantity
                 .contains("no balance above absolute zero was found")
-                && e.quantity.ends_with(
-                    "drawn down by the sinks in its part, which take more than can reach them"
-                )
+                && e.quantity.contains("drawn down by the sinks in its part")
+                && e.quantity.ends_with(ends)
                 && e.quantity.contains(cell),
             "{why}: refused for the wrong reason: {e}"
         );
         e.before
     };
+    let takes_more = "drawn down by the sinks in its part, which take more than can reach them";
 
     // Two bodies that see only each other, a hundredth of a watt in one and out of the other.
     // Their heat sets a mean of 40 °C, and a pair carrying 0.01 W needs `u⁴ − v⁴` of 2.2e11 K⁴,
@@ -1147,7 +1149,15 @@ fn a_balance_below_absolute_zero_is_refused() {
         .dissipating(-0.01, |i, _, _| i == 0)
         .dissipating(0.01, |i, _, _| i == 4);
     set(&mut b, 0, 100.0);
-    let at = below("a sink that radiation cannot feed", &b, "(0, 0, 0)");
+    // Its level said as the mean its heat sets, 313.15 K over four cells of one material, and
+    // not as a sink that takes more than reaches it: what reaches it is all it takes.
+    let at = below(
+        "a sink that radiation cannot feed",
+        &b,
+        "(0, 0, 0)",
+        "which loses nothing and holds the heat of a mean of 3.1315e2 K, too little to carry \
+         what they take above absolute zero",
+    );
     let c = STEFAN_BOLTZMANN.to_si() * 1e-6 / (1.0 / 0.9 + 1.0 / 0.9 - 1.0);
     let sum = 2.0 * 313.15;
     let fourth = |t: f64| (t * t) * (t * t);
@@ -1174,7 +1184,7 @@ fn a_balance_below_absolute_zero_is_refused() {
     let b = row(4, grey())
         .losing_from(Face::XMin, film(10.0, 1e-6))
         .dissipating(-0.01, |i, _, _| i == 3);
-    let at = below("a sink a film cannot feed", &b, "(3, 0, 0)");
+    let at = below("a sink a film cannot feed", &b, "(3, 0, 0)", takes_more);
     let expect = ROOM - 0.01 * (1e5 + 10.0 + 60.0);
     sits("the sink's cell", &[at], &[0], expect);
 

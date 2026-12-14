@@ -1096,9 +1096,31 @@ fn heat_through_a_part_that_loses_nothing_is_answered() {
         let e = b.steady_state().expect_err(&format!(
             "{why}: no balance above absolute zero, its coldest cell at {coldest} K"
         ));
+        // Said as a sealed part lacking heat, not as sinks taking more than reaches them: the
+        // sink takes exactly what the source gives. And the level it names is what the starts
+        // hold, each body weighted by how much denser it is — the pair a million times as dense
+        // from 0 K and 1 nK holds 1e-15 K, where its cells' plain mean is 5e-10 K.
+        let lead = "which loses nothing and holds the heat of a mean of ";
         assert!(
-            e.quantity.contains("no balance above absolute zero"),
-            "{why}: refused as below absolute zero: {e}"
+            e.quantity.contains("no balance above absolute zero") && e.quantity.contains(lead),
+            "{why}: refused as below absolute zero, for what the part lacks: {e}"
+        );
+        let (mut heat, mut capacity) = (0.0, 0.0);
+        for ((n, d), s) in sizes.iter().zip(denser).zip(starts) {
+            heat += *n as f64 * d * s;
+            capacity += *n as f64 * d;
+        }
+        let mean = heat / capacity;
+        let said: f64 = e
+            .quantity
+            .split(lead)
+            .nth(1)
+            .and_then(|r| r.split(" K").next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::NAN);
+        assert!(
+            (said - mean).abs() <= 1e-12 * mean.abs(),
+            "{why}: the level said, {said:e} K, is not the {mean:e} K the starts hold"
         );
         println!(
             "  {why}: refused, its coldest cell at {coldest} K: {}",

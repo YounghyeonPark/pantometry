@@ -3033,11 +3033,40 @@ impl Solid3D {
         let mut near_hot = vec![f64::NEG_INFINITY; t.len()];
 
         // What a part's sinks did to `c`. Where the sweeps settled, it is the balance's one root,
-        // so the sinks take more than can reach them; this said "or more than reaches them in
+        // so in a part that loses heat the sinks take more than can reach them; this said "or more than reaches them in
         // time for this solve" while the pairs' even fourth powers gave it a mirror to settle on.
         // Where they had not, it is only what was found.
+        //
+        // **In a part that loses nothing the sinks take exactly what reaches them** — one whose
+        // sources and sinks do not cancel is refused above — and what it lacks is the heat to
+        // carry that above absolute zero: its level is the one the heat it holds sets, the mean of
+        // its cells weighted by what each holds, and that is said. Measured: two bodies that see
+        // only each other, a hundredth of a watt in one and out of the other, holding a mean of
+        // 313.15 K, were refused as taking more than can reach them.
+        let held_mean: Vec<f64> = {
+            let mut sum = vec![0.0; parts.len()];
+            for (c, b) in body.iter().enumerate() {
+                if let Some(b) = b {
+                    sum[part[*b]] += self.capacity[c] * self.cells[c];
+                }
+            }
+            sum.iter()
+                .zip(&part_capacity)
+                .map(|(s, cap)| s / cap)
+                .collect()
+        };
         let drawn_below = |c: usize, settled: bool| {
             let (i, j, k) = (c % nx, (c / nx) % ny, c / (nx * ny));
+            let sealed = body[c].map(|b| part[b]).filter(|p| !parts[*p].loses);
+            if let (Some(p), true) = (sealed, settled) {
+                return format!(
+                    "no balance above absolute zero was found: cell ({i}, {j}, {k}) came to \
+                     below it, drawn down by the sinks in its part, which loses nothing and holds \
+                     the heat of a mean of {:e} K, too little to carry what they take above \
+                     absolute zero",
+                    held_mean[p]
+                );
+            }
             if settled {
                 format!(
                     "no balance above absolute zero was found: cell ({i}, {j}, {k}) came to \

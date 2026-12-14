@@ -1559,6 +1559,18 @@ protects nothing.
 
 ### Fixed
 
+- **A sealed part below absolute zero was refused as its sinks taking more than reaches them**
+  (`pantometry-thermal`). A part that loses nothing and whose sources and sinks do not cancel is
+  refused before the solve, so one that reaches this refusal has its sink taking exactly what its
+  source gives; what it lacks is the heat to carry that above zero. Two bodies that see only each
+  other, a hundredth of a watt in one and out of the other, holding a mean of 313.15 K, were
+  refused as taking more than can reach them — found in passing and recorded with the singular
+  step of a sealed part's bodies, below. The refusal of a sealed part now ends "which loses
+  nothing and holds the heat of a mean of 3.1315e2 K, too little to carry what they take above
+  absolute zero", the mean weighted by what each cell holds; one that loses heat is refused as
+  before. Six sealed refusals near 0 K are held to the level they name within 1e-12 of the
+  weighted mean. 3 sabotages, each failing what it names.
+
 - **The steady solve stopped on a slow row ten times further out than a round's move**
   (`pantometry-thermal`). `Solid3D::steady_state` stopped at the first round that moved the field
   by less than a microkelvin, and a round contracting what is left by `ρ` has `moved·ρ/(1 − ρ)`
