@@ -25,7 +25,10 @@
 
 use crate::edit;
 use pantometry::scene::Placed;
-use pantometry_world::templates::{self, Placing};
+use pantometry_world::templates;
+/// How an entry says where, re-exported so a shell that does not link the scene format can match
+/// on what [`places`] and [`hint`] take.
+pub use pantometry_world::templates::Placing;
 use pantometry_world::FaceSpec;
 
 /// A domain a click can land on: a grid of cells, its box in its own frame, and where it is.
@@ -332,6 +335,152 @@ impl Target {
         }
         out
     }
+
+    /// The patch a drag across `face` spans, from the cell under `start` to the cell under `end`
+    /// inclusive, both points in the domain's frame.
+    pub fn patch_across(&self, face: FaceSpec, start: [f64; 3], end: [f64; 3]) -> Patch {
+        patch_between(
+            self.on(face, self.cell_at(start)),
+            self.on(face, self.cell_at(end)),
+        )
+    }
+
+    /// What is under the pointer for an entry placed by `placing`, as the readout beside it says:
+    /// the face and the cell on it, or the cell's three indices for a box, and `void` where the cell
+    /// is the box's and not the part's — a face pointed at there is one the part may not reach,
+    /// which the area a click writes then says.
+    pub fn readout(&self, placing: Placing, hit: &Hit) -> String {
+        let c = self.cell_at(hit.local);
+        let [u, v] = self.on(hit.face, c);
+        let void = if self.is_solid(c) { "" } else { " · void" };
+        match placing {
+            Placing::Face | Placing::FacePatch => {
+                format!("{} · cell {u}, {v}{void}", hit.face.spelled())
+            }
+            Placing::Cells => format!(
+                "{} · cell {}, {}, {}{void}",
+                hit.face.spelled(),
+                c[0],
+                c[1],
+                c[2]
+            ),
+        }
+    }
+}
+
+/// What a click and a shift-drag do for an entry placed by `placing`: the readout's second line,
+/// where a person looks when they want to know what the pointer is for.
+pub fn hint(placing: Placing) -> &'static str {
+    match placing {
+        Placing::FacePatch => "click: this face · shift-drag: a patch on it",
+        Placing::Face => "click: this face",
+        Placing::Cells => "shift-drag: the box's footprint here",
+    }
+}
+
+/// What a click does for a box of cells, which a click cannot state: said in the status line.
+pub fn cells_need_a_drag(target: &Target) -> String {
+    format!(
+        "shift-drag across a face of {} to draw this box there",
+        target.name
+    )
+}
+
+/// What a click beside the aimed-at domain says. An entry keeps the click rather than losing its
+/// selection, and saying so keeps a click that did nothing from being mistaken for one that did.
+pub fn missed(target: &Target) -> String {
+    format!("that click missed {} — click one of its faces", target.name)
+}
+
+/// Why an entry that says where cannot be pointed at when its domain is not a grid the view
+/// knows.
+pub fn no_grid(domain: &str) -> String {
+    format!("{domain} has no grid in the view to point at — the scene does not say where it is")
+}
+
+/// An entry as the status line names it: `module cooling 1`, counting from one.
+pub fn named(domain: &str, key: &str, index: usize) -> String {
+    format!("{domain} {key} {}", index + 1)
+}
+
+/// What a pick that wrote nothing says: the entry already states it, and `note` after — a stated
+/// area that is not its cells', for one.
+pub fn already(what: &str, note: Option<String>) -> String {
+    format!("{what} already says that{}", note.unwrap_or_default())
+}
+
+/// The faces of a box that face the eye, each with its centre in world metres: those whose outward
+/// normal, turned into the world, points to the eye's side of the face. Where a face's name is
+/// written while an entry is being pointed at, and which faces a stated face is filled on.
+pub fn facing(e: [f64; 6], place: Placed, eye: [f64; 3]) -> Vec<(FaceSpec, [f64; 3])> {
+    let turn = Placed {
+        at_m: [0.0; 3],
+        turn: place.turn,
+    };
+    FaceSpec::ALL
+        .into_iter()
+        .filter_map(|face| {
+            let (axis, high) = face.normal();
+            let mut centre = [0.0; 3];
+            let mut normal = [0.0; 3];
+            for k in 0..3 {
+                centre[k] = 0.5 * (e[k] + e[k + 3]);
+            }
+            centre[axis] = if high { e[axis + 3] } else { e[axis] };
+            normal[axis] = if high { 1.0 } else { -1.0 };
+            let (c, n) = (place.apply(centre), turn.apply(normal));
+            let toward = (0..3).map(|k| n[k] * (eye[k] - c[k])).sum::<f64>();
+            (toward > 0.0).then_some((face, c))
+        })
+        .collect()
+}
+
+/// An entry of the scene that says where on its domain it is: what a shell with no model tree
+/// offers to point at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// Its tree path, `/domains/<d>/<key>/<j>`, which [`stated`], [`set_face`] and [`set_cells`]
+    /// read.
+    pub path: String,
+    /// How the status line names it, [`named`].
+    pub label: String,
+    /// How the format says it is placed.
+    pub placing: Placing,
+}
+
+/// Every entry of `text` that says where on its domain it is, in the file's order: each domain's
+/// lists that [`templates::SITES`] names for its kind, each entry of them. Nothing for text that is
+/// not JSON or has no `domains`.
+pub fn places(text: &str) -> Vec<Place> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(domains) = root.get("domains").and_then(|d| d.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in domains {
+        let (Some(name), Some(kind)) = (
+            d.get("name").and_then(|v| v.as_str()),
+            d.get("kind").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        for site in templates::SITES.iter().filter(|s| s.kind == kind) {
+            let n = d
+                .get(site.key)
+                .and_then(|l| l.as_array())
+                .map_or(0, Vec::len);
+            for j in 0..n {
+                out.push(Place {
+                    path: format!("/domains/{name}/{}/{j}", site.key),
+                    label: named(name, site.key, j),
+                    placing: site.placing,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// What a selected entry states about where it is, read from the text.
@@ -559,7 +708,7 @@ pub fn set_face(
         ));
     }
     let (pointer, entry) = entry_in(&root, target, key, index)?;
-    let site = format!("{} {key} {}", target.name, index + 1);
+    let site = named(&target.name, key, index);
     let mut dropped = false;
     let patch = match (placing, patch) {
         (Some(Placing::FacePatch), Some(p)) if p == target.whole(face) => None,

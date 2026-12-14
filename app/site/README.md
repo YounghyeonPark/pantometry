@@ -10,6 +10,13 @@ cd site && python -m http.server 8000      # any static server; wasm needs http,
 Then open `http://localhost:8000`. Edit the scene on the left, **run**, scrub the frames, and
 **verify**. The physics is running in the tab: there is no backend, and nothing is uploaded.
 
+**point at** sets where an entry is by pointing at the model, as the native editor's view does.
+Choose a cooled face, a held or pressed one, a heat source or a region; the faces a click can
+land on are named on the model and what the entry states is drawn on it. A click on a face sets
+the entry's `face`; a shift-drag draws a patch on a cooled face, or a heat source's or a
+region's footprint, keeping its depth; a plain drag still turns the view. The edit is written
+into the text on the left and checked, so it can be read, kept or typed over like any other.
+
 ## CAD
 
 **add CAD**, or drop the files on the window. A `.json` dropped here is a scene and anything else
@@ -96,8 +103,10 @@ That drives the module and runs no line of this page, so its last claim runs one
 `editor-wasm/pagetest.mjs` imports `index.html`'s own module script under Node, on a document
 only as large as the page touches, and reads every draw request and answer at the module's
 boundary. It boots, runs the opening block, is refused a scene that does not parse, runs scene
-38 and colours its strip by its stress from the menu and back — 22 claims, a count `selftest.mjs`
-pins so a claim that stopped being reached fails it. Layout and paint it cannot see: the document
+38 and colours its strip by its stress from the menu and back, then opens scene 25, points at its
+cooled face and sets it by a click and a patch by a shift-drag, with a plain drag between that
+turns the view and writes nothing — 34 claims, a count `selftest.mjs` pins so a claim that
+stopped being reached fails it. Layout and paint it cannot see: the document
 discards them, and a claim here is about what the page sent and what it built.
 
 The CAD path is in there too, end to end in a host that is not a browser: the test writes a

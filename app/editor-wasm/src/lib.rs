@@ -237,7 +237,7 @@ fn give(s: String) -> *mut u8 {
 
 /// Check a scene and keep it: the same parse-then-build the CLI's `--check` runs.
 ///
-/// Returns `{error, summary, notes, boxes, bounds, edges}` — every field present on success and
+/// Returns `{error, summary, notes, boxes, bounds, places}` — every field present on success and
 /// failure alike, because a page redraws from whatever it has and an error must not blank the
 /// viewport the last good parse filled.
 ///
@@ -253,12 +253,26 @@ pub unsafe extern "C" fn pantometry_check(ptr: *const u8, len: usize) -> *mut u8
         .iter()
         .map(|b| serde_json::json!({ "name": b.name, "corners": b.corners }))
         .collect();
+    // The entries that say where, for the page to offer to point at: it has no model tree, and
+    // this is the tree's selection for the one thing the view can set.
+    let places: Vec<serde_json::Value> = editor_core::pick::places(&text)
+        .into_iter()
+        .map(|p| {
+            let placing = match p.placing {
+                editor_core::pick::Placing::Face => "face",
+                editor_core::pick::Placing::FacePatch => "face-patch",
+                editor_core::pick::Placing::Cells => "cells",
+            };
+            serde_json::json!({ "path": p.path, "label": p.label, "placing": placing })
+        })
+        .collect();
     let out = serde_json::json!({
         "error": checked.error,
         "summary": checked.summary,
         "notes": checked.notes,
         "boxes": boxes,
         "bounds": checked.bounds,
+        "places": places,
     });
     let s = state();
     s.text = text;
@@ -325,9 +339,11 @@ pub extern "C" fn pantometry_verify(deep: u32) -> *mut u8 {
 /// `colour_by`, a panel's name to another field of it to draw in its place — and returns
 /// primitives with every colour resolved: `lines`, `dots`, `labels`, `readings`. `colourings`
 /// lists every panel with another field, its choices and what is shown, for the page to offer.
-/// **The
-/// page paints and decides nothing**, which is what keeps one camera and one colour rule across
-/// the native window and the browser.
+/// With `aim`, the path of an entry being pointed at, `aim` comes back too: `faces`, the names of
+/// its domain's faces toward the eye at their centres; `quads`, what the entry states, each
+/// `[corners, filled, strong]` — the whole face, then its patch; `edges`, a box of cells; and
+/// `hint`. Or `unaimed`, why it cannot be pointed at. **The page paints and decides nothing**,
+/// which is what keeps one camera and one colour rule across the native window and the browser.
 ///
 /// `x` and `y` come back in the projection's own normalised units, `-1..1` across the shorter
 /// side, so the page maps them exactly as the native shell does: `px = cx + x·w/2`,
@@ -349,17 +365,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
 
     let s = state();
 
-    // The world this paint frames: scene geometry, widened by whatever the run reached — an
-    // orbit's bodies live far outside any placed extent.
-    let mut bounds = s.checked.bounds;
-    if let Some(run) = &s.run {
-        if let Some(f) = run.frames.first() {
-            for p in &f.panels {
-                bounds = Some(union(bounds, p.bounds()));
-            }
-        }
-    }
-    let Some(bounds) = bounds else {
+    let Some(bounds) = bounds_of(s) else {
         // **Nothing to place, so the readings against time**, as strokes and text in the canvas's
         // own pixels — `editor_core::chart` computes every coordinate, the same one the native
         // shell paints, and the page draws what it is handed.
@@ -436,16 +442,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         );
     };
 
-    let framing = viewer_core::Framing::of(bounds);
-    let mut camera = viewer_core::Camera {
-        azimuth: num("azimuth", 0.7),
-        elevation: num("elevation", 0.4),
-        distance: num("distance", 2.5),
-        scale: num("scale", 1.0),
-    };
-    if want_fit {
-        camera.fit(bounds, &framing, aspect, 0.85);
-    }
+    let (camera, framing) = camera_of(&req, bounds, aspect, want_fit);
     let project = |p: [f64; 3]| camera.project(p, &framing, aspect);
 
     let mut lines: Vec<serde_json::Value> = Vec::new();
@@ -669,15 +666,267 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         }
     }
 
+    // **The entry being pointed at**, when the page has one: the names of its domain's faces toward
+    // the eye, where a click lands, and what the entry states drawn on the model — the native
+    // editor's view of a selected entry, made of the same calls.
+    let aim = req.get("aim").and_then(|v| v.as_str()).map(|path| {
+        match aimed(s, path) {
+            Err(why) => serde_json::json!({ "unaimed": why }),
+            Ok(a) => {
+                let xy = |p: [f64; 3]| {
+                    let q = project(p);
+                    [q.x, q.y]
+                };
+                let eye = camera.ray(0.0, 0.0, &framing, aspect).origin;
+                let front = editor_core::pick::facing(a.target.extent, a.target.place, eye);
+                let faces: Vec<serde_json::Value> = front
+                    .iter()
+                    .map(|(f, c)| {
+                        let [x, y] = xy(*c);
+                        serde_json::json!([x, y, f.spelled()])
+                    })
+                    .collect();
+                // A face turned away is an outline only: a fill on it would read as the face in
+                // front.
+                let mut quads: Vec<serde_json::Value> = Vec::new();
+                let mut edges: Vec<serde_json::Value> = Vec::new();
+                match editor_core::pick::stated(&s.text, path) {
+                    Some(editor_core::pick::Stated::Face { face, patch }) => {
+                        let seen = front.iter().any(|(f, _)| *f == face);
+                        let whole = a.target.patch_corners(face, a.target.whole(face));
+                        quads.push(serde_json::json!([whole.map(xy), seen, false]));
+                        if let Some(p) = patch {
+                            let corners = a.target.patch_corners(face, p);
+                            quads.push(serde_json::json!([corners.map(xy), seen, true]));
+                        }
+                    }
+                    Some(editor_core::pick::Stated::Cells { from, to }) => {
+                        let c = a.target.cells_corners(from, to);
+                        for (i, j) in editor_core::EDGES {
+                            let ([x1, y1], [x2, y2]) = (xy(c[i]), xy(c[j]));
+                            edges.push(serde_json::json!([x1, y1, x2, y2]));
+                        }
+                    }
+                    None => {}
+                }
+                serde_json::json!({
+                    "faces": faces, "quads": quads, "edges": edges,
+                    "hint": editor_core::pick::hint(a.placing),
+                })
+            }
+        }
+    });
+
     give(
         serde_json::json!({
             "lines": lines, "dots": dots, "labels": labels, "notes": notes,
-            "readings": readings, "t": t, "colourings": colourings,
+            "readings": readings, "t": t, "colourings": colourings, "aim": aim,
             "camera": { "azimuth": camera.azimuth, "elevation": camera.elevation,
                         "distance": camera.distance, "scale": camera.scale },
         })
         .to_string(),
     )
+}
+
+/// The world a paint frames: the scene's geometry, widened by whatever the run reached — an orbit's
+/// bodies live far outside any placed extent. `None` when there is nothing to place.
+fn bounds_of(s: &State) -> Option<[f64; 6]> {
+    let mut bounds = s.checked.bounds;
+    if let Some(run) = &s.run {
+        if let Some(f) = run.frames.first() {
+            for p in &f.panels {
+                bounds = Some(union(bounds, p.bounds()));
+            }
+        }
+    }
+    bounds
+}
+
+/// The camera a request states, over `bounds`, fitted to them when it asks. One function for the
+/// paint and the pointer, so what is drawn is what is hit.
+fn camera_of(
+    req: &serde_json::Value,
+    bounds: [f64; 6],
+    aspect: f64,
+    fit: bool,
+) -> (viewer_core::Camera, viewer_core::Framing) {
+    let num = |k: &str, d: f64| req.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+    let framing = viewer_core::Framing::of(bounds);
+    let mut camera = viewer_core::Camera {
+        azimuth: num("azimuth", 0.7),
+        elevation: num("elevation", 0.4),
+        distance: num("distance", 2.5),
+        scale: num("scale", 1.0),
+    };
+    if fit {
+        camera.fit(bounds, &framing, aspect, 0.85);
+    }
+    (camera, framing)
+}
+
+/// An entry the page is pointing at, resolved against the scene last checked.
+struct Aimed {
+    target: editor_core::pick::Target,
+    key: String,
+    index: usize,
+    placing: editor_core::pick::Placing,
+}
+
+/// The entry at `path`, with its domain's grid, or why it cannot be pointed at — in the native
+/// editor's words, from the same functions.
+fn aimed(s: &State, path: &str) -> Result<Aimed, String> {
+    let placing = editor_core::pick::placing_of(&s.text, path)
+        .ok_or_else(|| format!("{path} is not an entry of this scene that says where it is"))?;
+    let (domain, key, index) = editor_core::pick::entry_of(path)
+        .ok_or_else(|| format!("{path} is not an entry of this scene"))?;
+    let target = s
+        .checked
+        .targets
+        .iter()
+        .find(|t| t.name == domain)
+        .cloned()
+        .ok_or_else(|| editor_core::pick::no_grid(&domain))?;
+    Ok(Aimed {
+        target,
+        key,
+        index,
+        placing,
+    })
+}
+
+/// **Point at the model**: what the pointer is over, and what a click or a shift-drag there writes.
+///
+/// Takes the camera as [`pantometry_draw`] does, `aim` — the path of an entry that says where, one
+/// of `places` from [`pantometry_check`] — and `at`, the pointer in the projection's normalised
+/// units, which is `pantometry_draw`'s mapping read backwards. `act` is one of:
+///
+/// - `"hover"`: returns `over`, the face and cell under the pointer as the native readout says
+///   them, and `cell`, the four corners of that cell on the face; neither when it is over nothing;
+/// - `"click"`: sets the entry's `face` to the one under the pointer;
+/// - `"outline"` and `"drag"`, with `to`, where the pointer is now: the patch a shift-drag from `at`
+///   spans on the face it began on — `outline` returns its corners and writes nothing, `drag`
+///   writes it, as a patch on a cooled face and as the box's footprint for a heat source or a
+///   region.
+///
+/// A write returns `text`, the whole scene with the edit made, and `said`, the status line; the
+/// page puts the text in its box and checks it, which is what makes the edit the module's to
+/// keep. A click that writes nothing returns `said` alone, and `refused: true` when it was refused
+/// rather than already so. Every word is `editor_core::pick`'s, which the native viewport calls.
+///
+/// # Safety
+///
+/// `ptr` must be valid for `len` bytes of UTF-8 JSON.
+#[no_mangle]
+pub unsafe extern "C" fn pantometry_point(ptr: *const u8, len: usize) -> *mut u8 {
+    let req: serde_json::Value = match serde_json::from_str(&borrow(ptr, len)) {
+        Ok(v) => v,
+        Err(e) => return give(serde_json::json!({ "error": e.to_string() }).to_string()),
+    };
+    let s = state();
+    let Some(path) = req.get("aim").and_then(|v| v.as_str()) else {
+        return give(serde_json::json!({ "error": "no entry is being pointed at" }).to_string());
+    };
+    let a = match aimed(s, path) {
+        Ok(a) => a,
+        Err(why) => return give(serde_json::json!({ "unaimed": why }).to_string()),
+    };
+    let Some(bounds) = bounds_of(s) else {
+        return give(
+            serde_json::json!({ "unaimed": editor_core::pick::no_grid(&a.target.name) })
+                .to_string(),
+        );
+    };
+    let aspect = req
+        .get("aspect")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .max(1e-6);
+    let (camera, framing) = camera_of(&req, bounds, aspect, false);
+    let point = |k: &str| {
+        let xy = req.get(k)?.as_array()?;
+        Some((xy.first()?.as_f64()?, xy.get(1)?.as_f64()?))
+    };
+    let ray = |(x, y): (f64, f64)| camera.ray(x, y, &framing, aspect);
+    let xy = |p: [f64; 3]| {
+        let q = camera.project(p, &framing, aspect);
+        [q.x, q.y]
+    };
+    let hit = point("at").and_then(|at| a.target.hit(&ray(at)));
+    let hint = editor_core::pick::hint(a.placing);
+    let what = editor_core::pick::named(&a.target.name, &a.key, a.index);
+    let wrote =
+        |result: Result<Option<(String, String)>, String>, note: Option<String>| match result {
+            Ok(Some((text, said))) => serde_json::json!({ "text": text, "said": said }),
+            Ok(None) => serde_json::json!({ "said": editor_core::pick::already(&what, note) }),
+            Err(why) => serde_json::json!({ "said": why, "refused": true }),
+        };
+    use editor_core::pick::Placing;
+    let out = match req.get("act").and_then(|v| v.as_str()).unwrap_or("hover") {
+        "hover" => match hit {
+            Some(h) => {
+                let [u, v] = a.target.on(h.face, a.target.cell_at(h.local));
+                let cell = a
+                    .target
+                    .patch_corners(h.face, ([u, v], [u + 1, v + 1]))
+                    .map(xy);
+                serde_json::json!({
+                    "over": a.target.readout(a.placing, &h), "cell": cell, "hint": hint,
+                })
+            }
+            None => serde_json::json!({ "hint": hint }),
+        },
+        "click" => match (hit, a.placing) {
+            (None, _) => serde_json::json!({ "said": editor_core::pick::missed(&a.target) }),
+            (Some(_), Placing::Cells) => {
+                serde_json::json!({ "said": editor_core::pick::cells_need_a_drag(&a.target) })
+            }
+            (Some(h), Placing::Face | Placing::FacePatch) => {
+                let set =
+                    editor_core::pick::set_face(&s.text, &a.target, &a.key, a.index, h.face, None);
+                // Read before the edit is taken in: the note is about the file as it stands when
+                // nothing is written.
+                let note = editor_core::pick::area_note(&s.text, &a.target, &a.key, a.index);
+                wrote(set, note)
+            }
+        },
+        act @ ("outline" | "drag") => {
+            // A box stays on the face it was begun on, so its end is the ray against that face's
+            // plane, held to the face: a pointer past the edge is the edge.
+            let end = hit.zip(point("to")).and_then(|(h, to)| {
+                let e =
+                    editor_core::pick::on_plane(a.target.extent, a.target.place, h.face, &ray(to))?;
+                Some((h, e))
+            });
+            match end {
+                None => serde_json::json!({ "said": editor_core::pick::missed(&a.target) }),
+                Some((h, e)) => {
+                    let patch = a.target.patch_across(h.face, h.local, e);
+                    if act == "outline" {
+                        serde_json::json!({
+                            "outline": a.target.patch_corners(h.face, patch).map(xy),
+                        })
+                    } else {
+                        let set = match a.placing {
+                            Placing::Face | Placing::FacePatch => editor_core::pick::set_face(
+                                &s.text,
+                                &a.target,
+                                &a.key,
+                                a.index,
+                                h.face,
+                                Some(patch),
+                            ),
+                            Placing::Cells => editor_core::pick::set_cells(
+                                &s.text, &a.target, &a.key, a.index, h.face, patch,
+                            ),
+                        };
+                        wrote(set, None)
+                    }
+                }
+            }
+        }
+        other => serde_json::json!({ "error": format!("no such act: {other}") }),
+    };
+    give(out.to_string())
 }
 
 /// A value on the run-wide scale as a CSS colour, for the shapes that are not fields.

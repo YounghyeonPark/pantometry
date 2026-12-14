@@ -3430,9 +3430,7 @@ impl App {
             ));
         }
         if !self.checked.targets.iter().any(|t| t.name == domain) {
-            return Some(format!(
-                "{domain} has no grid in the view to point at — the scene does not say where it is"
-            ));
+            return Some(editor_core::pick::no_grid(&domain));
         }
         None
     }
@@ -3455,13 +3453,14 @@ impl App {
                     // Read before the result is taken in: the note is about the file as it stands
                     // when nothing is written.
                     let note = editor_core::pick::area_note(&self.text, target, key, *index);
-                    self.picked(set, &format!("{} {key} {}", target.name, index + 1), note);
+                    self.picked(
+                        set,
+                        &editor_core::pick::named(&target.name, key, *index),
+                        note,
+                    );
                 }
                 Placing::Cells => {
-                    self.status = format!(
-                        "shift-drag across a face of {} to draw this box there",
-                        target.name
-                    );
+                    self.status = editor_core::pick::cells_need_a_drag(target);
                 }
             },
             crate::aim::Aim::Results(a) => match self.results.clicked(a, hit.local) {
@@ -3501,7 +3500,11 @@ impl App {
                         &self.text, target, key, *index, drag.face, patch,
                     ),
                 };
-                self.picked(set, &format!("{} {key} {}", target.name, index + 1), None);
+                self.picked(
+                    set,
+                    &editor_core::pick::named(&target.name, key, *index),
+                    None,
+                );
             }
             crate::aim::Aim::Results(a) => {
                 match self.results.dragged(a, drag.face, drag.start, drag.end) {
@@ -3525,9 +3528,7 @@ impl App {
     ) {
         match result {
             Ok(Some((text, said))) => self.splice_in(Ok(text), None, said),
-            Ok(None) => {
-                self.status = format!("{what} already says that{}", note.unwrap_or_default())
-            }
+            Ok(None) => self.status = editor_core::pick::already(what, note),
             Err(why) => self.status = why,
         }
     }
@@ -4649,10 +4650,7 @@ impl App {
                         crate::aim::Aim::Entry { target, .. } => {
                             consumed = true;
                             if h.is_none() {
-                                self.status = format!(
-                                    "that click missed {} — click one of its faces",
-                                    target.name
-                                );
+                                self.status = editor_core::pick::missed(target);
                             }
                         }
                         crate::aim::Aim::Results(_) => consumed = h.is_some(),

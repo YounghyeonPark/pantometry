@@ -444,12 +444,136 @@ ok('and a name outside it is refused',
        "initial_c": 20.0, "material": "unobtainium" }] }`).error);
 
 
+// --- pointing at the model ------------------------------------------------------------------------
+// Scene 25: a module of 8 x 8 x 8 cells of 1.5 mm, cooled on z-min, and a structure on the same
+// grid held on three faces. The arithmetic of a pick is `editor_core::pick`'s and is held in the
+// native editor's tests; what is new here is the boundary — the page's normalised pointer, the
+// camera the paint used, the text that comes back — so the claims are that a pointer lands where
+// the paint drew, and that what is written is what a cell count predicts.
+{
+  const scenes = join(here, '..', 'pantometry-world', 'scenes');
+  const module25 = readFileSync(join(scenes, '25-what-140-kelvin-does-to-the-solder.json'), 'utf8');
+  const checked = call(w.pantometry_check, module25);
+  ok('scene 25 checks for pointing', !checked.error, JSON.stringify(checked.error));
+  // Its entries that say where, read off the file: one cooled face, one heat source and three
+  // regions on the module, three held faces and three regions on the structure.
+  ok('and offers every entry that says where, in the file\'s order', JSON.stringify(
+    (checked.places || []).map(p => `${p.label}/${p.placing}`)) === JSON.stringify([
+    'module cooling 1/face-patch', 'module dissipation 1/cells', 'module regions 1/cells',
+    'module regions 2/cells', 'module regions 3/cells', 'stress held 1/face', 'stress held 2/face',
+    'stress held 3/face', 'stress regions 1/cells', 'stress regions 2/cells',
+    'stress regions 3/cells']), JSON.stringify(checked.places));
+
+  const COOLING = '/domains/module/cooling/0';
+  const cam = { azimuth: 0.7, elevation: 0.4, distance: 2.5, scale: 1, aspect: 1.6 };
+  const painted = call(w.pantometry_draw, JSON.stringify({ ...cam, fit: true, aim: COOLING }));
+  Object.assign(cam, painted.camera);
+  const aim = painted.aim || {};
+  const point = (req) => call(w.pantometry_point, JSON.stringify({ ...cam, ...req }));
+  ok('a paint with an aim names the faces toward the eye', (aim.faces || []).length === 3,
+     JSON.stringify(aim));
+  ok('and the pointer at each name is over that face', (aim.faces || []).every(([x, y, face]) =>
+    (point({ aim: COOLING, act: 'hover', at: [x, y] }).over || '').startsWith(face + ' · cell ')),
+     JSON.stringify((aim.faces || []).map(([x, y]) => point({ aim: COOLING, act: 'hover', at: [x, y] }).over)));
+  const zmin = (aim.faces || []).some(f => f[2] === 'z-min');
+  ok('the face the entry states is drawn on the model, filled where it faces the eye',
+     zmin && (aim.quads || []).length === 1 && aim.quads[0][1] === true && aim.quads[0][2] === false,
+     JSON.stringify(aim.quads));
+  // **The test of one camera.** The paint drew z-min's corners; a pointer a twentieth of the way
+  // in from each, toward the middle of the four, is in that corner's cell, which the grid says
+  // without the module: corners in the face's order (0,0), (8,0), (8,8), (0,8), so cells (0,0),
+  // (7,0), (7,7), (0,7). A twentieth of the face is 0.4 of a cell, so perspective cannot carry it
+  // into the next one. A point that framed the camera differently from the paint — an aspect of
+  // its own, a fit of its own — lands in another cell or off the face. The names above are at face
+  // centres and cannot tell: a face is large, and a wrong aspect landed on the same three.
+  const quad = aim.quads?.[0]?.[0] || [];
+  const mid = [0, 1].map(k => quad.reduce((a, c) => a + c[k], 0) / 4);
+  const corners = quad.map(c => point({
+    aim: COOLING, act: 'hover', at: [0, 1].map(k => 0.95 * c[k] + 0.05 * mid[k]),
+  }).over);
+  ok('a pointer just inside each drawn corner of z-min is in that corner\'s cell',
+     JSON.stringify(corners) === JSON.stringify(
+       ['z-min · cell 0, 0', 'z-min · cell 7, 0', 'z-min · cell 7, 7', 'z-min · cell 0, 7']),
+     JSON.stringify(corners));
+
+  const xmin = (aim.faces || []).find(f => f[2] === 'x-min');
+  const at = xmin ? [xmin[0], xmin[1]] : [0, 0];
+  const cooling = text => JSON.parse(text).domains.find(d => d.name === 'module').cooling[0];
+  // 64 cells of 1.5 mm on a face, every one solid: 64 x 2.25 mm^2.
+  const face_cm2 = 8 * 8 * 1.5 * 1.5 / 100;
+  const clicked = point({ aim: COOLING, act: 'click', at });
+  ok('a click on x-min sets the cooled face to it, with the whole face\'s area',
+     !!clicked.text && cooling(clicked.text).face === 'x-min'
+     && cooling(clicked.text).area_cm2 === face_cm2 && cooling(clicked.text).from === undefined,
+     JSON.stringify(clicked.said));
+  call(w.pantometry_check, clicked.text);
+  const again = point({ aim: COOLING, act: 'click', at });
+  ok('and a second click there writes nothing and says so',
+     again.text === undefined && (again.said || '').endsWith('already says that'),
+     JSON.stringify(again));
+  call(w.pantometry_check, module25);
+  const missed = point({ aim: COOLING, act: 'click', at: [0.99, 0.99] });
+  ok('a click beside the module says it missed, and writes nothing',
+     missed.text === undefined && missed.said === 'that click missed module — click one of its faces',
+     JSON.stringify(missed));
+
+  // A shift-drag let go where it began is the one cell under the pointer, which the readout names.
+  const under = (point({ aim: COOLING, act: 'hover', at }).over || '').match(/cell (\d+), (\d+)/);
+  const [u, v] = under ? [+under[1], +under[2]] : [-1, -1];
+  const shown = point({ aim: COOLING, act: 'outline', at, to: at });
+  ok('a drag being drawn is outlined and writes nothing',
+     (shown.outline || []).length === 4 && shown.text === undefined, JSON.stringify(shown));
+  const patch = point({ aim: COOLING, act: 'drag', at, to: at });
+  const p = patch.text ? cooling(patch.text) : {};
+  ok('let go, it is a patch of the one cell the readout named, with one cell\'s area',
+     p.face === 'x-min' && JSON.stringify(p.from) === JSON.stringify([u, v])
+     && JSON.stringify(p.to) === JSON.stringify([u + 1, v + 1]) && p.area_cm2 === 1.5 * 1.5 / 100,
+     `${JSON.stringify(p)} under cell ${u}, ${v}`);
+  // Dragged on, to where the readout names another cell, it spans both, inclusive, and its area is
+  // its cells' — so the drag's end is read, not only its start.
+  const to = [at[0] + 0.03, at[1] + 0.03];
+  const far = (point({ aim: COOLING, act: 'hover', at: to }).over || '').match(/^x-min · cell (\d+), (\d+)/);
+  const [s, t] = far ? [+far[1], +far[2]] : [-1, -1];
+  const wide = point({ aim: COOLING, act: 'drag', at, to });
+  const q = wide.text ? cooling(wide.text) : {};
+  const lo = [Math.min(u, s), Math.min(v, t)], hi = [Math.max(u, s) + 1, Math.max(v, t) + 1];
+  const cells = (hi[0] - lo[0]) * (hi[1] - lo[1]);
+  ok('dragged on to another cell, it spans both and the cells between, with their area',
+     cells > 1 && JSON.stringify(q.from) === JSON.stringify(lo) && JSON.stringify(q.to) === JSON.stringify(hi)
+     && Math.abs(q.area_cm2 - cells * 1.5 * 1.5 / 100) <= 1e-12 * cells,
+     `${JSON.stringify(q)}, readouts ${u},${v} and ${s},${t}`);
+
+  const HEAT = '/domains/module/dissipation/0';
+  const heatClick = point({ aim: HEAT, act: 'click', at });
+  ok('a click for a heat source asks for a drag and writes nothing',
+     heatClick.text === undefined
+     && heatClick.said === 'shift-drag across a face of module to draw this box there',
+     JSON.stringify(heatClick));
+  // On x-min the face's axes are j and k; the depth along i is the scene's own, 0..8.
+  const heat = point({ aim: HEAT, act: 'drag', at, to: at });
+  const h = heat.text ? JSON.parse(heat.text).domains.find(d => d.name === 'module').dissipation[0] : {};
+  ok('a drag for it sets the box\'s footprint and keeps its depth',
+     JSON.stringify(h.from) === JSON.stringify([0, u, v]) && JSON.stringify(h.to) === JSON.stringify([8, u + 1, v + 1]),
+     JSON.stringify(h));
+
+  // The structure's second held face is y-min; a held face is a whole face, so a patch is dropped.
+  const held = point({ aim: '/domains/stress/held/1', act: 'drag', at, to: [at[0] + 0.02, at[1]] });
+  const hf = held.text ? JSON.parse(held.text).domains.find(d => d.name === 'stress').held[1] : {};
+  ok('a drag for a held face sets the face and no patch', hf.face === 'x-min' && hf.from === undefined,
+     JSON.stringify({ said: held.said, entry: hf }));
+  const nowhere = point({ aim: '/domains/module/nothing/0', act: 'hover', at });
+  ok('a path that is no entry is refused by name',
+     (nowhere.unaimed || '').startsWith('/domains/module/nothing/0 is not an entry'),
+     JSON.stringify(nowhere));
+}
+
+
 // --- the page itself ------------------------------------------------------------------------------
 // Everything above drives the module and runs no line of the page. `pagetest.mjs` runs the page's
 // own script against this module, in a process of its own because it replaces globals the page
 // reads. It holds a count, and the count is pinned: a claim that stopped being reached would
 // otherwise leave "all held" true of fewer claims.
-const PAGE_CLAIMS = 22;
+const PAGE_CLAIMS = 34;
 const page = spawnSync(process.execPath, [join(here, 'pagetest.mjs')],
                        { encoding: 'utf8', timeout: 600000 });
 process.stdout.write((page.stdout || '') + (page.stderr || ''));

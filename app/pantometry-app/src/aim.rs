@@ -117,27 +117,14 @@ impl Aim {
         let Aim::Entry { target, .. } = self else {
             return None;
         };
-        let a = target.on(drag.face, target.cell_at(drag.start));
-        let b = target.on(drag.face, target.cell_at(drag.end));
-        Some(pick::patch_between(a, b))
+        Some(target.patch_across(drag.face, drag.start, drag.end))
     }
 
     /// What a click and a shift-drag would do here, for the readout's second line: the place a
     /// person looks when they want to know what the pointer is for.
     pub fn hint(&self) -> &'static str {
         match self {
-            Aim::Entry {
-                placing: Placing::FacePatch,
-                ..
-            } => "click: this face · shift-drag: a patch on it",
-            Aim::Entry {
-                placing: Placing::Face,
-                ..
-            } => "click: this face",
-            Aim::Entry {
-                placing: Placing::Cells,
-                ..
-            } => "shift-drag: the box's footprint here",
+            Aim::Entry { placing, .. } => pick::hint(*placing),
             Aim::Results(a) => match a.tab {
                 Tab::Point => "click: the probe here",
                 Tab::Slice => "click: the plane through here",
@@ -153,27 +140,7 @@ impl Aim {
         match self {
             Aim::Entry {
                 target, placing, ..
-            } => {
-                let c = target.cell_at(hit.local);
-                let [u, v] = target.on(hit.face, c);
-                // A void cell is the box's and not the part's: a face pointed at there is a face
-                // the part may not reach, which the area a click writes then says.
-                let void = if target.is_solid(c) { "" } else { " · void" };
-                match placing {
-                    Placing::Face | Placing::FacePatch => {
-                        format!("{} · cell {u}, {v}{void}", hit.face.spelled())
-                    }
-                    Placing::Cells => {
-                        format!(
-                            "{} · cell {}, {}, {}{void}",
-                            hit.face.spelled(),
-                            c[0],
-                            c[1],
-                            c[2]
-                        )
-                    }
-                }
-            }
+            } => target.readout(*placing, hit),
             Aim::Results(a) => {
                 let (unit, per) = a.unit;
                 // The panel's own spelling, so what the pointer is over reads the way the panel
@@ -193,7 +160,7 @@ impl Aim {
     /// The faces of the aimed-at domain that face the eye, each with its centre: where its name
     /// is written while an entry is being pointed.
     pub fn facing(&self, eye: [f64; 3]) -> Vec<(FaceSpec, [f64; 3])> {
-        facing(self.extent(), self.place(), eye)
+        pick::facing(self.extent(), self.place(), eye)
     }
 
     /// The four corners, in world metres, of what a drag would set: a patch of cells for an
@@ -223,31 +190,6 @@ impl Aim {
     }
 }
 
-/// The faces of a box that face the eye, each with its centre in world metres: those whose outward
-/// normal, turned into the world, points to the eye's side of the face.
-pub fn facing(e: [f64; 6], place: Placed, eye: [f64; 3]) -> Vec<(FaceSpec, [f64; 3])> {
-    let turn = Placed {
-        at_m: [0.0; 3],
-        turn: place.turn,
-    };
-    FaceSpec::ALL
-        .into_iter()
-        .filter_map(|face| {
-            let (axis, high) = face.normal();
-            let mut centre = [0.0; 3];
-            let mut normal = [0.0; 3];
-            for k in 0..3 {
-                centre[k] = 0.5 * (e[k] + e[k + 3]);
-            }
-            centre[axis] = if high { e[axis + 3] } else { e[axis] };
-            normal[axis] = if high { 1.0 } else { -1.0 };
-            let (c, n) = (place.apply(centre), turn.apply(normal));
-            let toward = (0..3).map(|k| n[k] * (eye[k] - c[k])).sum::<f64>();
-            (toward > 0.0).then_some((face, c))
-        })
-        .collect()
-}
-
 /// An axis's name, the results panel's spelling.
 fn post_axis(axis: usize) -> &'static str {
     editor_core::post::AXIS_NAMES[axis.min(2)]
@@ -267,7 +209,7 @@ pub fn draw_stated(
     match stated {
         Stated::Face { face, patch } => {
             let whole = target.whole(*face);
-            let front = facing(target.extent, target.place, eye)
+            let front = pick::facing(target.extent, target.place, eye)
                 .iter()
                 .any(|(f, _)| f == face);
             let fill = if front {

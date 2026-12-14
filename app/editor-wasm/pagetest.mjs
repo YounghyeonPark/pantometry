@@ -42,7 +42,7 @@ class El {
   append(...cs) { for (const c of cs) this.appendChild(c); }
   addEventListener(k, f) { (this.listeners[k] ||= []).push(f); }
   setPointerCapture() {} releasePointerCapture() {}
-  getBoundingClientRect() { return { width: 800, height: 500 }; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 500 }; }
   querySelectorAll(sel) {
     const cls = sel.replace('.', ''), out = [];
     const walk = e => { for (const c of e.children) { if (c.className === cls) out.push(c); walk(c); } };
@@ -113,8 +113,8 @@ console.log('the page itself, on a document that is not a browser');
 
 const html = readFileSync(pagePath, 'utf8');
 const open = '<script type="module">';
-const at = html.indexOf(open);
-const script = html.slice(at + open.length, html.indexOf('</script>', at));
+const start = html.indexOf(open);
+const script = html.slice(start + open.length, html.indexOf('</script>', start));
 await import('data:text/javascript,' + encodeURIComponent(script));
 
 // --- boot and the scene it opens with -------------------------------------------------------
@@ -185,6 +185,75 @@ chosen.onchange();
 ok('choosing its own again sends no choice', !('strip' in (sent[sent.length - 1].colour_by || {})),
    JSON.stringify(sent[sent.length - 1].colour_by));
 ok('and draws the nodes again', last().dots.length === ownDots, `${last().dots.length}`);
+
+// --- pointing at the model, on scene 25 -------------------------------------------------------
+// The canvas is 800 x 500 at one pixel per CSS pixel, so a point the module projected to (x, y)
+// is at client (400 + 400 x, 250 - 250 y): `draw`'s own mapping.
+const module25 = join(here, '..', 'pantometry-world', 'scenes', '25-what-140-kelvin-does-to-the-solder.json');
+const COOLING = '/domains/module/cooling/0';
+type(readFileSync(module25, 'utf8'));
+// Waited for by what only scene 25 offers: scene 38's held faces are in the menu already.
+ok('scene 25 checks', await until(() => !$('run').disabled
+   && $('aim').children[1]?.textContent === 'module cooling 1'), status());
+const aimPick = $('aim');
+ok('"point at" offers nothing first and then its 11 entries that say where',
+   aimPick.children.length === 12 && aimPick.children[0].textContent === 'nothing'
+   && aimPick.children[1].textContent === 'module cooling 1' && !aimPick.disabled,
+   aimPick.children.map(o => o.textContent).join(', '));
+aimPick.value = COOLING;
+aimPick.onchange();
+ok('choosing the cooled face sends it with the camera', sent[sent.length - 1].aim === COOLING,
+   JSON.stringify(sent[sent.length - 1].aim));
+ok('and the module names its faces to point at', (last().aim?.faces || []).length === 3,
+   JSON.stringify(last().aim));
+
+const fire = (kind, at, extra = {}) => {
+  for (const f of $('canvas').listeners[kind] || []) f({ clientX: at[0], clientY: at[1], pointerId: 1, shiftKey: false, ...extra });
+};
+const pixel = name => {
+  const f = (last().aim?.faces || []).find(g => g[2] === name);
+  return f ? [400 + 400 * f[0], 250 - 250 * f[1]] : [-1, -1];
+};
+const scene = () => JSON.parse($('text').value);
+const cooled = () => scene().domains.find(d => d.name === 'module').cooling[0];
+
+// A plain drag first, while the face is still z-min, and let go on x-min's name: were every press a
+// click, this one would write x-min. Afterwards it is too late to tell, since x-min is written.
+let at = pixel('x-min');
+const before = $('text').value, azimuth = sent[sent.length - 1].azimuth;
+fire('pointerdown', [at[0] - 40, at[1]]); fire('pointermove', at); fire('pointerup', at);
+ok('a plain drag turns the view and writes nothing',
+   $('text').value === before && cooled().face === 'z-min' && sent[sent.length - 1].azimuth !== azimuth,
+   `${cooled().face}; azimuth ${azimuth} -> ${sent[sent.length - 1].azimuth}`);
+
+at = pixel('x-min');
+fire('pointermove', at);
+ok('the pointer over x-min reads it, beside the pointer',
+   !$('pointer').hidden && $('pointer').textContent.startsWith('x-min · cell '), $('pointer').textContent);
+fire('pointerdown', at); fire('pointerup', at);
+ok('a click there makes the cooled face x-min in the scene\'s text', cooled().face === 'x-min',
+   JSON.stringify(cooled()));
+ok('and the status line says what was written', status().startsWith('module cooling 1: x-min'), status());
+ok('and the entry is still the one pointed at once the text is checked again',
+   await until(() => $('aim').value === COOLING && sent[sent.length - 1].aim === COOLING), $('aim').value);
+
+at = pixel('x-min');
+fire('pointermove', at);
+const under = $('pointer').textContent.match(/cell (\d+), (\d+)/);
+fire('pointerdown', at, { shiftKey: true }); fire('pointermove', at, { shiftKey: true });
+fire('pointerup', at, { shiftKey: true });
+const c = cooled();
+ok('a shift-drag let go where it began writes the one cell the readout named',
+   !!under && c.face === 'x-min' && JSON.stringify(c.from) === JSON.stringify([+under[1], +under[2]])
+   && JSON.stringify(c.to) === JSON.stringify([+under[1] + 1, +under[2] + 1]),
+   `${JSON.stringify(c)} under ${under?.[0]}`);
+
+aimPick.value = '';
+aimPick.onchange();
+ok('choosing nothing sends no aim', !('aim' in sent[sent.length - 1]), JSON.stringify(sent[sent.length - 1].aim));
+const still = $('text').value;
+fire('pointerdown', at); fire('pointerup', at);
+ok('and a click then writes nothing', $('text').value === still);
 
 console.log(failures ? `page: ${failures} of ${claims} failed` : `page: all ${claims} held`);
 process.exit(failures ? 1 : 0);

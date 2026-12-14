@@ -33,6 +33,8 @@
             border-radius:6px; padding:12px; overflow:auto; white-space:pre;
             font:11px/1.45 ui-monospace,monospace; display:none; }
   #report.open { display:block; }
+  #pointer { position:absolute; pointer-events:none; background:#0f1216ee; border:1px solid var(--line);
+             border-radius:3px; padding:3px 6px; white-space:pre; font:11px/1.45 ui-monospace,monospace; }
   input[type=range] { width:220px; }
   .sp { flex:1; }
 </style>
@@ -48,6 +50,7 @@
   <label><input id="deep" type="checkbox"> deep</label>
   <button id="fit">fit view</button>
   <label title="for a scene with nothing to place, whose canvas is its readings against time"><input id="log" type="checkbox"> log</label>
+  <label title="an entry that says where on its domain it is: click a face for it, shift-drag a patch or a box's footprint">point at <select id="aim" disabled></select></label>
   <span id="colouring" style="display:flex;gap:8px;align-items:center"></span>
   <span class="sp"></span>
   <button id="play">play</button>
@@ -64,6 +67,7 @@
       <div id="readings"></div>
     </div>
     <div id="report"></div>
+    <div id="pointer" hidden></div>
   </div>
 </main>
 
@@ -146,6 +150,10 @@ let frames = 0, playing = false, needsFit = true, lastDraw = null;
 // the camera; the module decides what a name means, and one that is not a field of the panel
 // draws the panel itself, so a choice carried into another scene is harmless.
 const colourBy = {};
+// The entry being pointed at, by its path in the scene — `/domains/module/cooling/0` — or null.
+// What it can be is the module's list, `places`, from the last check. `hover` is the cell under
+// the pointer and `outline` the patch a shift-drag is drawing, both as the module returned them.
+let aimPath = null, hover = null, outline = null;
 
 // --- drawing ---------------------------------------------------------------------------------
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -168,7 +176,7 @@ function draw() {
 
   const out = call(wasm.pantometry_draw, JSON.stringify({
     ...cam, aspect: w / Math.max(1, h), frame: +$('frame').value, fit: needsFit,
-    width: w, height: h, log: $('log').checked, colour_by: colourBy,
+    width: w, height: h, log: $('log').checked, colour_by: colourBy, aim: aimPath ?? undefined,
   }));
   showColouring(out.colourings || []);
   needsFit = false;
@@ -244,7 +252,34 @@ function draw() {
   ctx.textAlign = 'left';
   for (const [x, y, name] of out.labels) ctx.fillText(name, X(x) + 4, Y(y) - 4);
 
-  $('notes').textContent = (out.notes || []).join('\n');
+  // The entry being pointed at, over everything: what it states, the cell under the pointer, the
+  // patch a shift-drag is drawing, and the names of the faces a click can land on.
+  const aim = out.aim && !out.aim.unaimed ? out.aim : null;
+  if (aim) {
+    const poly = (pts, fill, stroke, width) => {
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y)));
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      ctx.strokeStyle = stroke; ctx.lineWidth = width * (devicePixelRatio || 1); ctx.stroke();
+    };
+    for (const [pts, filled, strong] of aim.quads) {
+      poly(pts, filled ? (strong ? 'rgba(255,190,60,0.43)' : 'rgba(255,190,60,0.16)') : null,
+           '#ffbe3c', strong ? 2 : 1.5);
+    }
+    for (const [x1, y1, x2, y2] of aim.edges) {
+      ctx.strokeStyle = '#ffbe3c'; ctx.lineWidth = 2 * (devicePixelRatio || 1);
+      ctx.beginPath(); ctx.moveTo(X(x1), Y(y1)); ctx.lineTo(X(x2), Y(y2)); ctx.stroke();
+    }
+    if (hover?.cell) poly(hover.cell, 'rgba(40,200,220,0.35)', '#28c8dc', 1.5);
+    if (outline) poly(outline, 'rgba(40,200,220,0.2)', '#28c8dc', 2);
+    ctx.fillStyle = '#ffbe3c';
+    ctx.textAlign = 'center';
+    for (const [x, y, name] of aim.faces) ctx.fillText(name, X(x), Y(y));
+  }
+
+  $('notes').textContent = [...(out.notes || []), ...(out.aim?.unaimed ? [out.aim.unaimed] : [])]
+    .join('\n');
   $('readings').textContent = (out.readings || [])
     .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
   $('clock').textContent = frames ? `t = ${out.t.toFixed(4)} s` : 't = —';
@@ -304,16 +339,100 @@ function wrap(text, x, y, max) {
 }
 
 // --- interaction -------------------------------------------------------------------------------
-let dragging = false, lastX = 0, lastY = 0;
-canvas.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener('pointerup', e => { dragging = false; canvas.releasePointerCapture(e.pointerId); });
-canvas.addEventListener('pointermove', e => {
-  if (!dragging) return;
-  cam.azimuth += (e.clientX - lastX) * 0.01;
-  cam.elevation = Math.max(-1.5, Math.min(1.5, cam.elevation + (e.clientY - lastY) * 0.01));
-  lastX = e.clientX; lastY = e.clientY;
+// A plain drag turns the view, as it always did. With an entry to point at, a press let go where it
+// was pressed is a click on the face under it, and a shift-drag draws on the face it began on: a
+// patch for a cooled face, the footprint of a heat source or a region.
+let dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0, drawingFrom = null;
+
+// The pointer in the projection's normalised units: the page's mapping in `draw`, read backwards.
+const ndc = e => {
+  const r = canvas.getBoundingClientRect();
+  return [((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2];
+};
+const point = (act, at, to) => call(wasm.pantometry_point, JSON.stringify({
+  ...cam, aspect: canvas.width / Math.max(1, canvas.height), aim: aimPath, act, at, to,
+}));
+// A pick's answer: the scene with the edit made goes in the box and is checked, which is what makes
+// it the module's; the sentence goes in the status line either way.
+function picked(out) {
+  if (out.error || out.unaimed) { status(out.error || out.unaimed, true); return; }
+  if (out.text !== undefined) { $('text').value = out.text; recheck(); }
+  status(out.said, !!out.refused);
+}
+function readout(e, out) {
+  const box = $('pointer');
+  box.hidden = !out?.over;
+  if (box.hidden) return;
+  box.textContent = `${out.over}\n${out.hint}`;
+  const r = canvas.getBoundingClientRect();
+  box.style.left = `${e.clientX - r.left + 12}px`;
+  box.style.top = `${e.clientY - r.top + 12}px`;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (aimPath && e.shiftKey) drawingFrom = ndc(e); else dragging = true;
+  downX = lastX = e.clientX; downY = lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointerup', e => {
+  if (drawingFrom) {
+    const out = point('drag', drawingFrom, ndc(e));
+    drawingFrom = null; outline = null;
+    picked(out);
+  } else if (dragging && aimPath && Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) < 4) {
+    picked(point('click', ndc(e)));
+  }
+  dragging = false;
+  canvas.releasePointerCapture(e.pointerId);
   draw();
 });
+canvas.addEventListener('pointermove', e => {
+  if (drawingFrom) {
+    outline = point('outline', drawingFrom, ndc(e)).outline || null;
+    hover = null;
+    draw();
+    return;
+  }
+  if (dragging) {
+    cam.azimuth += (e.clientX - lastX) * 0.01;
+    cam.elevation = Math.max(-1.5, Math.min(1.5, cam.elevation + (e.clientY - lastY) * 0.01));
+    lastX = e.clientX; lastY = e.clientY;
+    draw();
+    return;
+  }
+  if (!aimPath) return;
+  const out = point('hover', ndc(e));
+  hover = out.over ? out : null;
+  readout(e, out);
+  draw();
+});
+canvas.addEventListener('pointerleave', () => { hover = null; $('pointer').hidden = true; draw(); });
+
+// **point at**: the entries that say where, from the module's last check. Kept across a check when
+// the entry is still there, so editing a number does not drop what is being pointed at.
+let placesKey = '';
+function showPlaces(list) {
+  if (!list.some(p => p.path === aimPath)) aimPath = null;
+  const pick = $('aim');
+  const key = JSON.stringify(list.map(p => [p.path, p.label]));
+  if (key !== placesKey) {
+    placesKey = key;
+    pick.innerHTML = '';
+    for (const [value, text] of [['', 'nothing'], ...list.map(p => [p.path, p.label])]) {
+      const o = document.createElement('option');
+      o.value = value; o.textContent = text; o.selected = value === (aimPath ?? '');
+      pick.appendChild(o);
+    }
+  }
+  pick.value = aimPath ?? '';
+  pick.disabled = list.length === 0;
+}
+$('aim').onchange = () => {
+  aimPath = $('aim').value || null;
+  hover = null; outline = null; $('pointer').hidden = true;
+  draw();
+  if (aimPath) status(lastDraw?.aim?.unaimed ?? lastDraw?.aim?.hint ?? '', !!lastDraw?.aim?.unaimed);
+};
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   cam.distance = Math.max(1.2, Math.min(9.0, cam.distance * Math.pow(0.999, -e.deltaY * 3)));
@@ -325,6 +444,7 @@ let checkTimer = null;
 function recheck() {
   const out = call(wasm.pantometry_check, $('text').value);
   $('summary').textContent = out.summary || '';
+  showPlaces(out.places || []);
   const notes = out.notes || [];
   $('notes').textContent = notes.join('\n');
   if (out.error) { status(out.error, true); }

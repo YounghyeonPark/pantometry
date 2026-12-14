@@ -23,6 +23,20 @@ protects nothing.
 
 ### Added
 
+- **The browser editor points at the model.** The native view sets a cooled face, a held one, a
+  patch or a box's footprint by clicking the model since `0704d91`, which said its arithmetic
+  was `editor_core::pick`'s so the browser could make the same calls. It never did, and could
+  not have without a copy: the faces toward the eye, the readout, the hint, a drag's patch and
+  every status sentence lived in the native shell. They are `editor_core::pick`'s now and the
+  native shell calls them, its seven picking tests unchanged; `pick::places` lists what a shell
+  with no tree offers. The page has a **point at** menu; `pantometry_check` returns `places`,
+  `pantometry_draw` an `aim`, and `pantometry_point` answers a hover, a click, an outline and a
+  drag. Held on scene 25 in `selftest.mjs`: a pointer just inside each drawn corner of `z-min`
+  in that corner's cell, a click on `x-min` writing 64 × 2.25 mm² = 1.44 cm², a drag's patch the
+  cells the readouts named with their area, a heat source's footprint keeping its depth 0..8;
+  and in `pagetest.mjs` through the page's pointer events, 34 claims in all. 14 sabotages, each
+  failing the claims it names. The first sabotage of the camera changed an aspect only a fit
+  reads and passed every claim; the one that replaced it fails two.
 - **The browser page's own script runs in the app gate.** `editor-wasm/selftest.mjs` drove the
   module through its exports and ran no line of `site/index.html`, so the code that decides what
   the page asks for — the colour-by menu, the request carrying the choice, the slider, the run

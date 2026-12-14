@@ -386,7 +386,17 @@ readout gave.
   a patch of void but not a whole face of it. It refuses both now, and the scene's grid is the
   part's height; the CHANGELOG has what the answer moved by.
 
-Not yet: the browser editor's view does not point. A contact's plane between cells is not
+**And in the browser editor.** It has no model tree, so a **point at** menu offers what the tree
+would select: `pick::places`, every entry that says where, in the file's order. The rest is the
+native view's: the face names, the readout and hint, a click, a shift-drag, the status line, each
+a call into `editor_core::pick`, which is where `facing`, the readout, the hint and every sentence
+moved to from the native shell so there is one copy of each. The module frames the paint and the
+pointer through one function, and `selftest.mjs` holds that on scene 25: a pointer a twentieth of
+the way in from each corner of the drawn `z-min` is in that corner's cell. A first sabotage of
+that claim changed an aspect only a fit reads, and passed. Not in the browser: the results
+panel's probe, line, plane and box, since it has no results panel.
+
+Not yet: a contact's plane between cells is not
 something a click sets. A click on a domain the results panel is not reading selects it, and
 the probe takes a second click.
 
