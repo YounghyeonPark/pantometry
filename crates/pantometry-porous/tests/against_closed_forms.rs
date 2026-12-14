@@ -1518,3 +1518,86 @@ fn a_step_whose_own_solve_fails_says_so() {
     );
     assert!(!p.converged());
 }
+
+/// **A drive no pump gives is refused by name, before anything moves.** The flow is solved at one
+/// pascal and scaled, so the field converged whatever the drive was and nothing asked it. Measured
+/// before this, on this bed: at −9 bar, built so or set so, twenty steps of 0.1 ms answered `Ok`
+/// with the shot running backward, in through the outlet and out through the screen, `delivered`
+/// at −1.19e-7 kg; at `NaN`, `+∞` or `−∞` the first step panicked, "min > max, or either was NaN".
+///
+/// Refused at every one of those, built so and set so, with a step ten times the transport limit
+/// so that a refusal of the step would answer instead of the drive's if it came first; with no
+/// cell's temperature or extraction moved and nothing delivered. Not held there: the same bed set
+/// back to 9 bar steps and delivers. Zero, and minus zero, is a pump switched off, and steps with
+/// nothing flowing.
+#[test]
+fn a_drive_no_pump_gives_is_refused_by_name() {
+    let counts = (8, 6, 8);
+    let nine_bar = 9.0e5;
+    let t = Time::from_si(0.0);
+    let snapshot = |p: &Puck| {
+        let mut bits = Vec::new();
+        for k in 0..counts.2 {
+            for j in 0..counts.1 {
+                for i in 0..counts.0 {
+                    bits.push(p.temperature_at(i, j, k).to_si().to_bits());
+                    bits.push(p.extraction_at(i, j, k).to_bits());
+                }
+            }
+        }
+        bits
+    };
+    let long = Time::from_si(10.0 * bed(counts, 0.4, nine_bar).max_stable_dt(t).to_si());
+    for drive in [
+        -nine_bar,
+        -1e-300,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let built = bed(counts, 0.4, drive);
+        let mut set = bed(counts, 0.4, nine_bar);
+        set.set_drive(Pressure::from_si(drive));
+        for (how, mut p) in [("built", built), ("set", set)] {
+            let before = snapshot(&p);
+            let refused = p
+                .step(t, long, &mut Exchange::new())
+                .expect_err(&format!("a drive of {drive} Pa, {how}, was stepped"));
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "at puck: the drive must be finite and zero or more pascals: the bed is fed \
+                     at its inlet and drained at its outlet, and has no way to take liquid back \
+                     in through the outlet ({drive})"
+                ),
+                "{how}"
+            );
+            assert!(
+                snapshot(&p) == before,
+                "a drive of {drive} Pa, {how}, moved a cell"
+            );
+            assert_eq!(p.delivered().to_si(), 0.0, "{drive} Pa, {how}");
+            assert_eq!(p.delivered_solute().to_si(), 0.0, "{drive} Pa, {how}");
+
+            p.set_drive(Pressure::from_si(nine_bar));
+            let dt = Time::from_si(0.5 * p.max_stable_dt(t).to_si());
+            p.step(t, dt, &mut Exchange::new())
+                .unwrap_or_else(|e| panic!("set back to 9 bar from {drive} Pa, {how}: {e}"));
+            assert!(p.delivered().to_si() > 0.0, "{drive} Pa, {how}");
+        }
+    }
+    for drive in [0.0, -0.0] {
+        let mut p = bed(counts, 0.4, drive);
+        let dt = Time::from_si(0.5 * p.max_stable_dt(t).to_si());
+        for n in 0..4 {
+            p.step(
+                Time::from_si(n as f64 * dt.to_si()),
+                dt,
+                &mut Exchange::new(),
+            )
+            .unwrap_or_else(|e| panic!("step {n} at {drive:?} Pa refused: {e}"));
+            assert_eq!(p.flow_rate().to_si(), 0.0, "step {n} at {drive:?} Pa");
+            assert_eq!(p.delivered().to_si(), 0.0, "step {n} at {drive:?} Pa");
+        }
+    }
+}

@@ -1559,6 +1559,21 @@ protects nothing.
 
 ### Fixed
 
+- **A puck's pump could pull, or be no number, and the library stepped it** (`pantometry-porous`).
+  The scene format refuses a `bar` below zero, but the library's `Puck` took any drive, recorded
+  as found in passing with that change, below. Its flow is solved at one pascal and scaled, so the
+  field converged at every drive and nothing asked it. Measured before the change, on an 8×6×8 bed:
+  at −9 bar, built so or set by `set_drive`, twenty steps of 0.1 ms answered `Ok` with the shot
+  running backward and `delivered` at −1.19e-7 kg; at `NaN`, `+∞` or `−∞` the first step panicked,
+  "min > max, or either was NaN". `step` now refuses a drive that is not finite and zero or more,
+  first and by name, before anything moves. Held by a new test at −9 bar, −1e-300, `NaN`, `+∞`
+  and `−∞`, built and set, each with a step ten times the transport limit so that the step's own
+  refusal would answer if it came first: the exact words, no cell's temperature or extraction
+  moved, nothing delivered, and the bed set back to 9 bar stepping again; zero and minus zero step
+  with nothing flowing. 7 sabotages, each failing it: the check removed; a drive without limit,
+  or a rounding below zero, let through; zero or minus zero refused; the drive refused only after
+  the transport limit; and a pull set as a push.
+
 - **A sealed part below absolute zero was refused as its sinks taking more than reaches them**
   (`pantometry-thermal`). A part that loses nothing and whose sources and sinks do not cancel is
   refused before the solve, so one that reaches this refusal has its sink taking exactly what its

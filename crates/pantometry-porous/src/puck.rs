@@ -184,7 +184,8 @@ pub struct Basket {
     pub liquid: Liquid,
     /// What the basket is made of.
     pub wall: Substance,
-    /// The pressure held across the bed.
+    /// The pressure held across the bed: finite and zero or more, or the first step is refused —
+    /// see [`Puck::set_drive`].
     pub pressure: Pressure,
     /// The starting temperature of everything — bed, liquid and wall alike. Move the wall on its
     /// own with [`Puck::set_wall_temperature`].
@@ -325,6 +326,10 @@ impl Puck {
     /// nothing flowing, exactly. It still re-solves, as every mutator does: from a field that
     /// already answers the bed that is one residual and at most a few iterations, and after a step
     /// whose own solve failed it is what puts the field right.
+    ///
+    /// **A drive below zero, or not a number, is refused by [`step`](Domain::step)**, by name and
+    /// before anything moves; a pump that pulls would take liquid back in through the outlet,
+    /// which this bed has no way to do. Zero, and minus zero, is a pump switched off.
     pub fn set_drive(&mut self, p: Pressure) {
         self.drive = p.to_si();
         self.resolve();
@@ -1234,6 +1239,17 @@ impl Domain for Puck {
     /// at the end is refused after the step has moved the heat and the solute, which is the same
     /// as the run stopping there.
     fn step(&mut self, _t: Time, dt: Time, _bus: &mut Exchange) -> Result<(), Violation> {
+        // The drive, first: the field is solved at one pascal, so a drive no pump can give still
+        // leaves it converged, and nothing after this would ask.
+        if !(self.drive.is_finite() && self.drive >= 0.0) {
+            return Err(Violation::at(
+                self.name.clone(),
+                "the drive must be finite and zero or more pascals: the bed is fed at its inlet \
+                 and drained at its outlet, and has no way to take liquid back in through the \
+                 outlet",
+                self.drive,
+            ));
+        }
         if !self.converged {
             return Err(Violation::at(
                 self.name.clone(),
