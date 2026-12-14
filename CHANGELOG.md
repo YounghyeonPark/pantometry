@@ -1559,6 +1559,21 @@ protects nothing.
 
 ### Fixed
 
+- **`verify`'s arrival had no line for a bar, a lump or a network** (the app). It asked only
+  blocks, so a `Bar1D`, a `ThermalNetwork` or a `LumpedMass` said nothing, measured or not, in the
+  nine shipped scenes that have one. Each takes heat only over the bus and is now measured by a
+  block's rule on the watts it took in the last window: fed, it is named as fed unless its balance
+  is refused; not fed, it is measured against the balance it comes to with nothing arriving,
+  as the largest distance any of its temperatures has to go — a bar's mean, since it is insulated
+  at both ends, a lump's `equilibrium_rise` for no watts and a network's `steady_state` for none.
+  Scenes 04 and 05 read 0.0922 K and 0.0621 K still to come; 07, 10, 11, 12, 13, 14 and 17 are fed
+  to the end. Held to closed forms: an insulated bar's mean at `initial + Q/C` and its farthest
+  cell from it, a lump's rise above its room and a network's farthest node above its room, each to
+  1e-12 K or 1e-10 K, and 5 W fed in the last window to the running total's rounding over the
+  battery's own substep count. Not done: measuring a fed lump or network against its balance at
+  the last window's feed held, which scene 11's heater, dry at the end, and scene 13's winding,
+  heating with its own temperature, would both make a balance the run is not going to.
+
 - **`verify`'s yield finding called the free strain an upper bound, and it was none** (the app).
   An element's free strain over its yield strain was read as the most it could carry, and
   scene 25's solder was reported as "up to 5.20×". Its neighbours strain it further: read from the

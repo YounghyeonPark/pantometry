@@ -1165,6 +1165,11 @@ still fed over the bus was measured against a balance without its feed, which no
 for contains: one a 10 W heater had held at its balance read 50.59 K still to come, 100% of what it
 covered. Both are named now, with the refusal or the watts.
 
+And it asked only blocks: a bar, a lump or a network had no line, measured or not, in nine shipped
+scenes. Each takes heat only over the bus, so each is now measured by the same rule — named as fed
+while the bus still brings it heat, and otherwise against the balance it comes to with nothing
+arriving.
+
 ---
 
 ## 39. The elastic model knew where it stops applying, and nothing checked a scene against it

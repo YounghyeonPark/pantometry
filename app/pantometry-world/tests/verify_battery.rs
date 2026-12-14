@@ -1254,6 +1254,223 @@ fn a_block_fed_over_the_bus_is_not_measured_without_its_feed() {
     }
 }
 
+/// A bar, a lump and a network, each as a scene states it, after a heater: `{feeder}` is the
+/// heater's line and the domain takes what it pays.
+fn fed_by_a_heater(duration: f64, frames: usize, feeder: &str, domain: &str) -> Scene {
+    scene(&format!(
+        r#"{{
+  "title": "a domain a heater feeds over the bus",
+  "duration_s": {duration},
+  "frames": {frames},
+  "conservation_tolerance": 1e-9,
+  "domains": [
+    {feeder},
+    {domain}
+  ]
+}}"#
+    ))
+}
+
+/// The motor of `11-motor-thermal-network`: a winding, a stator and a housing, in a line, and
+/// only the housing in a room at 25 °C.
+const MOTOR: &str = r#"{ "kind": "network", "name": "motor", "absorbing": "winding",
+      "nodes": [
+        { "name": "winding", "material": "copper", "volume_cm3": 18.0,
+          "thickness_mm": 2.0, "initial_c": 25.0 },
+        { "name": "stator", "material": "electrical_steel", "volume_cm3": 140.0,
+          "thickness_mm": 8.0, "initial_c": 25.0 },
+        { "name": "housing", "material": "aluminium", "volume_cm3": 220.0,
+          "thickness_mm": 4.0, "initial_c": 25.0,
+          "loses_to": { "ambient_c": 25.0, "area_cm2": 420.0 } } ],
+      "links": [
+        { "from": "winding", "to": "stator", "w_per_k": 0.9 },
+        { "from": "stator", "to": "housing", "w_per_k": 2.4 } ] }"#;
+
+/// The one measured row of a battery, for a domain the test knows was measured.
+fn measured_row(b: &pantometry_world::verify::Battery, domain: &str) -> f64 {
+    assert!(b.base.unsettled.is_empty(), "{:?}", b.base.unsettled);
+    match b.base.arrival.as_slice() {
+        [(d, moved, _)] if d == domain => *moved,
+        other => panic!("{domain} should be measured, alone: {other:?}"),
+    }
+}
+
+/// **A bar, a lump and a network are measured, against the balance each comes to unfed.**
+///
+/// The arrival asked only blocks, and these three had no line at all, measured or not, though a
+/// network has a steady state of its own and a lump a balance in closed form. Each takes heat only
+/// over the bus, so each is measured by a block's rule once its feed has stopped, against a balance
+/// that is a closed form here:
+///
+/// - **a bar** is insulated at both ends, so with its heater spent it comes to its mean, and the
+///   mean is `initial + Q/C` for the `Q` the heater had: `04-heater-and-bar` as it ships, 6 J into
+///   20 mm of aluminium, spent at 3 s of 4. What it has still to come is its hottest or coldest
+///   cell's distance from that mean, read here off the run's own field panel;
+/// - **a lump** in still air comes to its room, so what it has to come is its rise;
+/// - **a network** whose every node reaches the room through the housing comes to the room, every
+///   node of it, so what it has to come is the farthest node's rise.
+///
+/// Each distance is held to `1e-12` K of the closed form, which is twenty ulps of the 400 K the
+/// temperatures are stored near and covers the two subtractions on each side; the network's to
+/// `1e-10` K, since its steady solve stops on a residual of `1e-12` W at the film of 0.42 W/K.
+#[test]
+fn a_bar_a_lump_and_a_network_are_measured_against_their_balance() {
+    // The bar. Its field is read off a second run of the same scene, `World::run`, whose loop is
+    // the battery's (see `run_measured`).
+    let bar_scene = fed_by_a_heater(
+        4.0,
+        9,
+        r#"{ "kind": "heater", "name": "element", "watts": 2.0, "reserve_j": 6.0 }"#,
+        r#"{ "kind": "bar", "name": "bar", "length_mm": 20.0, "cells": 61,
+      "area_mm2": 100.0, "initial_c": 20.0 }"#,
+    );
+    let b = verify(&bar_scene, false).expect("it runs");
+    let moved = measured_row(&b, "bar");
+    let frames = pantometry_world::World::build(bar_scene)
+        .expect("it builds")
+        .run()
+        .expect("it runs");
+    let panel = frames
+        .last()
+        .expect("a last frame")
+        .panels
+        .iter()
+        .find(|p| p.grid() == Some((61, 1, 1)))
+        .expect("the bar's field");
+    // A field is drawn in kelvin, where a reading is in celsius.
+    assert_eq!(panel.unit, "K", "the bar's field is in kelvin");
+    let field = panel.values().to_vec();
+    let mean = field.iter().sum::<f64>() / field.len() as f64;
+    let capacity = pantometry::core::Substance::aluminium_6061()
+        .heat_capacity(pantometry::units::Volume::from_si(20e-3 * 100e-6))
+        .expect("aluminium has a heat capacity")
+        .to_si();
+    let closed = 20.0 + 273.15 + 6.0 / capacity;
+    let farthest = field.iter().map(|t| (t - mean).abs()).fold(0.0, f64::max);
+    println!(
+        "  bar: mean {mean:.12} K against {closed:.12}; {moved:.12} K to come against {farthest:.12}"
+    );
+    assert!(
+        (mean - closed).abs() < 1e-10,
+        "the bar holds the heater's 6 J: {mean} K, not {closed}"
+    );
+    assert!(
+        farthest > 1e-3,
+        "the bar has evened out already: {farthest}"
+    );
+    assert!(
+        (moved - farthest).abs() < 1e-12,
+        "the bar comes to its mean, {farthest} K from its farthest cell, not {moved}"
+    );
+
+    // The lump: no feeder at all, cooling from 80 °C to a room at 25 °C.
+    let lump = verify(
+        &scene(
+            r#"{
+  "title": "a lump cooling",
+  "duration_s": 600.0,
+  "frames": 3,
+  "conservation_tolerance": 1e-9,
+  "domains": [
+    { "kind": "lump", "name": "lump", "volume_cm3": 50.0, "thickness_mm": 5.0,
+      "initial_c": 80.0, "ambient_c": 25.0, "area_cm2": 100.0 }
+  ]
+}"#,
+        ),
+        false,
+    )
+    .expect("it runs");
+    let moved = measured_row(&lump, "lump");
+    let now = lump
+        .base
+        .readings
+        .iter()
+        .find(|r| r.label == "temperature")
+        .expect("the lump's temperature")
+        .value;
+    println!("  lump: at {now:.12} C, {moved:.12} K to come");
+    assert!(now - 25.0 > 1.0, "the lump has arrived already: {now}");
+    assert!(
+        (moved - (now - 25.0)).abs() < 1e-12,
+        "the lump comes to its room, {} K away, not {moved}",
+        now - 25.0
+    );
+
+    // The network: a heater of 36 W spent at 100 s of 600, so the last window brings nothing.
+    let motor = verify(
+        &fed_by_a_heater(
+            600.0,
+            3,
+            r#"{ "kind": "heater", "name": "losses", "watts": 36.0, "reserve_j": 3600.0 }"#,
+            MOTOR,
+        ),
+        false,
+    )
+    .expect("it runs");
+    let moved = measured_row(&motor, "motor");
+    let farthest = motor
+        .base
+        .readings
+        .iter()
+        .filter(|r| r.domain == "motor" && r.unit == "C")
+        .map(|r| (r.value - 25.0).abs())
+        .fold(0.0, f64::max);
+    println!("  motor: {moved:.12} K to come against {farthest:.12}");
+    assert!(farthest > 1.0, "the motor has arrived already: {farthest}");
+    assert!(
+        (moved - farthest).abs() < 1e-10,
+        "the motor comes to its room, {farthest} K from its farthest node, not {moved}"
+    );
+}
+
+/// **And each is named as fed while the bus still brings it heat**, by the watts it took in the
+/// last window, which is a block's rule and the closed form of
+/// `a_block_fed_over_the_bus_is_not_measured_without_its_feed`: 10 W with 2500 J over three
+/// windows of 100 s is `(2500 − 10·200) / 100` = 5 W in the last.
+///
+/// The tolerance is earned from the run: each domain adds what it takes to a running total under
+/// 4096 J once a substep, at most half an ulp at that size, 2.3e-13 J, each time, and the feed is
+/// two reads of that total over 100 s. The substeps are the battery's own count.
+#[test]
+fn a_bar_a_lump_and_a_network_still_fed_are_named_as_fed() {
+    let heater = r#"{ "kind": "heater", "name": "element", "watts": 10.0, "reserve_j": 2500.0 }"#;
+    for (name, domain) in [
+        (
+            "bar",
+            r#"{ "kind": "bar", "name": "bar", "length_mm": 20.0, "cells": 4,
+      "area_mm2": 100.0, "initial_c": 20.0 }"#,
+        ),
+        (
+            "lump",
+            r#"{ "kind": "lump", "name": "lump", "volume_cm3": 50.0, "thickness_mm": 5.0,
+      "initial_c": 20.0, "ambient_c": 20.0, "area_cm2": 100.0 }"#,
+        ),
+        ("motor", MOTOR),
+    ] {
+        let b = verify(&fed_by_a_heater(300.0, 3, heater, domain), false).expect("it runs");
+        assert!(b.base.arrival.is_empty(), "{name}: {:?}", b.base.arrival);
+        let watts = match b.base.unsettled.as_slice() {
+            [(d, NotMeasured::FedOverTheBus { watts })] if d == name => *watts,
+            other => panic!("{name} should be named as fed over the bus: {other:?}"),
+        };
+        let substeps = b
+            .base
+            .stability
+            .iter()
+            .find(|(d, _, _)| d == name)
+            .map(|(_, _, n)| *n)
+            .expect("the domain's substeps");
+        let bound = (f64::from(substeps) + 2.0) * 2.3e-13 / 100.0;
+        println!("  {name}: fed at {watts:.15} W, {substeps} substeps, bound {bound:.2e} W");
+        assert!(
+            (watts - 5.0).abs() <= bound,
+            "{name}: the last window's feed is 5 W, not {watts} W"
+        );
+        let line = not_measured_line(&b.render(), name);
+        assert!(line.contains("fed over the bus"), "{line}");
+    }
+}
+
 /// **A body asked past the strain its material comes back from is a finding.**
 ///
 /// One is a **physical boundary and not a chosen threshold**, which is what makes this different

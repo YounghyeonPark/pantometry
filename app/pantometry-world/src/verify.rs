@@ -120,19 +120,22 @@ pub struct Measured {
     pub past_yield: Vec<(String, f64, [usize; 3])>,
     /// Each structure's fatigue reading, for a scene that asks for one. See [`World::fatigue`].
     pub fatigue: Vec<crate::Fatigue>,
-    /// How far short of its own steady state each thermal block stopped, as `(domain, kelvin,
-    /// the range its readings covered)`.
+    /// How far short of its own steady state each thermal domain stopped, as `(domain, kelvin,
+    /// the range its readings covered)`: a block, a cut block, a bar, a lump or a network.
     ///
     /// **"Did it arrive" was a judgement and this makes it a measurement.** A design answer is a
     /// steady-state answer, and the only way to know a run had reached one was to look at the last
     /// two frames and decide. `Solid3D::steady_state` solves the balance the march converges to —
     /// the same operator, not a second one — so the distance between them is a number. A cut
-    /// block, `"surface": "cut"`, is asked through `CutSolid::settle`, the same contract.
+    /// block, `"surface": "cut"`, is asked through `CutSolid::settle`, the same contract. A bar is
+    /// measured against its mean, a lump against `LumpedMass::equilibrium_rise` and a network
+    /// against `ThermalNetwork::steady_state`, each for no watts over the bus; these three had no
+    /// line at all, measured or not.
     ///
-    /// Empty for a block it could not measure, which is in [`unsettled`](Measured::unsettled)
+    /// Empty for a domain it could not measure, which is in [`unsettled`](Measured::unsettled)
     /// with the reason instead.
     pub arrival: Vec<(String, f64, f64)>,
-    /// Each thermal block the arrival **could not measure**, and why.
+    /// Each thermal domain the arrival **could not measure**, and why.
     ///
     /// These were dropped, every one, and a block with no balance and a balance the solve
     /// failed to find printed the same nothing: a row of 257 bodies each across a clearance
@@ -228,29 +231,34 @@ fn run_measured(scene: &Scene, files: &dyn Parts, arrival: bool) -> Result<Measu
     let mut worst_transfer: Option<Margin> = None;
     let mut worst_books: Option<Margin> = None;
 
-    // Each thermal block, and the watts it took off the bus over the latest window — the bus's
-    // own resolution, since an element pays a window's heat at once and a block takes it across
-    // its substeps. Read off the block by name rather than off a reading by its label.
+    // Each thermal domain that takes heat off the bus, and the watts it took over the latest
+    // window — the bus's own resolution, since an element pays a window's heat at once and a
+    // domain takes it across its substeps. Read off the domain by name rather than off a reading
+    // by its label. A bar, a lump and a network take heat only this way, so their feed is all
+    // that sets one that is still arriving apart from one that has arrived.
+    let taken_off_the_bus = |world: &World, n: &str| -> Option<f64> {
+        use pantometry::thermal::{Bar1D, LumpedMass, Solid3D, ThermalNetwork};
+        let sim = &world.sim;
+        sim.domain_as::<Solid3D>(n)
+            .map(|d| d.absorbed_energy())
+            .or_else(|| sim.domain_as::<Bar1D>(n).map(|d| d.absorbed_energy()))
+            .or_else(|| sim.domain_as::<LumpedMass>(n).map(|d| d.absorbed_energy()))
+            .or_else(|| {
+                sim.domain_as::<ThermalNetwork>(n)
+                    .map(|d| d.absorbed_energy())
+            })
+            .map(|e| e.to_si())
+    };
     let blocks: Vec<String> = world
         .sim
         .domains()
         .map(|d| d.name().to_string())
-        .filter(|n| {
-            world
-                .sim
-                .domain_as::<pantometry::thermal::Solid3D>(n)
-                .is_some()
-        })
+        .filter(|n| taken_off_the_bus(&world, n).is_some())
         .collect();
     let absorbed = |world: &World| -> Vec<f64> {
         blocks
             .iter()
-            .map(|n| {
-                world
-                    .sim
-                    .domain_as::<pantometry::thermal::Solid3D>(n)
-                    .map_or(0.0, |b| b.absorbed_energy().to_si())
-            })
+            .map(|n| taken_off_the_bus(world, n).unwrap_or(0.0))
             .collect()
     };
     let mut feed: BTreeMap<String, f64> = BTreeMap::new();
@@ -529,8 +537,9 @@ impl std::fmt::Display for NotMeasured {
     }
 }
 
-/// How far short of its own steady state each thermal block stopped, in kelvin, and each block
-/// that could not be measured with why.
+/// How far short of its own steady state each thermal domain stopped, in kelvin, and each one
+/// that could not be measured with why. A bar, a lump and a network are measured by
+/// [`distance_to_unfed_balance`] and by the same rule as a block, on their feed.
 ///
 /// Solves each block where it stands and reports how far the solve had to move it. A block that
 /// arrived moves by nothing; one stopped halfway moves by what is left. An insulated block is
@@ -585,25 +594,86 @@ fn how_far_from_settled(
             }
             continue;
         }
-        let Some(block) = world
+        let fed = feed.get(&name).copied().filter(|watts| *watts != 0.0);
+        if let Some(block) = world
             .simulation_mut()
             .domain_as_mut::<pantometry::thermal::Solid3D>(&name)
-        else {
+        {
+            match fed {
+                // Asked anyway, and only asked: a fed block is not moved to a balance that is not
+                // its.
+                Some(watts) => match block.steady_state() {
+                    Ok(_) => unmeasured.push((name, NotMeasured::FedOverTheBus { watts })),
+                    Err(refusal) => unmeasured.push((name, refused(refusal))),
+                },
+                None => match block.settle() {
+                    Ok(moved) => out.push((name, moved, travel)),
+                    Err(refusal) => unmeasured.push((name, refused(refusal))),
+                },
+            }
+            continue;
+        }
+        // A bar, a lump and a network, asked the same question by the same rule, and none of them
+        // moved: what each is solved for is a balance with nothing arriving over the bus, which is
+        // the only heat any of them takes. They had no line at all, measured or not, though a
+        // network has a steady state of its own and a lump a balance in closed form.
+        let Some(distance) = distance_to_unfed_balance(world.simulation(), &name) else {
             continue;
         };
-        match feed.get(&name).copied().filter(|watts| *watts != 0.0) {
-            // Asked anyway, and only asked: a fed block is not moved to a balance that is not its.
-            Some(watts) => match block.steady_state() {
-                Ok(_) => unmeasured.push((name, NotMeasured::FedOverTheBus { watts })),
-                Err(refusal) => unmeasured.push((name, refused(refusal))),
-            },
-            None => match block.settle() {
-                Ok(moved) => out.push((name, moved, travel)),
-                Err(refusal) => unmeasured.push((name, refused(refusal))),
-            },
+        match (distance, fed) {
+            (Err(refusal), _) => unmeasured.push((name, refused(refusal))),
+            (Ok(_), Some(watts)) => unmeasured.push((name, NotMeasured::FedOverTheBus { watts })),
+            (Ok(moved), None) => out.push((name, moved, travel)),
         }
     }
     (out, unmeasured)
+}
+
+/// How far a bar, a lump or a network stands from the balance it comes to with nothing arriving
+/// over the bus, in kelvin as the largest distance any of its temperatures has to go; or `None`
+/// for a domain that is none of the three.
+///
+/// - **A bar** is insulated at both ends and its cells hold heat alike, so its balance is every
+///   cell at its mean: what the march conserves is the heat, and the heat of equal cells is their
+///   sum.
+/// - **A lump** settles to the rise [`LumpedMass::equilibrium_rise`] gives for no watts: none above
+///   its room where anything carries heat to it, and the rise it has where nothing does.
+/// - **A network** settles where [`ThermalNetwork::steady_state`] puts it for no watts, which
+///   refuses a part with no path to a room by name.
+///
+/// [`LumpedMass::equilibrium_rise`]: pantometry::thermal::LumpedMass::equilibrium_rise
+/// [`ThermalNetwork::steady_state`]: pantometry::thermal::ThermalNetwork::steady_state
+fn distance_to_unfed_balance(
+    sim: &Simulation,
+    name: &str,
+) -> Option<Result<f64, pantometry::core::Violation>> {
+    use pantometry::thermal::{Bar1D, LumpedMass, ThermalNetwork};
+    // A comparison that fails on a `NaN` keeps the larger, so a `NaN` distance is not dropped.
+    let farther = |a: f64, b: f64| if b > a || b.is_nan() { b } else { a };
+    if let Some(bar) = sim.domain_as::<Bar1D>(name) {
+        let mean = bar.mean_temperature().to_si();
+        let moved = (0..bar.cell_count())
+            .map(|i| (bar.temperature_at(i).to_si() - mean).abs())
+            .fold(0.0, farther);
+        return Some(Ok(moved));
+    }
+    if let Some(lump) = sim.domain_as::<LumpedMass>(name) {
+        return Some(
+            lump.equilibrium_rise(Power::w(0.0))
+                .map(|settled| (lump.rise().to_si() - settled.to_si()).abs()),
+        );
+    }
+    if let Some(network) = sim.domain_as::<ThermalNetwork>(name) {
+        return Some(network.steady_state(Power::w(0.0)).map(|settled| {
+            network
+                .handles()
+                .map(|(node, _)| {
+                    (network.temperature(node).to_si() - settled.temperature(node).to_si()).abs()
+                })
+                .fold(0.0, farther)
+        }));
+    }
+    None
 }
 
 /// Public because `every_scene_that_ships_runs_and_says_something_true` pins the set of shipped
