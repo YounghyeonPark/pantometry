@@ -43,6 +43,20 @@ struct State {
     /// CAD the page has handed over, by the name the scene will use for it. There is no
     /// filesystem here, so this is the only place a part's bytes can live.
     files: editor_core::Uploaded,
+    /// The sweep last started, run a value at a time by [`pantometry_sweep`].
+    sweep: Option<Sweep>,
+}
+
+/// A sweep in this page: the scene and the files as they were when it started, so the table is of
+/// the sweep that ran rather than of whatever the text box says by the time a value comes back.
+struct Sweep {
+    text: String,
+    files: editor_core::Uploaded,
+    parameter: editor_core::sweep::Parameter,
+    values: Vec<f64>,
+    points: Vec<editor_core::sweep::Point>,
+    /// Stop was asked for: no further value runs.
+    stopped: bool,
 }
 
 static mut STATE: Option<State> = None;
@@ -62,6 +76,7 @@ fn state() -> &'static mut State {
                 run: None,
                 text: String::new(),
                 files: editor_core::Uploaded::new(),
+                sweep: None,
             });
         }
         STATE.as_mut().expect("just set")
@@ -381,34 +396,6 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
             )?;
             Some((run, d))
         }) {
-            let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-            let strokes: Vec<serde_json::Value> = d
-                .strokes
-                .iter()
-                .map(|s| serde_json::json!([s.points, hex(s.colour), s.width]))
-                .collect();
-            let discs: Vec<serde_json::Value> = d
-                .discs
-                .iter()
-                .map(|c| serde_json::json!([c.centre, c.radius, c.fill.map(hex), hex(c.outline)]))
-                .collect();
-            let texts: Vec<serde_json::Value> = d
-                .texts
-                .iter()
-                .map(|t| {
-                    let anchor = match t.anchor {
-                        editor_core::chart::Anchor::Left => "left",
-                        editor_core::chart::Anchor::Right => "right",
-                        editor_core::chart::Anchor::Top => "top",
-                        editor_core::chart::Anchor::TopLeft => "top-left",
-                        editor_core::chart::Anchor::TopRight => "top-right",
-                        editor_core::chart::Anchor::Bottom => "bottom",
-                        editor_core::chart::Anchor::BottomLeft => "bottom-left",
-                        editor_core::chart::Anchor::BottomRight => "bottom-right",
-                    };
-                    serde_json::json!([t.at, t.text, anchor, hex(t.colour)])
-                })
-                .collect();
             // The frame's readings too, for the page's readings pane: the chart is the history
             // and the pane is the value at the cursor.
             let frame = run.frames.get(frame_index);
@@ -427,7 +414,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                 .unwrap_or_default();
             return give(
                 serde_json::json!({
-                    "chart": { "strokes": strokes, "discs": discs, "texts": texts },
+                    "chart": drawing(&d),
                     "readings": readings,
                     "t": frame.map_or(0.0, |f| f.t),
                 })
@@ -925,6 +912,255 @@ pub unsafe extern "C" fn pantometry_point(ptr: *const u8, len: usize) -> *mut u8
             }
         }
         other => serde_json::json!({ "error": format!("no such act: {other}") }),
+    };
+    give(out.to_string())
+}
+
+/// A chart or a diagram as the page paints it: `strokes` as `[points, colour, width]`, `discs` as
+/// `[centre, radius, fill, outline]` and `texts` as `[at, text, anchor, colour]`, in the drawing's
+/// own pixels and painting order.
+fn drawing(d: &editor_core::chart::Drawing) -> serde_json::Value {
+    use editor_core::chart::Anchor;
+    let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+    let strokes: Vec<serde_json::Value> = d
+        .strokes
+        .iter()
+        .map(|s| serde_json::json!([s.points, hex(s.colour), s.width]))
+        .collect();
+    let discs: Vec<serde_json::Value> = d
+        .discs
+        .iter()
+        .map(|c| serde_json::json!([c.centre, c.radius, c.fill.map(hex), hex(c.outline)]))
+        .collect();
+    let texts: Vec<serde_json::Value> = d
+        .texts
+        .iter()
+        .map(|t| {
+            let anchor = match t.anchor {
+                Anchor::Left => "left",
+                Anchor::Right => "right",
+                Anchor::Top => "top",
+                Anchor::TopLeft => "top-left",
+                Anchor::TopRight => "top-right",
+                Anchor::Bottom => "bottom",
+                Anchor::BottomLeft => "bottom-left",
+                Anchor::BottomRight => "bottom-right",
+            };
+            serde_json::json!([t.at, t.text, anchor, hex(t.colour)])
+        })
+        .collect();
+    serde_json::json!({ "strokes": strokes, "discs": discs, "texts": texts })
+}
+
+/// **A parametric sweep, a value at a time.** One number of the scene, a run per value, and the
+/// readings of each run's last frame against it — `editor_core::sweep`, which the native window
+/// and `pantometry sweep` call too.
+///
+/// A page has one thread and a run blocks it, so the module does not loop: `start` keeps the
+/// sweep, each `step` runs one value and returns, and the page asks for the next after it has
+/// painted. That is what lets it show `2 of 5` and offer a Stop that takes effect between values,
+/// as the native window's background thread does.
+///
+/// Takes `{act, …}`:
+/// - `list` — `{parameters, chosen, now, range}`: every number the scene last checked states, the
+///   one to offer (`pointer` while it is still there), what it is now, and the range to start it
+///   at, `{from, to, count}`.
+/// - `values` with `{pointer, from, to, count, log, listed}` — `{values, said}`, what a sweep
+///   would run, or `{error}`.
+/// - `start`, the same — `{label, asked, said}`, or `{error}` and the last sweep kept. The scene
+///   and the uploaded files are taken as they are now.
+/// - `step` — `{ran, asked, done, value, refused}` after running the next value, or `{done}`
+///   when there is none.
+/// - `stop` — no further value runs; `{ran, asked, ended}`.
+/// - `view` with `{column, width, height}` — the sweep that ran: `{label, unit, asked, ran,
+///   running, ended, columns, pick, reported, untabulated, rows, chart, nothing}`, the rows as
+///   `[value, what it read, refused]` and the chart in the page's pixels.
+/// - `csv` — `{csv, name}`, the table as `pantometry sweep` writes it.
+///
+/// **A run that panics stops the sweep here.** The native sweep catches a panic and keeps it as
+/// that value's answer; `wasm32-unknown-unknown` aborts on one instead, and the module traps.
+///
+/// # Safety
+///
+/// `ptr` must be valid for `len` bytes of UTF-8 JSON.
+#[no_mangle]
+pub unsafe extern "C" fn pantometry_sweep(ptr: *const u8, len: usize) -> *mut u8 {
+    use editor_core::sweep;
+    let req: serde_json::Value = match serde_json::from_str(&borrow(ptr, len)) {
+        Ok(v) => v,
+        Err(e) => return give(serde_json::json!({ "error": e.to_string() }).to_string()),
+    };
+    let text_of = |k: &str| {
+        req.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let num = |k: &str, d: f64| req.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+    let s = state();
+    let act = text_of("act");
+    // The values a request asks for, by the window's own reading of its inputs.
+    let wanted = |s: &State| -> Result<(sweep::Parameter, Vec<f64>), String> {
+        let pointer = text_of("pointer");
+        let p = sweep::parameters(&s.text)
+            .into_iter()
+            .find(|p| p.pointer == pointer)
+            .ok_or_else(|| format!("the scene states no number at {pointer:?} to sweep"))?;
+        let values = sweep::wanted(
+            &s.text,
+            &p,
+            num("from", f64::NAN),
+            num("to", f64::NAN),
+            num("count", 0.0).max(0.0) as usize,
+            req.get("log").and_then(|v| v.as_bool()).unwrap_or(false),
+            &text_of("listed"),
+        )?;
+        Ok((p, values))
+    };
+    let out = match act.as_str() {
+        "list" => {
+            let params = sweep::parameters(&s.text);
+            let pointer = text_of("pointer");
+            let chosen = sweep::chosen(&params, Some(pointer.as_str()).filter(|p| !p.is_empty()));
+            let listed: Vec<serde_json::Value> = params
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "pointer": p.pointer, "label": p.label, "unit": p.unit,
+                        "now": p.now, "integral": p.integral,
+                    })
+                })
+                .collect();
+            match chosen {
+                Some(c) => {
+                    let (from, to, count) = sweep::range_for(c);
+                    serde_json::json!({
+                        "parameters": listed,
+                        "chosen": c.pointer,
+                        "now": format!("now {} {}", editor_core::short(c.now), c.unit).trim_end(),
+                        "range": { "from": from, "to": to, "count": count },
+                    })
+                }
+                None => serde_json::json!({
+                    "parameters": listed,
+                    "chosen": null,
+                    "nothing": "this scene states no number to sweep — it has to parse first",
+                }),
+            }
+        }
+        "values" => match wanted(s) {
+            Ok((p, v)) => serde_json::json!({ "values": v, "said": sweep::preview(&v, p.unit) }),
+            Err(e) => serde_json::json!({ "error": e }),
+        },
+        "start" => match wanted(s) {
+            Ok((p, values)) => {
+                let said = sweep::preview(&values, p.unit);
+                let out = serde_json::json!({
+                    "label": p.label, "asked": values.len(), "said": said,
+                });
+                s.sweep = Some(Sweep {
+                    text: s.text.clone(),
+                    files: s.files.clone(),
+                    parameter: p,
+                    values,
+                    points: Vec::new(),
+                    stopped: false,
+                });
+                out
+            }
+            Err(e) => serde_json::json!({ "error": e }),
+        },
+        "step" => match s.sweep.as_mut() {
+            None => serde_json::json!({ "error": "no sweep has started" }),
+            Some(w) => {
+                let k = w.points.len();
+                match w.values.get(k).copied().filter(|_| !w.stopped) {
+                    None => serde_json::json!({
+                        "done": true, "ran": k, "asked": w.values.len(),
+                    }),
+                    Some(v) => {
+                        let p = sweep::run_point(&w.text, &w.parameter.pointer, v, &w.files);
+                        let refused = p.error.clone();
+                        w.points.push(p);
+                        serde_json::json!({
+                            "ran": k + 1, "asked": w.values.len(),
+                            "done": k + 1 == w.values.len(), "value": v, "refused": refused,
+                        })
+                    }
+                }
+            }
+        },
+        "stop" => match s.sweep.as_mut() {
+            None => serde_json::json!({ "error": "no sweep has started" }),
+            Some(w) => {
+                w.stopped = true;
+                serde_json::json!({
+                    "ran": w.points.len(), "asked": w.values.len(),
+                    "ended": sweep::ended(&w.points, w.values.len()),
+                })
+            }
+        },
+        "view" => match s.sweep.as_ref() {
+            None => {
+                serde_json::json!({ "none": "no sweep yet: choose a value and a range, and run it" })
+            }
+            Some(w) => {
+                let p = &w.parameter;
+                let cols = sweep::columns(&w.points);
+                let ran_ok = sweep::ran(&w.points);
+                let pick = req
+                    .get("column")
+                    .and_then(|v| v.as_u64())
+                    .map(|k| k as usize)
+                    .filter(|k| *k < cols.len())
+                    .or_else(|| sweep::moving(&w.points, &cols))
+                    .unwrap_or(0);
+                let running = !w.stopped && w.points.len() < w.values.len();
+                let rows: Vec<serde_json::Value> = w
+                    .points
+                    .iter()
+                    .map(|q| {
+                        let (said, refused) = match (&q.error, sweep::at(q, &cols, pick)) {
+                            (Some(e), _) => (format!("refused: {e}"), true),
+                            (None, Some(v)) => (editor_core::magnitude(v), false),
+                            (None, None) => ("not reported at this value".to_string(), false),
+                        };
+                        serde_json::json!([editor_core::short(q.value), said, refused])
+                    })
+                    .collect();
+                let chart = sweep::chart(p, &w.points, pick)
+                    .map(|c| drawing(&c.draw(num("width", 560.0), num("height", 240.0), None)));
+                let nothing = (chart.is_none() && !cols.is_empty())
+                    .then_some("nothing to chart: no value reported this reading");
+                serde_json::json!({
+                    "label": p.label,
+                    "unit": p.unit,
+                    "asked": w.values.len(),
+                    "ran": w.points.len(),
+                    "running": running,
+                    "ended": (!running).then(|| sweep::ended(&w.points, w.values.len())),
+                    "columns": cols.iter().map(|c| c.name()).collect::<Vec<_>>(),
+                    "pick": pick,
+                    "reported": cols.get(pick).filter(|c| c.reported < ran_ok)
+                        .map(|c| format!("reported by {} of {ran_ok}", c.reported)),
+                    "untabulated": sweep::untabulated(&w.points, &p.label),
+                    "head": if p.unit.is_empty() { p.label.clone() } else { format!("{} / {}", p.label, p.unit) },
+                    "rows": rows,
+                    "chart": chart,
+                    "nothing": nothing,
+                })
+            }
+        },
+        "csv" => match s.sweep.as_ref() {
+            None => serde_json::json!({ "error": "no sweep has run" }),
+            Some(w) => serde_json::json!({
+                "csv": sweep::csv(&w.parameter.label, &w.points),
+                "name": format!("sweep-{}.csv", w.parameter.label),
+            }),
+        },
+        other => serde_json::json!({
+            "error": format!("{other:?} is not something a sweep does: list, values, start, step, stop, view or csv")
+        }),
     };
     give(out.to_string())
 }

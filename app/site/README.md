@@ -17,6 +17,13 @@ the entry's `face`; a shift-drag draws a patch on a cooled face, or a heat sourc
 region's footprint, keeping its depth; a plain drag still turns the view. The edit is written
 into the text on the left and checked, so it can be read, kept or typed over like any other.
 
+**sweep** opens a panel under the page: one number of the scene, a range for it or values written
+out, a run per value, and the table and a chart of one reading against the value, filling in as
+each run lands. It is the native editor's Run → Sweep a value… and `pantometry sweep`, through the
+same `editor_core::sweep`, and **save CSV** writes what the CLI writes. Stop takes effect between
+values. The table is of the sweep that ran: the scene is kept as it was when the sweep started, so
+editing the text while it runs, or choosing another value, does not relabel what is there.
+
 ## CAD
 
 **add CAD**, or drop the files on the window. A `.json` dropped here is a scene and anything else
@@ -105,7 +112,8 @@ only as large as the page touches, and reads every draw request and answer at th
 boundary. It boots, runs the opening block, is refused a scene that does not parse, runs scene
 38 and colours its strip by its stress from the menu and back, then opens scene 25, points at its
 cooled face and sets it by a click and a patch by a shift-drag, with a plain drag between that
-turns the view and writes nothing — 34 claims, a count `selftest.mjs` pins so a claim that
+turns the view and writes nothing, then sweeps scene 28's width from the panel, chooses a reading,
+saves the CSV and stops a sweep of twenty after two — 50 claims, a count `selftest.mjs` pins so a claim that
 stopped being reached fails it. Layout and paint it cannot see: the document
 discards them, and a claim here is about what the page sent and what it built.
 

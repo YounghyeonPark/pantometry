@@ -567,13 +567,162 @@ ok('and a name outside it is refused',
      JSON.stringify(nowhere));
 }
 
+// --- a sweep, a value at a time ---------------------------------------------------------------------
+// Scene 28 is an electron in the third state of a hard-walled well of 200 points, and its energy is
+// the discrete Hamiltonian's eigenvalue, (2ħ²/m·dx²)·sin²(3π/2(N+1)) with dx = width/(N+1): so a
+// sweep of the width has an answer at every value that is written here from the constants, and a
+// sweep that ran the wrong text, edited the wrong number or read the wrong frame misses it.
+console.log('\nsweeping a value, a run at a time');
+{
+  const scenes = join(here, '..', 'pantometry-world', 'scenes');
+  const WELL = readFileSync(join(scenes, '28-an-eigenstate-that-does-not-move.json'), 'utf8');
+  const sweep = o => call(w.pantometry_sweep, JSON.stringify(o));
+  const level = (widthNm, cells) => {
+    const HBAR = 1.054571817e-34, ELECTRON_KG = 9.1093837015e-31;
+    const dx = widthNm * 1e-9 / (cells + 1);
+    const s = Math.sin(3 * Math.PI / (2 * (cells + 1)));
+    return 2 * HBAR * HBAR / (ELECTRON_KG * dx * dx) * s * s;
+  };
+  // The CSV, as `pantometry sweep` writes it: every number at full precision.
+  const table = () => sweep({ act: 'csv' }).csv.trim().split('\n').map(l => l.split(','));
+
+  call(w.pantometry_check, WELL);
+  const list = sweep({ act: 'list' });
+  ok("the numbers offered are the settings form's, the scene's own first",
+     JSON.stringify(list.parameters.map(p => p.label)) === JSON.stringify([
+       'conservation_tolerance', 'duration_s', 'frames', 'particle.cells',
+       'particle.start.eigenstate', 'particle.width_nm']),
+     JSON.stringify(list.parameters.map(p => p.label)));
+  ok('it opens on the first number a domain states, a count, at the next four whole numbers',
+     list.chosen === '/domains/0/cells' && list.now === 'now 200'
+       && JSON.stringify(list.range) === JSON.stringify({ count: 5, from: 200, to: 204 }),
+     JSON.stringify({ chosen: list.chosen, now: list.now, range: list.range }));
+  const width = list.parameters.find(p => p.label === 'particle.width_nm');
+  const chose = sweep({ act: 'list', pointer: width.pointer });
+  ok('choosing the width starts it at half to twice, five values',
+     chose.chosen === width.pointer && chose.now === 'now 10 nm'
+       && JSON.stringify(chose.range) === JSON.stringify({ count: 5, from: 5, to: 20 }),
+     JSON.stringify(chose));
+  const even = sweep({ act: 'values', pointer: width.pointer, from: 5, to: 20, count: 4 });
+  ok('a range is spaced evenly and said before it runs',
+     JSON.stringify(even.values) === '[5,10,15,20]' && even.said === '4 run(s), at 5, 10, 15, 20 nm',
+     JSON.stringify(even));
+  const log = sweep({ act: 'values', pointer: width.pointer, from: 1, to: 1000, count: 4, log: true });
+  ok('a logarithmic range steps by one ratio and reaches both ends exactly',
+     log.values?.length === 4 && log.values[0] === 1 && log.values[3] === 1000
+       && log.values.slice(1).every((v, i) => Math.abs(v / log.values[i] - 10) < 1e-12),
+     JSON.stringify(log));
+  const fraction = sweep({ act: 'values', pointer: list.chosen, listed: '150.5' });
+  ok('a whole number refuses a fraction, as the command line does',
+     fraction.error === 'particle.cells is a whole number in this file and 150.5 is not one',
+     JSON.stringify(fraction));
+
+  const started = sweep({ act: 'start', pointer: width.pointer, listed: '20, 5, 10' });
+  ok('a sweep starts with what it will run', started.asked === 3
+       && started.label === 'particle.width_nm' && started.said === '3 run(s), at 20, 5, 10 nm',
+     JSON.stringify(started));
+  const first = sweep({ act: 'step' });
+  ok('a step runs one value and says how far it is', first.value === 20 && first.ran === 1
+       && first.asked === 3 && first.done === false && first.refused === null,
+     JSON.stringify(first));
+  const mid = sweep({ act: 'view' });
+  ok('between steps the sweep is running and says no ending', mid.running === true
+       && mid.ended === null && mid.rows.length === 1, JSON.stringify({ running: mid.running, ended: mid.ended }));
+  // The text box changes while the sweep runs: what runs next is the scene the sweep started from.
+  call(w.pantometry_check, HOT);
+  const second = sweep({ act: 'step' });
+  const third = sweep({ act: 'step' });
+  const past = sweep({ act: 'step' });
+  ok('the last value says done, and a step after it runs nothing',
+     second.value === 5 && third.value === 10 && third.done === true
+       && past.done === true && past.ran === 3 && past.value === undefined,
+     JSON.stringify({ second, third, past }));
+  const rows = table();
+  const e = rows[0].indexOf('particle.<E> [J]');
+  const energies = rows.slice(1).map(r => [+r[0], +r[e]]);
+  ok("each width reads its own eigenvalue, though the text box held another scene by then",
+     e > 0 && energies.length === 3
+       && energies.every(([wnm, got]) => Math.abs(got / level(wnm, 200) - 1) < 1e-9),
+     JSON.stringify(energies.map(([wnm, got]) => [wnm, got, level(wnm, 200)])));
+  const ratio = energies[1][1] / energies[2][1];
+  ok('halving the width multiplies the level by four', Math.abs(ratio - 4) < 1e-8, `${ratio}`);
+  // A symmetric state sits in the middle of its well: <x> is half the width, and moves with it.
+  const x = rows[0].indexOf('particle.<x> [m]');
+  ok('<x> is half of each width', x > 0 && rows.slice(1).every(r => Math.abs(+r[x] / (+r[0] * 0.5e-9) - 1) < 1e-12),
+     JSON.stringify(rows.slice(1).map(r => [r[0], r[x]])));
+  const view = sweep({ act: 'view', width: 560, height: 240 });
+  ok('the table opens on the first reading that moves, <x>: the norm holds one number',
+     JSON.stringify(view.columns) === JSON.stringify(['particle norm', 'particle <x> / m', 'particle <E> / J'])
+       && view.pick === 1 && view.head === 'particle.width_nm / nm',
+     JSON.stringify({ columns: view.columns, pick: view.pick, head: view.head }));
+  ok('its rows are in the order they ran, each beside its value',
+     JSON.stringify(view.rows) === JSON.stringify([
+       ['20', '1.0000e-8', false], ['5', '2.5000e-9', false], ['10', '5.0000e-9', false]]),
+     JSON.stringify(view.rows));
+  ok('and it says how it ended', view.running === false && view.ended === 'swept 3 value(s)',
+     JSON.stringify(view.ended));
+  const level3 = sweep({ act: 'view', column: 2, width: 560, height: 240 });
+  const words = (level3.chart?.texts || []).map(t => t[1]);
+  ok('the energy chosen is charted against the width, in their units',
+     level3.pick === 2 && (level3.chart?.strokes || []).length > 0
+       && words.includes('particle.width_nm / nm') && words.includes('J') && words.includes('particle <E>'),
+     JSON.stringify(words));
+  const norm = sweep({ act: 'view', column: 0 });
+  ok('so is the norm, which holds one', norm.pick === 0
+       && norm.rows.every(r => r[1] === '1.0000') && !norm.chart.texts.some(t => t[1] === 'J'),
+     JSON.stringify({ pick: norm.pick, rows: norm.rows }));
+
+  // The sweep's point at the scene's own value is the run button's run, to the run file's figures.
+  call(w.pantometry_check, WELL);
+  const ran = take(w.pantometry_run());
+  const own = call(w.pantometry_draw, JSON.stringify({
+    azimuth: 0.7, elevation: 0.4, distance: 2.5, scale: 1, aspect: 1, frame: ran.frames - 1, fit: true,
+  }));
+  const button = (own.readings || []).find(r => r.label === '<E>')?.value;
+  ok("the point at the scene's own width is the run button's run",
+     button !== undefined && button.toExponential(6) === energies[2][1].toExponential(6),
+     `${button} against ${energies[2][1]}`);
+
+  // A refusal is that value's answer, and a stop ends the sweep between values.
+  sweep({ act: 'start', pointer: list.chosen, listed: '20, -1, 5, 10' });
+  sweep({ act: 'step' });
+  const refused = sweep({ act: 'step' });
+  ok('a value the scene refuses is kept with why, and the sweep goes on',
+     refused.value === -1 && refused.done === false
+       && (refused.refused || '').includes('invalid value: integer `-1`'),
+     JSON.stringify(refused));
+  const stopped = sweep({ act: 'stop' });
+  const after = sweep({ act: 'step' });
+  ok('a stop runs nothing more and says what ran',
+     stopped.ended === 'stopped after 2 of 4 — the table is what ran' && after.done === true
+       && after.ran === 2, JSON.stringify({ stopped, after }));
+  const cut = sweep({ act: 'view' });
+  const cutRows = table();
+  ok('the table of a stopped sweep is the prefix that ran, its refusal in words',
+     cut.rows.length === 2 && cut.rows[1][2] === true && cut.rows[1][1].startsWith('refused: ')
+       && cutRows.length === 3 && cutRows[2].at(-1) !== '' && cut.ended === stopped.ended,
+     JSON.stringify(cut.rows));
+
+  const bad = sweep({ act: 'start', pointer: list.chosen, listed: 'abc' });
+  const kept = sweep({ act: 'view' });
+  ok('a sweep that cannot start is refused and the last one stays',
+     bad.error === '"abc" in "abc" is not a number' && kept.ran === 2 && kept.label === 'particle.cells',
+     JSON.stringify({ bad, ran: kept.ran }));
+  call(w.pantometry_check, '{');
+  const none = sweep({ act: 'list' });
+  ok('a scene that does not parse offers nothing to sweep, and says so',
+     none.chosen === null && none.parameters.length === 0
+       && none.nothing === 'this scene states no number to sweep — it has to parse first',
+     JSON.stringify(none));
+}
+
 
 // --- the page itself ------------------------------------------------------------------------------
 // Everything above drives the module and runs no line of the page. `pagetest.mjs` runs the page's
 // own script against this module, in a process of its own because it replaces globals the page
 // reads. It holds a count, and the count is pinned: a claim that stopped being reached would
 // otherwise leave "all held" true of fewer claims.
-const PAGE_CLAIMS = 34;
+const PAGE_CLAIMS = 50;
 const page = spawnSync(process.execPath, [join(here, 'pagetest.mjs')],
                        { encoding: 'utf8', timeout: 600000 });
 process.stdout.write((page.stdout || '') + (page.stderr || ''));

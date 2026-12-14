@@ -224,6 +224,94 @@ pub fn asked(text: &str, spec: &str) -> Result<(Parameter, Vec<f64>), String> {
     Ok((p, values))
 }
 
+/// The value a sweep window offers: the one at `pointer` while the scene still states it, or else
+/// the first number a domain states — the scene's own come first and are rarely the question — or
+/// else the scene's first. `None` for a scene that states none.
+pub fn chosen<'a>(params: &'a [Parameter], pointer: Option<&str>) -> Option<&'a Parameter> {
+    pointer
+        .and_then(|ptr| params.iter().find(|p| p.pointer == ptr))
+        .or_else(|| params.iter().find(|p| p.pointer.starts_with("/domains/")))
+        .or_else(|| params.first())
+}
+
+/// The range a window starts `p` at, `(from, to, count)`: half to twice what it is, five values,
+/// or the next four whole numbers above a count. A value of zero has no half, so it runs from zero
+/// to one.
+pub fn range_for(p: &Parameter) -> (f64, f64, usize) {
+    if p.integral {
+        (p.now, p.now + 4.0, 5)
+    } else if p.now == 0.0 {
+        (0.0, 1.0, 5)
+    } else {
+        (p.now * 0.5, p.now * 2.0, 5)
+    }
+}
+
+/// The values a window's inputs ask for: those written out in `listed` when there are any, which
+/// take the place of the range, or else `count` from `from` to `to`.
+///
+/// The same reading [`asked`] gives `NAME=…`, so a whole number refuses a fraction in a window as
+/// it does on the command line.
+pub fn wanted(
+    text: &str,
+    p: &Parameter,
+    from: f64,
+    to: f64,
+    count: usize,
+    log: bool,
+    listed: &str,
+) -> Result<Vec<f64>, String> {
+    if listed.trim().is_empty() {
+        spaced(from, to, count, log, p.integral)
+    } else {
+        asked(text, &format!("{}={}", p.pointer, listed.trim())).map(|(_, v)| v)
+    }
+}
+
+/// What a sweep of `values` would do, said before it is run: `3 run(s), at 5, 10, 20 nm`, the
+/// first six and an ellipsis after.
+pub fn preview(values: &[f64], unit: &str) -> String {
+    let shown: Vec<String> = values.iter().take(6).map(|x| crate::short(*x)).collect();
+    let more = if values.len() > 6 { ", …" } else { "" };
+    format!(
+        "{} run(s), at {}{more} {unit}",
+        values.len(),
+        shown.join(", ")
+    )
+    .trim_end()
+    .to_string()
+}
+
+/// How a sweep that asked for `asked` values ended, said above its table: every value ran, some
+/// refused, or a stop cut it short.
+pub fn ended(points: &[Point], asked: usize) -> String {
+    let ran = points.len();
+    let refused = points.iter().filter(|p| p.error.is_some()).count();
+    match (ran == asked, refused) {
+        (true, 0) => format!("swept {ran} value(s)"),
+        (true, n) => format!("swept {ran} value(s), {n} refused — the table says why"),
+        (false, _) => format!("stopped after {ran} of {asked} — the table is what ran"),
+    }
+}
+
+/// Why a sweep's table has no reading to show, or `None` when it has one: two different
+/// emptinesses, said apart — nothing ran, or it all ran and the scene reports nothing a table can
+/// hold. `label` is the value that was swept.
+pub fn untabulated(points: &[Point], label: &str) -> Option<String> {
+    if !columns(points).is_empty() {
+        return None;
+    }
+    let ran_ok = ran(points);
+    Some(if ran_ok == 0 {
+        format!("no value of {label} ran — each says why below")
+    } else {
+        format!(
+            "{ran_ok} value(s) ran, and this scene reports no readings to tabulate — \
+             its answer is a picture: run it to see"
+        )
+    })
+}
+
 /// The scene with the number at `pointer` set to `value`, every other byte as it was.
 pub fn variant(text: &str, pointer: &str, value: f64) -> Result<String, String> {
     edit::set_number(text, pointer, value)

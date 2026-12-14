@@ -1435,6 +1435,37 @@ pub fn far_to_near(depths: &[f64]) -> Vec<usize> {
     order
 }
 
+/// A position or a setting, to four significant figures and no trailing zeros: `4.5`, `0.5`,
+/// `12.25`.
+///
+/// Not [`magnitude`], which is for a value and gives every one the same width: a cell centre half
+/// a millimetre in read `0.500000`, three times over on one line. Here rather than in a shell so a
+/// sweep's values read the same in the native window and the browser.
+pub fn short(v: f64) -> String {
+    if !v.is_finite() {
+        return "-".to_string();
+    }
+    let a = v.abs();
+    if a == 0.0 {
+        return "0".to_string();
+    }
+    if !(1e-3..1e5).contains(&a) {
+        return format!("{v:.3e}");
+    }
+    let mut decimals = 0usize;
+    let mut scaled = a;
+    while scaled < 1000.0 && decimals < 6 {
+        scaled *= 10.0;
+        decimals += 1;
+    }
+    let t = format!("{v:.decimals$}");
+    if t.contains('.') {
+        t.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        t
+    }
+}
+
 /// A number with its magnitude intact, for a panel of readings.
 ///
 /// **Significant figures, not decimal places.** The native shell printed readings `{:.4}`, so a

@@ -41,7 +41,7 @@ class El {
   appendChild(c) { this.children.push(c); if (this.tag === 'select' && c.selected) this.value = c.value; return c; }
   append(...cs) { for (const c of cs) this.appendChild(c); }
   addEventListener(k, f) { (this.listeners[k] ||= []).push(f); }
-  setPointerCapture() {} releasePointerCapture() {}
+  setPointerCapture() {} releasePointerCapture() {} click() {}
   getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 500 }; }
   querySelectorAll(sel) {
     const cls = sel.replace('.', ''), out = [];
@@ -58,14 +58,27 @@ class El {
 }
 const byId = {};
 const $ = id => (byId[id] ||= new El(id === 'canvas' ? 'canvas' : 'div', id));
-globalThis.document = { getElementById: $, createElement: tag => new El(tag), addEventListener() {} };
+const created = [];
+globalThis.document = {
+  getElementById: $, createElement: tag => { const e = new El(tag); created.push(e); return e; },
+  addEventListener() {},
+};
 globalThis.addEventListener = () => {};
 globalThis.devicePixelRatio = 1;
+// A download is a Blob handed to an `<a>`: kept here to be read back.
+const blobs = [];
+URL.createObjectURL = b => { blobs.push(b); return `blob:${blobs.length}`; };
+URL.revokeObjectURL = () => {};
+// Panels the page's markup starts hidden, which this document does not read.
+$('sweeping').hidden = true;
 
 // --- the module, with its draw call read at the boundary ------------------------------------
 // Every request the page hands `pantometry_draw` and every answer, decoded from the module's
 // memory exactly as the page decodes them, before the page frees them.
 const fetched = [], sent = [], answered = [];
+// The same for `pantometry_sweep`, with a hook a claim can set to act after an answer.
+const swept = [];
+let onSwept = null;
 const dec = new TextDecoder();
 globalThis.fetch = async url => { fetched.push(url); return null; };
 WebAssembly.instantiateStreaming = async (_, imports) => {
@@ -77,6 +90,16 @@ WebAssembly.instantiateStreaming = async (_, imports) => {
     const out = draw(ptr, len);
     const n = new DataView(ex.memory.buffer).getUint32(out, true);
     answered.push(JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, out + 4, n))));
+    return out;
+  };
+  const sweep = ex.pantometry_sweep;
+  ex.pantometry_sweep = (ptr, len) => {
+    const asked = JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, ptr, len)));
+    const out = sweep(ptr, len);
+    const n = new DataView(ex.memory.buffer).getUint32(out, true);
+    const answer = JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, out + 4, n)));
+    swept.push([asked, answer]);
+    onSwept?.(asked, answer);
     return out;
   };
   return { instance: { exports: ex }, module };
@@ -254,6 +277,95 @@ ok('choosing nothing sends no aim', !('aim' in sent[sent.length - 1]), JSON.stri
 const still = $('text').value;
 fire('pointerdown', at); fire('pointerup', at);
 ok('and a click then writes nothing', $('text').value === still);
+
+// --- a sweep, on scene 28 ----------------------------------------------------------------------
+// The module's answers are held in selftest.mjs against the well's eigenvalue; here, what the page
+// asks for, in what order, and what it builds from the answers.
+const well = join(here, '..', 'pantometry-world', 'scenes', '28-an-eigenstate-that-does-not-move.json');
+type(readFileSync(well, 'utf8'));
+ok('scene 28 checks', await until(() => !$('run').disabled && $('summary').textContent.startsWith('an electron')),
+   $('summary').textContent);
+$('sweep').onclick();
+ok('the sweep button opens the panel on the first number a domain states, at its own range',
+   !$('sweeping').hidden && $('sw-value').value === '/domains/0/cells'
+   && [$('sw-from').value, $('sw-to').value, $('sw-count').value].join() === '200,204,5'
+   && $('sw-said').textContent === '5 run(s), at 200, 201, 202, 203, 204' && !$('sw-run').disabled,
+   `${$('sw-value').value}: ${$('sw-from').value} to ${$('sw-to').value}, ${$('sw-count').value}; ${$('sw-said').textContent}`);
+$('sw-value').value = '/domains/0/width_nm';
+$('sw-value').onchange();
+ok('choosing the width starts it at its own range',
+   [$('sw-from').value, $('sw-to').value, $('sw-count').value].join() === '5,20,5'
+   && $('sw-now').textContent === 'now 10 nm', `${$('sw-from').value} to ${$('sw-to').value}; ${$('sw-now').textContent}`);
+$('sw-listed').value = '20, 5, ten';
+$('sw-listed').oninput();
+ok('values that do not parse are said, and run is greyed',
+   $('sw-said').className === 'bad' && $('sw-said').textContent.endsWith('is not a number') && $('sw-run').disabled,
+   $('sw-said').textContent);
+$('sw-listed').value = '20, 5, 10';
+$('sw-listed').oninput();
+ok('written out, they take the range\'s place', $('sw-said').textContent === '3 run(s), at 20, 5, 10 nm'
+   && !$('sw-run').disabled, $('sw-said').textContent);
+
+const from = swept.length;
+$('sw-run').onclick();
+ok('run sweep runs it to the end and says so', await until(() => status() === 'swept 3 value(s)'), status());
+const acts = swept.slice(from).map(([a]) => a.act);
+ok('a value per step, each asked for after the last was shown',
+   acts.filter(a => a === 'step').length === 3 && acts[0] === 'start'
+   && acts.every((a, i) => a !== 'step' || acts[i + 1] === 'view'),
+   acts.join(' '));
+const cells = () => $('sw-table').children.map(tr => tr.children.map(td => td.textContent));
+ok('the table: the width, and the first reading that moves, a row a value in the order they ran',
+   JSON.stringify(cells()) === JSON.stringify([['particle.width_nm / nm', 'particle <x> / m'],
+     ['20', '1.0000e-8'], ['5', '2.5000e-9'], ['10', '5.0000e-9']]), JSON.stringify(cells()));
+const readingPick = $('sw-reading');
+ok('the reading menu offers all three, on <x>',
+   readingPick.children.map(o => o.textContent).join(', ') === 'particle norm, particle <x> / m, particle <E> / J'
+   && readingPick.value === '1' && !readingPick.disabled, readingPick.children.map(o => o.textContent).join(', '));
+readingPick.value = '2';
+readingPick.onchange();
+ok('choosing the energy asks for it and tabulates it',
+   swept[swept.length - 1][0].column === 2 && cells()[0][1] === 'particle <E> / J' && /e-21$/.test(cells()[1][1]),
+   JSON.stringify(cells()));
+$('sw-value').value = '/domains/0/cells';
+$('sw-value').onchange();
+ok('choosing another value leaves the table of the sweep that ran', cells()[0][0] === 'particle.width_nm / nm'
+   && cells().length === 4, JSON.stringify(cells()[0]));
+
+created.length = 0;
+$('sw-csv').onclick();
+const link = created.find(e => e.tag === 'a');
+const csv = blobs.length ? await blobs[blobs.length - 1].text() : '';
+ok('save CSV hands over the table at full precision, under the value\'s name',
+   link?.download === 'sweep-particle.width_nm.csv' && csv.split('\n')[0] ===
+     'particle.width_nm,particle.norm,particle.<x> [m],particle.<E> [J],error'
+   && csv.trim().split('\n').length === 4 && csv.includes('\n2e1,'), `${link?.download}: ${csv.slice(0, 120)}`);
+
+// Stop, pressed while the second value's answer is coming back: nothing after it runs.
+$('sw-value').value = '/domains/0/width_nm';
+$('sw-value').onchange();
+$('sw-from').value = '5'; $('sw-to').value = '20'; $('sw-count').value = '20'; $('sw-listed').value = '';
+$('sw-listed').oninput();
+onSwept = (asked, answer) => {
+  if (asked.act === 'step' && answer.ran === 2) setTimeout(() => $('sw-stop').onclick(), 0);
+};
+const before20 = swept.length;
+$('sw-run').onclick();
+const stoppedSaid = 'stopped after 2 of 20 — the table is what ran';
+ok('stop ends it between values', await until(() => status() === stoppedSaid), status());
+onSwept = null;
+const after = swept.slice(before20).map(([a]) => a.act);
+ok('it ran two, asked the module to stop, and ran nothing more',
+   after.filter(a => a === 'step').length === 2 && after.includes('stop')
+   && after.lastIndexOf('step') < after.indexOf('stop'), after.join(' '));
+ok('and the table is the two that ran, with how it ended', cells().length === 3
+   && $('sw-ended').textContent === stoppedSaid && $('sw-stop').hidden && !$('sw-run').disabled,
+   `${JSON.stringify(cells())}; ${$('sw-ended').textContent}`);
+type('{');
+ok('with the panel open, text that does not parse offers nothing to sweep, and run is greyed',
+   await until(() => $('sw-now').textContent === 'this scene states no number to sweep — it has to parse first')
+   && $('sw-run').disabled && $('sw-value').disabled && cells().length === 3,
+   `${$('sw-now').textContent}; run disabled ${$('sw-run').disabled}`);
 
 console.log(failures ? `page: ${failures} of ${claims} failed` : `page: all ${claims} held`);
 process.exit(failures ? 1 : 0);

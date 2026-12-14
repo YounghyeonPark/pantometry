@@ -67,15 +67,7 @@ impl Sweeping {
         self.set_for = Some(p.pointer.clone());
         self.log = false;
         self.listed.clear();
-        if p.integral {
-            self.from = p.now;
-            self.to = p.now + 4.0;
-            self.count = 5;
-        } else if p.now == 0.0 {
-            (self.from, self.to, self.count) = (0.0, 1.0, 5);
-        } else {
-            (self.from, self.to, self.count) = (p.now * 0.5, p.now * 2.0, 5);
-        }
+        (self.from, self.to, self.count) = sweep::range_for(p);
     }
 
     /// The sweep a `--ui-dump --sweep` asked for, as though it had been set up in the window.
@@ -108,18 +100,7 @@ impl Sweeping {
     /// it short. Kept above the table, because the status bar's copy of it is overwritten by the
     /// next thing the editor does — a rerun a watched file owes, for one.
     pub fn finished(&mut self) -> String {
-        let (ran, refused) = (
-            self.points.len(),
-            self.points.iter().filter(|p| p.error.is_some()).count(),
-        );
-        let said = match (ran == self.asked, refused) {
-            (true, 0) => format!("swept {ran} value(s)"),
-            (true, n) => format!("swept {ran} value(s), {n} refused — the table says why"),
-            (false, _) => format!(
-                "stopped after {ran} of {} — the table is what ran",
-                self.asked
-            ),
-        };
+        let said = sweep::ended(&self.points, self.asked);
         self.stopping = false;
         self.ended = Some(said.clone());
         said
@@ -204,11 +185,7 @@ impl Sweeping {
         text: &str,
         params: &[Parameter],
     ) -> (Parameter, Result<Vec<f64>, String>) {
-        let chosen = self
-            .pointer
-            .as_ref()
-            .and_then(|ptr| params.iter().find(|p| &p.pointer == ptr))
-            .or_else(|| params.iter().find(|p| p.pointer.starts_with("/domains/")))
+        let chosen = sweep::chosen(params, self.pointer.as_deref())
             .unwrap_or(&params[0])
             .clone();
         if self.set_for.as_ref() != Some(&chosen.pointer) {
@@ -256,24 +233,18 @@ impl Sweeping {
                     .desired_width(160.0),
             );
         });
-        // The same reading `pantometry sweep` gives `NAME=…`, so a whole number refuses a fraction
-        // here as it does there.
-        let values = if self.listed.trim().is_empty() {
-            sweep::spaced(self.from, self.to, self.count, self.log, chosen.integral)
-        } else {
-            sweep::asked(text, &format!("{}={}", chosen.pointer, self.listed.trim()))
-                .map(|(_, v)| v)
-        };
+        let values = sweep::wanted(
+            text,
+            &chosen,
+            self.from,
+            self.to,
+            self.count,
+            self.log,
+            &self.listed,
+        );
         match &values {
             Ok(v) => {
-                let shown: Vec<String> = v.iter().take(6).map(|x| results::short(*x)).collect();
-                let more = if v.len() > 6 { ", …" } else { "" };
-                ui.weak(format!(
-                    "{} run(s), at {}{more} {}",
-                    v.len(),
-                    shown.join(", "),
-                    chosen.unit
-                ));
+                ui.weak(sweep::preview(v, chosen.unit));
             }
             Err(why) => {
                 ui.colored_label(egui::Color32::from_rgb(230, 180, 60), why);
@@ -297,17 +268,8 @@ impl Sweeping {
         }
         let cols = sweep::columns(&self.points);
         let ran_ok = sweep::ran(&self.points);
-        if cols.is_empty() {
-            // Two different emptinesses, said apart: nothing ran, or it all ran and the scene
-            // reports nothing a table can hold.
-            ui.weak(if ran_ok == 0 {
-                format!("no value of {} ran — each says why below", ran.label)
-            } else {
-                format!(
-                    "{ran_ok} value(s) ran, and this scene reports no readings to tabulate — \
-                     its answer is a picture: run it to see"
-                )
-            });
+        if let Some(why) = sweep::untabulated(&self.points, &ran.label) {
+            ui.weak(why);
         }
         let pick = self
             .column

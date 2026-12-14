@@ -23,6 +23,19 @@ protects nothing.
 
 ### Added
 
+- **The browser editor sweeps a value.** `editor_core::sweep` said the window, the CLI and the
+  browser make the same calls, and the browser had no sweep. The native window's starting range,
+  default value, reading of its inputs, preview, ending and empty-table sentences move into
+  `editor_core::sweep` (`range_for`, `chosen`, `wanted`, `preview`, `ended`, `untabulated`), and
+  `short` into `editor_core`; the native window calls them, its seven tests and the core's fifteen
+  unchanged. `pantometry_sweep` runs one value per call, so the page, which has one thread, paints
+  between values and stop acts between them; the module keeps the scene as it was at the start.
+  The page has a **sweep** panel with the table, a chart, a reading menu and **save CSV**. Held in
+  `selftest.mjs` on scene 28 by 24 claims: each width's energy is its discrete eigenvalue to
+  `1e-9` with another scene in the text box between steps, halving the width quadruples it,
+  `<x>` is half the width, the scene's own width is the run button's run; and in `pagetest.mjs`,
+  16 more, 50 in all. 17 sabotages, each failing the claims it names. Three of the first claims
+  were wrong: `<x>` moves with the width, so the table rightly opens on it and not on the energy.
 - **The browser editor points at the model.** The native view sets a cooled face, a held one, a
   patch or a box's footprint by clicking the model since `0704d91`, which said its arithmetic
   was `editor_core::pick`'s so the browser could make the same calls. It never did, and could

@@ -36,6 +36,19 @@
   #pointer { position:absolute; pointer-events:none; background:#0f1216ee; border:1px solid var(--line);
              border-radius:3px; padding:3px 6px; white-space:pre; font:11px/1.45 ui-monospace,monospace; }
   input[type=range] { width:220px; }
+  #sweeping { display:grid; grid-template-columns:minmax(320px,42%) 1fr; gap:14px; max-height:46vh;
+              padding:8px 14px; border-top:1px solid var(--line); background:#0c1117;
+              font:11px/1.6 ui-monospace,Consolas,monospace; color:#cbd5e1; }
+  #sweeping[hidden] { display:none; }
+  #sweeping .rows { overflow:auto; min-height:0; }
+  #sweeping .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:3px 0; }
+  #sweeping input[type=number] { width:9ch; }
+  #sweeping input, #sweeping select { background:#1b1f26; color:var(--ink); border:1px solid var(--line);
+                                      font:inherit; }
+  #sweeping .dim { color:var(--dim); }
+  #sweeping .bad { color:var(--note); }
+  #sw-table td { padding:0 12px 0 0; white-space:nowrap; }
+  #sw-chart { height:240px; }
   .sp { flex:1; }
 </style>
 
@@ -48,6 +61,7 @@
   <button id="run">run</button>
   <button id="verify">verify</button>
   <label><input id="deep" type="checkbox"> deep</label>
+  <button id="sweep" title="one number of the scene, a run per value, and what each run read">sweep</button>
   <button id="fit">fit view</button>
   <label title="for a scene with nothing to place, whose canvas is its readings against time"><input id="log" type="checkbox"> log</label>
   <label title="an entry that says where on its domain it is: click a face for it, shift-drag a patch or a box's footprint">point at <select id="aim" disabled></select></label>
@@ -76,6 +90,21 @@
   <div id="taglist"></div>
 </div>
 <pre id="fitout" hidden style="margin:0;padding:10px 14px;overflow:auto;max-height:44vh;border-top:1px solid #26303c;background:#0c1117;color:#cbd5e1;font:11px/1.45 ui-monospace,Consolas,monospace;white-space:pre"></pre>
+<div id="sweeping" hidden>
+  <div class="rows">
+    <div class="row">sweep <select id="sw-value"></select> <span id="sw-now" class="dim"></span></div>
+    <div class="row">from <input id="sw-from" type="number" step="any"> to <input id="sw-to" type="number" step="any">
+      values <input id="sw-count" type="number" min="1" max="50"> <label><input id="sw-log" type="checkbox"> log</label></div>
+    <div class="row">or the values <input id="sw-listed" placeholder="5, 10, 20" size="18"></div>
+    <div id="sw-said" class="dim"></div>
+    <div class="row"><button id="sw-run" disabled>run sweep</button><button id="sw-stop" hidden>stop</button>
+      <span id="sw-progress" class="dim"></span><span class="sp"></span><button id="sw-csv" disabled>save CSV</button></div>
+    <div id="sw-ended" style="white-space:pre-wrap"></div>
+    <div class="row">reading <select id="sw-reading" disabled></select> <span id="sw-reported" class="dim"></span></div>
+    <table id="sw-table"></table>
+  </div>
+  <canvas id="sw-chart"></canvas>
+</div>
 <footer><span id="status">loading the physics…</span><span class="sp"></span><span id="parts" style="color:var(--dim);font:11px ui-monospace,monospace">no CAD uploaded</span></footer>
 
 <script type="module">
@@ -185,35 +214,7 @@ function draw() {
   // Nothing to place, so the readings against time: strokes and text in this canvas's pixels,
   // every coordinate computed by editor_core::chart, which the native shell paints too.
   if (out.chart) {
-    const dpr = devicePixelRatio || 1;
-    for (const [points, colour, width] of out.chart.strokes) {
-      ctx.strokeStyle = colour;
-      ctx.lineWidth = width * dpr;
-      ctx.beginPath();
-      points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-      ctx.stroke();
-    }
-    // A compartment model's discs, over the vessels: filled with the concentration's colour, or
-    // an outline alone where the scale has no place for the value.
-    for (const [[x, y], radius, fill, outline] of out.chart.discs || []) {
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, 2 * Math.PI);
-      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-      ctx.strokeStyle = outline;
-      ctx.lineWidth = dpr;
-      ctx.stroke();
-    }
-    ctx.font = `${11 * dpr}px ui-monospace, monospace`;
-    const align = { left: ['left', 'middle'], right: ['right', 'middle'], top: ['center', 'top'],
-                    'top-left': ['left', 'top'], 'top-right': ['right', 'top'],
-                    bottom: ['center', 'bottom'], 'bottom-left': ['left', 'bottom'],
-                    'bottom-right': ['right', 'bottom'] };
-    for (const [[x, y], text, anchor, colour] of out.chart.texts) {
-      ctx.fillStyle = colour;
-      [ctx.textAlign, ctx.textBaseline] = align[anchor];
-      ctx.fillText(text, x, y);
-    }
-    ctx.textBaseline = 'alphabetic';
+    paint(ctx, out.chart);
     $('readings').textContent = (out.readings || [])
       .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
     $('notes').textContent = '';
@@ -283,6 +284,40 @@ function draw() {
   $('readings').textContent = (out.readings || [])
     .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
   $('clock').textContent = frames ? `t = ${out.t.toFixed(4)} s` : 't = —';
+}
+
+// A chart or a diagram as the module laid it out, in the canvas's own pixels: every stroke, then
+// every disc over them, then every text over both.
+function paint(c, d) {
+  const dpr = devicePixelRatio || 1;
+  for (const [points, colour, width] of d.strokes) {
+    c.strokeStyle = colour;
+    c.lineWidth = width * dpr;
+    c.beginPath();
+    points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+    c.stroke();
+  }
+  // A compartment model's discs, over the vessels: filled with the concentration's colour, or
+  // an outline alone where the scale has no place for the value.
+  for (const [[x, y], radius, fill, outline] of d.discs || []) {
+    c.beginPath();
+    c.arc(x, y, radius, 0, 2 * Math.PI);
+    if (fill) { c.fillStyle = fill; c.fill(); }
+    c.strokeStyle = outline;
+    c.lineWidth = dpr;
+    c.stroke();
+  }
+  c.font = `${11 * dpr}px ui-monospace, monospace`;
+  const align = { left: ['left', 'middle'], right: ['right', 'middle'], top: ['center', 'top'],
+                  'top-left': ['left', 'top'], 'top-right': ['right', 'top'],
+                  bottom: ['center', 'bottom'], 'bottom-left': ['left', 'bottom'],
+                  'bottom-right': ['right', 'bottom'] };
+  for (const [[x, y], text, anchor, colour] of d.texts) {
+    c.fillStyle = colour;
+    [c.textAlign, c.textBaseline] = align[anchor];
+    c.fillText(text, x, y);
+  }
+  c.textBaseline = 'alphabetic';
 }
 
 // **colour by**: a menu for every panel with another field — a structure's displacement along
@@ -445,6 +480,7 @@ function recheck() {
   const out = call(wasm.pantometry_check, $('text').value);
   $('summary').textContent = out.summary || '';
   showPlaces(out.places || []);
+  if (!$('sweeping').hidden) sweepValues();
   const notes = out.notes || [];
   $('notes').textContent = notes.join('\n');
   if (out.error) { status(out.error, true); }
@@ -489,6 +525,166 @@ $('verify').onclick = () => {
   }, 0);
 };
 $('report').onclick = () => $('report').classList.remove('open');
+
+// --- sweep -------------------------------------------------------------------------------------
+// One number of the scene, a run per value, and what each run's last frame read — the native
+// editor's Run → Sweep a value… and `pantometry sweep`, through the same editor_core::sweep. A run
+// blocks this page's one thread, so the module runs one value per call and the page asks for the
+// next after it has painted: that is what shows "2 of 5" and lets stop act between values.
+// **The table is of the sweep that ran.** The module keeps the scene as it was when the sweep
+// started, so editing the text, or choosing another value here, leaves the table as it was.
+const sweepCall = o => call(wasm.pantometry_sweep, JSON.stringify(o));
+// `sweepRangeFor` is the value the range inputs were set for, as the native window's `set_for`:
+// choosing another value starts from its own range, and a recheck keeps what was typed.
+let sweepPointer = null, sweepRangeFor = null, sweepColumn = null, sweeping = false, stopAsked = false;
+let sweepValuesKey = '', sweepColumnsKey = '';
+const sweepAsk = () => ({
+  pointer: sweepPointer, from: +$('sw-from').value, to: +$('sw-to').value,
+  count: +$('sw-count').value, log: $('sw-log').checked, listed: $('sw-listed').value,
+});
+
+// The numbers the scene last checked states. A value chosen afresh starts at its own range.
+function sweepValues() {
+  const out = sweepCall({ act: 'list', pointer: sweepPointer ?? '' });
+  const pick = $('sw-value');
+  const key = JSON.stringify(out.parameters.map(p => [p.pointer, p.label]));
+  if (key !== sweepValuesKey) {
+    sweepValuesKey = key;
+    pick.innerHTML = '';
+    for (const p of out.parameters) {
+      const o = document.createElement('option');
+      o.value = p.pointer; o.textContent = p.label; o.selected = p.pointer === out.chosen;
+      pick.appendChild(o);
+    }
+  }
+  if (out.chosen !== sweepRangeFor && out.range) {
+    sweepRangeFor = out.chosen;
+    $('sw-from').value = out.range.from; $('sw-to').value = out.range.to;
+    $('sw-count').value = out.range.count; $('sw-log').checked = false; $('sw-listed').value = '';
+  }
+  sweepPointer = out.chosen;
+  pick.value = sweepPointer ?? '';
+  pick.disabled = !sweepPointer;
+  $('sw-now').textContent = out.now ?? out.nothing ?? '';
+  sweepPreview();
+}
+
+// What a sweep would run, or why it cannot, said before it is run.
+function sweepPreview() {
+  const out = sweepPointer ? sweepCall({ act: 'values', ...sweepAsk() }) : { error: '' };
+  $('sw-said').textContent = out.error ?? out.said;
+  $('sw-said').className = out.error ? 'bad' : 'dim';
+  $('sw-run').disabled = sweeping || !!out.error || !sweepPointer;
+}
+
+// The sweep that ran: the table, the reading it shows, how it ended, and the chart.
+function showSweep() {
+  const c = $('sw-chart'), r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  c.width = Math.max(1, r.width * dpr); c.height = Math.max(1, r.height * dpr);
+  const v = sweepCall({ act: 'view', column: sweepColumn ?? undefined, width: c.width, height: c.height });
+  const g = c.getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, c.width, c.height);
+  const table = $('sw-table');
+  table.innerHTML = '';
+  if (v.none) {
+    $('sw-ended').textContent = v.none;
+    $('sw-csv').disabled = true;
+    return v;
+  }
+  $('sw-progress').textContent = v.running
+    ? `${v.ran} of ${v.asked}${stopAsked ? ' — stopping after this value…' : ''}` : '';
+  $('sw-ended').textContent = [v.ended, v.untabulated].filter(Boolean).join('\n');
+  const reading = $('sw-reading');
+  const key = JSON.stringify(v.columns);
+  if (key !== sweepColumnsKey) {
+    sweepColumnsKey = key;
+    reading.innerHTML = '';
+    v.columns.forEach((name, k) => {
+      const o = document.createElement('option');
+      o.value = String(k); o.textContent = name; o.selected = k === v.pick;
+      reading.appendChild(o);
+    });
+  }
+  reading.value = String(v.pick);
+  reading.disabled = v.columns.length === 0;
+  $('sw-reported').textContent = v.reported ?? '';
+  const row = (cells, head) => {
+    const tr = document.createElement('tr');
+    for (const [text, bad] of cells) {
+      const td = document.createElement(head ? 'th' : 'td');
+      td.textContent = text;
+      if (bad) { td.className = 'bad'; td.title = text; }
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  };
+  row([[v.head], [v.columns[v.pick] ?? '']], true);
+  for (const [value, said, refused] of v.rows) row([[value], [said, refused]]);
+  if (v.chart) paint(g, v.chart);
+  else if (v.nothing) {
+    g.fillStyle = '#8b95a3'; g.font = `${12 * dpr}px ui-sans-serif, system-ui`; g.textAlign = 'center';
+    g.fillText(v.nothing, c.width / 2, c.height / 2);
+  }
+  $('sw-csv').disabled = v.ran === 0;
+  return v;
+}
+
+function sweepStep() {
+  if (stopAsked) { sweepCall({ act: 'stop' }); return sweepOver(); }
+  let out;
+  try {
+    out = sweepCall({ act: 'step' });
+  } catch (e) {
+    // The native sweep keeps a panicking run as that value's answer; here a panic aborts the
+    // module, and nothing it holds can be trusted after.
+    sweeping = false; $('sw-stop').hidden = true;
+    status(`a run in this sweep stopped the physics module (${e}) — reload the page`, true);
+    return;
+  }
+  if (out.error) { status(out.error, true); return sweepOver(); }
+  showSweep();
+  if (out.done) return sweepOver();
+  status(`sweeping: ${out.ran} of ${out.asked}`);
+  setTimeout(sweepStep, 0);
+}
+
+function sweepOver() {
+  sweeping = false; stopAsked = false;
+  $('sw-stop').hidden = true;
+  const v = showSweep();
+  status(v.ended ?? '');
+  sweepPreview();
+}
+
+$('sweep').onclick = () => {
+  const panel = $('sweeping');
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) { sweepValues(); showSweep(); }
+};
+$('sw-value').onchange = () => { sweepPointer = $('sw-value').value || null; sweepValues(); };
+for (const id of ['sw-from', 'sw-to', 'sw-count', 'sw-listed']) $(id).oninput = sweepPreview;
+$('sw-log').onchange = sweepPreview;
+$('sw-run').onclick = () => {
+  const out = sweepCall({ act: 'start', ...sweepAsk() });
+  if (out.error) { status(out.error, true); return; }
+  sweeping = true; stopAsked = false; sweepColumn = null;
+  $('sw-run').disabled = true; $('sw-stop').hidden = false; $('sw-stop').disabled = false;
+  showSweep();
+  status(`sweeping ${out.label}: ${out.said}`);
+  setTimeout(sweepStep, 0);
+};
+$('sw-stop').onclick = () => { stopAsked = true; $('sw-stop').disabled = true; showSweep(); };
+$('sw-reading').onchange = () => { sweepColumn = +$('sw-reading').value; showSweep(); };
+$('sw-csv').onclick = () => {
+  const out = sweepCall({ act: 'csv' });
+  if (out.error) { status(out.error, true); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([out.csv], { type: 'text/csv' }));
+  a.download = out.name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
 
 $('fit').onclick = () => { needsFit = true; draw(); };
 $('frame').oninput = draw;

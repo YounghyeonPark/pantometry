@@ -339,34 +339,9 @@ fn triple(ui: &mut egui::Ui, label: &str, p: &mut [f64; 3], g: &Grid, per: f64) 
     }
 }
 
-/// A position, to four significant figures and no trailing zeros: `4.5`, `0.5`, `12.25`.
-///
-/// Not [`editor_core::magnitude`], which is for a value and gives every one the same width:
-/// a cell centre half a millimetre in read `0.500000`, three times over on one line.
-pub(crate) fn short(v: f64) -> String {
-    if !v.is_finite() {
-        return "-".to_string();
-    }
-    let a = v.abs();
-    if a == 0.0 {
-        return "0".to_string();
-    }
-    if !(1e-3..1e5).contains(&a) {
-        return format!("{v:.3e}");
-    }
-    let mut decimals = 0usize;
-    let mut scaled = a;
-    while scaled < 1000.0 && decimals < 6 {
-        scaled *= 10.0;
-        decimals += 1;
-    }
-    let t = format!("{v:.decimals$}");
-    if t.contains('.') {
-        t.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        t
-    }
-}
+/// A position or a setting, short: [`editor_core::short`], which the browser's sweep table prints
+/// its values with too.
+pub(crate) use editor_core::short;
 
 /// A point, in the display unit, for a caption.
 pub(crate) fn spelled(p: [f64; 3], unit: &str, per: f64) -> String {

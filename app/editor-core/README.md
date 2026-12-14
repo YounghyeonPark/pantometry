@@ -465,7 +465,19 @@ the same calls. What it promises, and what holds each promise:
   - A run that panicked took the sweep's thread with it, and the editor waited forever. A panic is
     that value's refusal now.
 
-Not yet: the browser editor has no sweep window. The CLI's normal run honours `"device": "gpu"` and a
+**And in the browser editor.** The README said "the window, the CLI and the browser make the same
+calls", and the browser made none: it had no sweep, and the window's starting range, its default
+value, its reading of the inputs, its preview and its closing sentence were the native shell's.
+They are `sweep::range_for`, `chosen`, `wanted`, `preview`, `ended` and `untabulated` now, and both
+shells call them. The page has one thread and a run blocks it, so `pantometry_sweep` runs one value
+per call and the page asks for the next after it has painted; that is what shows `2 of 5` and lets
+stop act between values. The module keeps the scene as it was when the sweep started, so editing
+the text mid-sweep leaves the sweep alone, which `selftest.mjs` holds on scene 28 against the
+eigenvalue with another scene in the box between steps. One difference: a run that panics is a
+refused value natively, and in the browser it stops the module, because `wasm32-unknown-unknown`
+aborts on a panic.
+
+Not yet: the CLI's normal run honours `"device": "gpu"` and a
 sweep's runs do not, so a GPU scene's points are refused with the format's own reason. A sweep is
 not saved with the scene.
 
