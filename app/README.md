@@ -129,7 +129,8 @@ node editor-wasm/selftest.mjs     # the browser path, run -- see below
 
 The last two lines run the browser editor: `editor-wasm/selftest.mjs` instantiates the `.wasm` the
 page fetches and drives it through the page's exports under Node, which needs nothing the module
-does not import. Nothing ran it until 2026-09-29, and it had been failing one claim since
+does not import, and last runs `editor-wasm/pagetest.mjs`, the page's own script on a fake
+document against that module. Nothing ran it until 2026-09-29, and it had been failing one claim since
 2026-09-09 — a scene it called clean, which the battery had since learned to fault correctly.
 
 `cargo doc` is in it because this tree went unchecked for as long as it existed and had a broken

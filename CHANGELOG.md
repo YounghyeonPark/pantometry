@@ -23,6 +23,17 @@ protects nothing.
 
 ### Added
 
+- **The browser page's own script runs in the app gate.** `editor-wasm/selftest.mjs` drove the
+  module through its exports and ran no line of `site/index.html`, so the code that decides what
+  the page asks for — the colour-by menu, the request carrying the choice, the slider, the run
+  button greyed for a refused scene — had been run once, by hand. `editor-wasm/pagetest.mjs` runs
+  the page's module script under Node on a document only as large as the page touches, against
+  the release module, and reads each draw request and answer at the module's boundary: 22 claims,
+  from boot through scene 38 coloured by its stress and back. `selftest.mjs` runs it in a process
+  of its own as its last claim and pins the count, so the gate's and CI's command is unchanged
+  and a claim that stopped being reached fails it. It cannot see layout or paint, which the
+  document discards. 10 sabotages, each failing the claims it names: seven in the page, two in
+  the test (a claim not reached, the page never imported) and one in `selftest.mjs`.
 - **The editor colours a structure by its stress: "colour by" in the inspector.** The viewer had
   `C` since `Panel::of`; the editor's outliner said a structure's other fields were "read in
   Results", and a stress was seen only as a slice of it away from the part. A run row with other
@@ -40,7 +51,7 @@ protects nothing.
   holds it to scene 38's strip, whose stress is one value: 104 nodes in more than one colour in
   its own field, 36 elements in one colour in its stress, and its own dots for any name that is
   not its field. The page's script was run once under Node against the release module, menu
-  pressed. 8 sabotages.
+  pressed — and is now run in the gate, above. 8 sabotages.
 - **A structure in VTK is one dataset ParaView can warp by its displacement and colour by its
   stress.** Each of a structure's other fields was a `.vti` of its own — scene 25's solder seven
   files of one solid in one place — and a filter acts on one dataset: *Warp By Vector* had no vector to read and a

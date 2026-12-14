@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wasmPath = join(here, '..', 'target', 'wasm32-unknown-unknown', 'release', 'editor_wasm.wasm');
@@ -441,6 +442,20 @@ ok('and a name outside it is refused',
    !!call(w.pantometry_check, `{ "title": "t", "duration_s": 1e-4, "frames": 2,
      "domains": [{ "kind": "block", "name": "b", "cells": [2,2,2], "cell_mm": 1.0,
        "initial_c": 20.0, "material": "unobtainium" }] }`).error);
+
+
+// --- the page itself ------------------------------------------------------------------------------
+// Everything above drives the module and runs no line of the page. `pagetest.mjs` runs the page's
+// own script against this module, in a process of its own because it replaces globals the page
+// reads. It holds a count, and the count is pinned: a claim that stopped being reached would
+// otherwise leave "all held" true of fewer claims.
+const PAGE_CLAIMS = 22;
+const page = spawnSync(process.execPath, [join(here, 'pagetest.mjs')],
+                       { encoding: 'utf8', timeout: 600000 });
+process.stdout.write((page.stdout || '') + (page.stderr || ''));
+ok(`the page's own script runs on this module, and its ${PAGE_CLAIMS} claims hold`,
+   page.status === 0 && page.stdout.includes(`\npage: all ${PAGE_CLAIMS} held\n`),
+   `exit ${page.status}${page.error ? ', ' + page.error : ''}`);
 
 console.log(failures ? `\n${failures} failed` : '\nall claims held');
 process.exit(failures ? 1 : 0);

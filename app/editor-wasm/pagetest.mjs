@@ -1,0 +1,190 @@
+// The page itself, run: `site/index.html`'s own module script under Node, on a document that is
+// only as much of a DOM as the page touches, against the release `.wasm` the page fetches.
+//
+// `selftest.mjs` drives the module through its exports and never runs a line of the page. The
+// page "paints and decides nothing", which is true of geometry and physics, and not of the code
+// that decides what it asks for: the menu that chooses a field, the request that carries the
+// choice, the menu that has to survive a redraw. That code was run once, by hand, and then was in
+// no gate. `selftest.mjs` runs this file as its last claim, so it is in the app gate and in CI's
+// `the app` job without a line of either changing.
+//
+//   node editor-wasm/pagetest.mjs     (after the release build selftest.mjs names)
+//
+// What this cannot see: layout, paint and the canvas, which the fake document discards. A claim
+// here is about what the page sent and what it built, read off the module's own boundary.
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const wasmPath = join(here, '..', 'target', 'wasm32-unknown-unknown', 'release', 'editor_wasm.wasm');
+const pagePath = join(here, '..', 'site', 'index.html');
+const strip = join(here, '..', 'pantometry-world', 'scenes', '38-a-rubber-strip-pulled-far.json');
+
+// --- a document as large as the page uses ---------------------------------------------------
+class El {
+  constructor(tag, id) {
+    this.tag = tag; this.id = id; this.children = []; this.style = {}; this.listeners = {};
+    this.value = ''; this.checked = false; this.disabled = false; this.hidden = false;
+    this.textContent = ''; this.className = ''; this.selected = false;
+    const classes = new Set();
+    this.classList = {
+      toggle: (c, on) => { if (on ?? !classes.has(c)) classes.add(c); else classes.delete(c); },
+      add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c),
+    };
+    this.width = 800; this.height = 500;
+  }
+  set innerHTML(_) { this.children = []; }
+  get innerHTML() { return ''; }
+  // A select's value is its selected option's, as a browser's is.
+  appendChild(c) { this.children.push(c); if (this.tag === 'select' && c.selected) this.value = c.value; return c; }
+  append(...cs) { for (const c of cs) this.appendChild(c); }
+  addEventListener(k, f) { (this.listeners[k] ||= []).push(f); }
+  setPointerCapture() {} releasePointerCapture() {}
+  getBoundingClientRect() { return { width: 800, height: 500 }; }
+  querySelectorAll(sel) {
+    const cls = sel.replace('.', ''), out = [];
+    const walk = e => { for (const c of e.children) { if (c.className === cls) out.push(c); walk(c); } };
+    walk(this);
+    return out;
+  }
+  getContext() {
+    return new Proxy({}, {
+      get: (_, k) => k === 'measureText' ? () => ({ width: 0 }) : () => {},
+      set: () => true,
+    });
+  }
+}
+const byId = {};
+const $ = id => (byId[id] ||= new El(id === 'canvas' ? 'canvas' : 'div', id));
+globalThis.document = { getElementById: $, createElement: tag => new El(tag), addEventListener() {} };
+globalThis.addEventListener = () => {};
+globalThis.devicePixelRatio = 1;
+
+// --- the module, with its draw call read at the boundary ------------------------------------
+// Every request the page hands `pantometry_draw` and every answer, decoded from the module's
+// memory exactly as the page decodes them, before the page frees them.
+const fetched = [], sent = [], answered = [];
+const dec = new TextDecoder();
+globalThis.fetch = async url => { fetched.push(url); return null; };
+WebAssembly.instantiateStreaming = async (_, imports) => {
+  const { instance, module } = await WebAssembly.instantiate(readFileSync(wasmPath), imports);
+  const ex = { ...instance.exports };
+  const draw = ex.pantometry_draw;
+  ex.pantometry_draw = (ptr, len) => {
+    sent.push(JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, ptr, len))));
+    const out = draw(ptr, len);
+    const n = new DataView(ex.memory.buffer).getUint32(out, true);
+    answered.push(JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, out + 4, n))));
+    return out;
+  };
+  return { instance: { exports: ex }, module };
+};
+
+let failures = 0, claims = 0;
+function ok(claim, condition, detail = '') {
+  claims++;
+  if (condition) { console.log(`  ok    ${claim}`); }
+  else { console.log(`  FAIL  ${claim}${detail ? ' — ' + detail : ''}`); failures++; }
+}
+// The page debounces its check and yields before a run, so a claim waits for what it reads
+// rather than for a guessed number of ticks. A wait that runs out is the claim failing.
+async function until(pred, ms = 60000) {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) return false;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  return true;
+}
+const last = () => answered[answered.length - 1];
+const status = () => $('status').textContent;
+function type(text) {
+  $('text').value = text;
+  for (const f of $('text').listeners.input || []) f();
+}
+function menus() {
+  return $('colouring').children.filter(c => c.tag === 'label')
+    .map(l => ({ label: l, pick: l.children.find(c => c.tag === 'select') }));
+}
+
+console.log('the page itself, on a document that is not a browser');
+
+const html = readFileSync(pagePath, 'utf8');
+const open = '<script type="module">';
+const at = html.indexOf(open);
+const script = html.slice(at + open.length, html.indexOf('</script>', at));
+await import('data:text/javascript,' + encodeURIComponent(script));
+
+// --- boot and the scene it opens with -------------------------------------------------------
+ok('the page boots on the release module', await until(() => status().startsWith('ready')), status());
+ok('fetching the module beside it', fetched.length === 1 && fetched[0] === 'editor_wasm.wasm',
+   JSON.stringify(fetched));
+// Before a run there is nothing to colour, so the block is its outline.
+ok('and has the module draw the outline of the block it opens with',
+   answered.length > 0 && !last().error && last().lines.length > 0 && last().dots.length === 0,
+   JSON.stringify(last()?.error ?? [last()?.lines?.length, last()?.dots?.length]));
+ok('which offers nothing to colour it by', $('colouring').children.length === 0
+   && Array.isArray(last().colourings) && last().colourings.length === 0,
+   JSON.stringify(last().colourings));
+
+$('run').onclick();
+ok('pressing run runs it', await until(() => status().startsWith('ran')), status());
+// `"frames": 20` is twenty steps, and a run keeps the state it started from as well: 21.
+ok('and the slider spans its 21 frames, on the last',
+   status() === 'ran: 21 frames' && +$('frame').max === 20 && +$('frame').value === 20
+   && !$('frame').disabled,
+   `${status()}; max ${$('frame').max}, value ${$('frame').value}, disabled ${$('frame').disabled}`);
+ok('which the module draws in colour', !last().error && last().dots.length > 0,
+   JSON.stringify(last()?.error ?? last()?.dots?.length));
+
+// --- a scene that does not parse ------------------------------------------------------------
+type('{');
+ok('text that is not a scene is refused, in red',
+   await until(() => $('status').classList.contains('bad')), status());
+ok('and run and verify are greyed', $('run').disabled && $('verify').disabled);
+
+// --- colour by, on scene 38's strip ---------------------------------------------------------
+type(readFileSync(strip, 'utf8'));
+ok('scene 38 checks', await until(() => !$('run').disabled && !$('status').classList.contains('bad')),
+   status());
+$('run').onclick();
+ok('and runs', await until(() => status().startsWith('ran')), status());
+
+const offered = menus();
+ok('one menu, for the strip', offered.length === 1 && offered[0].label.textContent.startsWith('strip'),
+   offered.map(m => m.label.textContent).join(' | '));
+const pick = offered[0]?.pick;
+const names = (pick?.children || []).map(o => o.textContent);
+ok('offering its own field and each other one by its short name',
+   names[0] === 'its own' && names.includes('von Mises') && names.includes('displacement x'),
+   names.join(', '));
+ok('opened on its own', pick?.value === 'strip', pick?.value);
+const rangeOf = () => $('colouring').children.find(c => c.className === 'range')?.textContent;
+ok('with its range in metres', /^m, /.test(rangeOf() || ''), rangeOf());
+const ownDots = last().dots.length;
+
+pick.value = 'strip - von Mises';
+pick.onchange();
+ok('choosing the stress sends it', sent[sent.length - 1].colour_by?.strip === 'strip - von Mises',
+   JSON.stringify(sent[sent.length - 1].colour_by));
+ok('and the module draws the elements, in one colour',
+   last().dots.length === 36 && new Set(last().dots.map(d => d[3])).size === 1,
+   `${last().dots.length} dots (its own ${ownDots})`);
+ok('with the range in pascals, throughout', /^Pa, .*throughout$/.test(rangeOf() || ''), rangeOf());
+const chosen = menus()[0]?.pick;
+ok('and the menu shows the stress chosen', chosen?.value === 'strip - von Mises', chosen?.value);
+
+// A redraw with nothing changed keeps the very same menu, so one held open survives playback.
+$('frame').oninput();
+ok('a redraw keeps the menu it had', menus()[0]?.pick === chosen);
+
+chosen.value = 'strip';
+chosen.onchange();
+ok('choosing its own again sends no choice', !('strip' in (sent[sent.length - 1].colour_by || {})),
+   JSON.stringify(sent[sent.length - 1].colour_by));
+ok('and draws the nodes again', last().dots.length === ownDots, `${last().dots.length}`);
+
+console.log(failures ? `page: ${failures} of ${claims} failed` : `page: all ${claims} held`);
+process.exit(failures ? 1 : 0);

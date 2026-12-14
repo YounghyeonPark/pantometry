@@ -92,6 +92,14 @@ so, a cool field says *false colour* instead, and the battery returns its report
 imports nothing, so any host can run it — and a page nobody clicks proves as little as a window
 nobody photographs.
 
+That drives the module and runs no line of this page, so its last claim runs one that does:
+`editor-wasm/pagetest.mjs` imports `index.html`'s own module script under Node, on a document
+only as large as the page touches, and reads every draw request and answer at the module's
+boundary. It boots, runs the opening block, is refused a scene that does not parse, runs scene
+38 and colours its strip by its stress from the menu and back — 22 claims, a count `selftest.mjs`
+pins so a claim that stopped being reached fails it. Layout and paint it cannot see: the document
+discards them, and a claim here is about what the page sent and what it built.
+
 The CAD path is in there too, end to end in a host that is not a browser: the test writes a
 **binary STL from the format's own layout**, hands it across the boundary, and checks that a
 20 mm box on a 20 mm block fills all 64 cells — which is the claim that says the bytes were read
