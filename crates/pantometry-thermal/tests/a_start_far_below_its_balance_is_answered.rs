@@ -33,10 +33,10 @@ use pantometry_thermal::{Environment, Face, Solid3D};
 
 /// How far a cell may be from its closed form, K, as
 /// `a_sink_is_answered_by_what_it_takes_not_where_it_starts` holds one: the solve stops when a
-/// round moves the field by less than a microkelvin, which leaves `1e-6·ρ/(1 − ρ)` for a round that
-/// contracts the error by `ρ`, and ten microkelvin is a contraction of 0.91. **Borrowed, and not
-/// earned here**: measured, 6.4e-7 K at most, on the strip, and none of the cases here was seen to
-/// contract that slowly. It is the stop's error the crate holds a steady cell to, and what this
+/// round moves the field by less than a microkelvin and what its rate of contraction says is still
+/// to go is less than one too, and ten microkelvin is ten times that. **Borrowed, and not earned
+/// here**: measured, 6.4e-7 K at most, on the strip. It is the stop's error the crate holds a
+/// steady cell to, and what this
 /// file guards against does not lean on it: every failure recorded above is a refusal, a run out
 /// of sweeps or a miss of a kelvin or more.
 const SHAPE: f64 = 1e-5;

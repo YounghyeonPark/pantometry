@@ -58,11 +58,11 @@ use pantometry_core::Substance;
 use pantometry_thermal::{Environment, Face, Solid3D};
 
 /// How far a cell may be from its closed form, K, as `a_part_that_loses_nothing_keeps_the_heat_it_
-/// holds` holds one. The solve stops when a round moves the field by less than a microkelvin,
-/// which leaves `1e-6·ρ/(1 − ρ)` for a round that contracts the error by `ρ`: ten microkelvin is a
-/// contraction of 0.91. Measured here, 4.5e-8 K at most across the clearance, 9.7e-7 K from the
-/// film of the four cells, at 150 mW, and 6.19e-6 K where a film is much of its cell's diagonal,
-/// on 16 cells.
+/// holds` holds one. The solve stops when a round moves the field by less than a microkelvin and
+/// what the round's rate of contraction says is still to go, `moved·ρ/(1 − ρ)`, is less than one
+/// too: ten microkelvin is ten times what it is set to leave. Measured here, 1.31e-6 K at most,
+/// where a film is much of its cell's diagonal, on 16 cells and on 32 — 1.19e-9 K with the stop
+/// at a nanokelvin, so it is the stop's.
 const SHAPE: f64 = 1e-5;
 
 /// The starts: from near absolute zero to half again the room, through where each refusal above
@@ -370,13 +370,14 @@ fn a_cell_its_film_alone_holds_is_refused_at_its_root() {
 /// and 9.92 W drawn from that cell, so that every cell sits at `s − P·dx/2kA`, 318.38 K — the film
 /// 18% of the first cell's diagonal, and half of it as the limit's tangent at the room reads it.
 /// Read at the room by the sweep as well as by the step on the level, the stop left 1.19e-5 K at
-/// 16 cells, and now 6.185e-6 K.
+/// 16 cells, and then 6.185e-6 K.
 ///
-/// **At 32 cells it is not, and that is recorded as open.** The sweep reads the larger of the
-/// film's slope and that tangent, which here is the tangent, and the stop leaves 1.23e-5 K, the
-/// worst cell, measured; 2.43e-5 K with the tangent in the step on the level too, and 6.19e-6 K
-/// with the film's slope in the sweep alone — which, from below a convex `T⁴`, overshoots:
-/// `a_start_far_below_its_balance_is_answered` has where.
+/// **And 32 cells, which the stop did not answer to `SHAPE`.** The sweep reads the larger of the
+/// film's slope and that tangent, which here is the tangent, and its rounds contract what is left
+/// by 0.9108 each, steadily, from the sixtieth: stopped at the first that moved less than a
+/// microkelvin, the 137th, on 9.1e-7 K, it had `ρ/(1 − ρ)` of that still to go, 9.3e-6 K, and its
+/// worst cell was 1.23e-5 K out. The stop reads that rate now, and 16 and 32 cells each come to
+/// 1.31e-6 K.
 #[test]
 fn a_film_that_is_much_of_its_cells_diagonal_is_answered() {
     let sigma = STEFAN_BOLTZMANN.to_si();
@@ -384,7 +385,7 @@ fn a_film_that_is_much_of_its_cells_diagonal_is_answered() {
     let area = dx * dx;
     let room4 = (room * room) * (room * room);
     let t = odd_root(room4 - p / (0.9 * sigma * area)) - p / (2.0 * k * area / dx);
-    for n in [4, 16] {
+    for n in [4, 16, 32] {
         let b = Solid3D::new(
             "row",
             stuff(k, 0.9),

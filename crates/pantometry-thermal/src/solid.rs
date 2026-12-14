@@ -3057,6 +3057,8 @@ impl Solid3D {
         // the balance cannot tell from one at zero is lifted to it — see the exit — and given in
         // place of any refusal that comes after.
         let mut deferred: Option<Violation> = None;
+        // What the round before moved the field by, for the rate the stop reads.
+        let mut last_moved = f64::INFINITY;
         for round in 0..STEADY_SWEEPS {
             for (a, b, coefficient) in &self.gaps {
                 let pair = self.crossing_at(&t, *a, *b, *coefficient);
@@ -3188,7 +3190,8 @@ impl Solid3D {
             }
             near_cold.fill(f64::INFINITY);
             near_hot.fill(f64::NEG_INFINITY);
-            // Converged when a whole sweep moves the field by less than a microkelvin. Absolute
+            // Converged when a whole sweep moves the field by less than a microkelvin, and its rate
+            // says less than one is left to go — see the exit. Absolute
             // rather than relative to the span: a block settling *at* ambient has no span to be
             // relative to, and a microkelvin is four orders below anything any scene here asserts.
             // **The slow mode is a uniform shift, and it is one scalar equation.** Relaxation
@@ -3231,9 +3234,10 @@ impl Solid3D {
             // nothing has a slope, and was refused 665.43 K from its balance. What the larger
             // costs is where the tangent reads a film as more of its cell's diagonal than it is:
             // on a row of 32 cells of 1.76 W/m·K and a centimetre drawing 9.92 W from the one a
-            // film from 1200 K warms, the stop leaves 1.23e-5 K, as it did with the tangent in
-            // the sweep alone, where the slope alone left 6.19e-6 K and the tangent in both
-            // places 2.43e-5 K.
+            // film from 1200 K warms, each round contracts what is left by 0.9108, and a stop that
+            // read only what a round moved left 1.23e-5 K, as it did with the tangent in the
+            // sweep alone, where the slope alone left 6.19e-6 K and the tangent in both places
+            // 2.43e-5 K. The stop reads that rate now — see the exit.
             //
             // **What each body is out of balance by is read off what crosses its boundary**, each
             // kind summed on its own: what its cells generate, less what its films and air take,
@@ -4027,7 +4031,27 @@ impl Solid3D {
             // nothing — see the step the bodies of a part take together, above. Where it asked
             // for nothing, a sealed pair at 20 K and 0 K was answered with the cold one at
             // 2.6e-7 K, where both balance at 10 K.
-            if round > 0 && moved < 1e-6 && asked < 1e-6 {
+            // **And a field still moving at a steady rate is as far from its balance as the rest
+            // of that rate adds up to.** A round that contracts what is left by `ρ` has
+            // `moved·ρ/(1 − ρ)` still to go, which past `ρ = 1/2` is more than it moved. Measured:
+            // a row of 32 cells of 1.76 W/m·K and a centimetre drawing 9.92 W from the one a film
+            // from 1200 K warms contracted by 0.9108 a round from the sixtieth to the stop, which
+            // came at the 137th on a round of 9.1e-7 K with 9.3e-6 K still to go by that rate,
+            // its worst cell 1.23e-5 K out; it comes to 1.31e-6 K now. `ρ` is
+            // read off this round and the last, and only a round that contracts is read by it. One
+            // that moved no less than the last is read as before, by what it moved: a field at its
+            // rounding cycles there, moving the same each round. Measured: a nanowatt across
+            // emissivity 1e-11 moved 2.27e-13 K a round from its third to its two-thousandth, and a
+            // microwatt into a sink at 0 K behind a film 1.93e-14 K from its 199th, each rate
+            // exactly 1, and both ran out of sweeps when that was read as not settling.
+            let rate = moved / last_moved;
+            let left = if rate < 1.0 {
+                moved * rate / (1.0 - rate)
+            } else {
+                moved
+            };
+            last_moved = moved;
+            if round > 0 && moved < 1e-6 && asked < 1e-6 && left < 1e-6 {
                 // **A cell nothing moved is not balanced by that.** A cell whose every slope is
                 // zero — no face that conducts, no pair, and a film with no convection to a room
                 // at absolute zero, its surface at zero where `T·|T|³` is flat — is passed over

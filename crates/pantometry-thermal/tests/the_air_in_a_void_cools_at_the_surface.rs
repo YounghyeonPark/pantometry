@@ -107,8 +107,9 @@ struct Slab {
 }
 
 /// How far a cell of the slab may be from the closed form, K. The steady solve stops when a
-/// sweep moves the field by less than a microkelvin, and what that leaves is measured at 5.9e-6 K
-/// at most here, over-relaxed as long as the slab rather than as its block, which with the void
+/// sweep moves the field by less than a microkelvin and its rate of contraction leaves less than
+/// one to go, and what that leaves is measured at 1.2e-6 K at most here — 5.9e-6 K when it read
+/// only the move, over-relaxed as long as the slab rather than as its block, which with the void
 /// is twice as long: 7.2e-6 K that way; against the air charged at the centre, which missed by 41 K and more on the
 /// slabs of `k = 0.6`, 16.7 K on the one the air heats and 0.025 K on the conductor, at 32 cells.
 const CELL: f64 = 1e-4;

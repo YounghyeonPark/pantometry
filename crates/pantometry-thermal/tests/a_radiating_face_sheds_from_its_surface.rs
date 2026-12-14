@@ -211,10 +211,11 @@ fn a_radiating_slab_sits_where_a_convecting_one_does() {
                 }
             };
             let offset = heating * dx * dx / (8.0 * k);
-            // The steady solve stops when a sweep moves the field by less than a microkelvin, and
-            // what that leaves is the tolerance: measured, 9.6e-6 K at most over these cases, and
-            // 1.6e-5 K at twice the cells, so 1e-4 K is ten times what is here, against an error
-            // of 2.3 K and more when the surface was read at the centre.
+            // The steady solve stops when a sweep moves the field by less than a microkelvin and
+            // its rate of contraction leaves less than one to go, and what that leaves is the
+            // tolerance: measured, 2.3e-6 K at most over these cases — 9.6e-6 K, and 1.6e-5 K at
+            // twice the cells, when it read only the move — so 1e-4 K is forty times what is here,
+            // against an error of 2.3 K and more when the surface was read at the centre.
             let mut worst: f64 = 0.0;
             for (i, got) in t.iter().enumerate() {
                 let x = (i as f64 + 0.5) * dx;

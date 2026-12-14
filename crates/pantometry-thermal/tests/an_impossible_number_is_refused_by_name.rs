@@ -1104,14 +1104,15 @@ fn the_limits_a_caller_can_mean_still_run() {
             line[n - 1] - ambient
         );
         // **The solver's alone.** The line is exact for the operator, so what is left is the
-        // solve's stopping rule: it stops when no round moves a cell by 1e-6 K, and what that
-        // leaves is the slow mode's remaining decay. A round here is an over-relaxed sweep — at
-        // `ω = 2/(1 + sin(π/m))` for the longest axis, 1.4465 for the film's eight cells and
-        // 1.4903 for the air's nine — and then the uniform shift, and that iteration contracts at
-        // `ρ = 0.73` and 0.70, from its own matrix, by an emulation in `f64` that reproduces both
-        // measured errors to four figures. Measured, 3.6e-6 K and 2.8e-6 K: 4.4 and 3.8 times the
-        // last round's move, rather than the `ρ/(1 − ρ)` of 2.7 and 2.3, because `ρ` is a rate and
-        // not a norm. So 1e-5 K: ten times the stopping rule and 2.8 times the larger error. A film
+        // solve's stopping rule, and what that leaves is the slow mode's remaining decay. A round
+        // here is an over-relaxed sweep — at `ω = 2/(1 + sin(π/m))` for the longest axis, 1.4465
+        // for the film's eight cells and 1.4903 for the air's nine — and then the uniform shift,
+        // and that iteration contracts at `ρ = 0.73` and 0.70, from its own matrix, by an
+        // emulation in `f64` that reproduced both errors of a stop at no round moving a cell by
+        // 1e-6 K to four figures: 3.6e-6 K and 2.8e-6 K, 4.4 and 3.8 times the last round's move,
+        // rather than the `ρ/(1 − ρ)` of 2.7 and 2.3, because `ρ` is a rate and not a norm. The
+        // stop asks that what the rate leaves be under 1e-6 K as well now, and measured, both are
+        // 1.405e-6 K. So 1e-5 K: ten times the stopping rule and seven times the error. A film
         // read at the centre rather than the surface would put every cell 0.1 K off, and a film
         // without limit read as none would have no balance at all.
         assert!(worst < 1e-5, "{name}: {worst:e} K off the held line");

@@ -74,10 +74,11 @@ use pantometry_core::Substance;
 use pantometry_thermal::{Environment, Face, Solid3D};
 
 /// How far a cell may be from its closed form, K, as the crate's other steady-state tests hold
-/// one: the stop at a microkelvin a round leaves `1e-6·ρ/(1 − ρ)` for a round contracting by `ρ`.
-/// **Borrowed, and not earned here**: measured, 2.3e-6 K at most, four bodies under a film of
-/// 10 W/m²·K from a room at 0 K, and 7.5e-9 K elsewhere; what this file guards against is a miss
-/// of 1e-4 K or more, or a refusal.
+/// one: the stop, at a microkelvin a round and a microkelvin still to go by the round's rate of
+/// contraction, is set to leave a tenth of it. **Borrowed, and not earned here**: measured,
+/// 1.43e-6 K at most, a cell that generates nothing between bodies of emissivity 1e-11 — 2.3e-6 K
+/// before the stop read the rate, four bodies under a film of 10 W/m²·K from a room at 0 K; what
+/// this file guards against is a miss of 1e-4 K or more, or a refusal.
 const SHAPE: f64 = 1e-5;
 
 const DX: f64 = 1e-3;

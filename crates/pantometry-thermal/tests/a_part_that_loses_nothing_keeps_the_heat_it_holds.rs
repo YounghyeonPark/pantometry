@@ -61,9 +61,10 @@ use pantometry_thermal::{Axis, Environment, Face, Solid3D};
 const LEVEL: f64 = 16.0 * 400.0 * f64::EPSILON;
 
 /// How far a cell may be from its closed form, K. The solve stops when a round moves the field by
-/// less than a microkelvin, which leaves `1e-6·ρ/(1 − ρ)` for a round that contracts the error by
-/// `ρ`: ten microkelvin is a contraction of 0.91. Measured here, 1.2e-6 K at most, in the block of
-/// two materials in three dimensions; against levels that missed by 25 K and more.
+/// less than a microkelvin and what the round's rate of contraction says is still to go,
+/// `moved·ρ/(1 − ρ)`, is less than one too: ten microkelvin is ten times what it is set to leave.
+/// Measured here, 6.7e-7 K at most, in the block of two materials in three dimensions; against
+/// levels that missed by 25 K and more.
 const SHAPE: f64 = 1e-5;
 
 /// How far what a clearance carries may be from what crosses it, as a share. A cell's `SHAPE`

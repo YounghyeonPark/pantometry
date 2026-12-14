@@ -1559,6 +1559,19 @@ protects nothing.
 
 ### Fixed
 
+- **The steady solve stopped on a slow row ten times further out than a round's move**
+  (`pantometry-thermal`). `Solid3D::steady_state` stopped at the first round that moved the field
+  by less than a microkelvin, and a round contracting what is left by `ρ` has `moved·ρ/(1 − ρ)`
+  still to go. Measured on a row of 32 cells drawing 9.92 W from the one a film from 1200 K warms:
+  0.9108 a round from the sixtieth, the stop at the 137th on 9.1e-7 K, the worst cell 1.23e-5 K
+  out, past the tests' 1e-5 K; recorded as open. The stop now also asks that what the rate leaves,
+  `ρ` read off this round and the last, be under a microkelvin; a round that did not contract is
+  read by its move, as before, since below 1e-13 K a field cycles at its rounding at a rate of
+  exactly 1, and two near-0 K tests ran out of sweeps when that was read as not settling. The row
+  comes to 1.31e-6 K at 16 and 32 cells (1.19e-9 K with the stop at a nanokelvin); a radiating
+  slab 9.6e-6 → 2.3e-6 K, a slab facing air 5.9e-6 → 1.2e-6 K, a held line 3.6e-6 → 1.405e-6 K.
+  The tolerances stay and say why against the new stop. 4 sabotages, each failing what it names.
+
 - **The beam test credited the centre-sampled beam's error to the grid** (`pantometry`'s tests).
   `beam_heats_where_it_lands` held a settled hot spot to its quadrature reference and said the
   grid added 0.26%, +0.2613%. Half of it was the beam's: `Flux::profiled` gives each face the
