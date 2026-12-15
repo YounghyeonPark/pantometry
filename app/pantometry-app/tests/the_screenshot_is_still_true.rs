@@ -88,7 +88,9 @@ fn holds(file: &str, stem: &str) {
     // current, not that it is right: `docs/editor-protein.png` showed its colour bar's two ends
     // run together as `3.9674e-119.5054e-11`, and its caption recorded the collision as faithfully
     // as the rest. A figure on the README's first screen is held to what every swept width is.
-    for key in ["overlap", "cut"] {
+    // `over_model` since the figure of scene 29 carried its colour bar's name, its field's note
+    // and the draw count across the bracket at `overlap=0`.
+    for key in ["overlap", "cut", "over_model"] {
         let n = fresh
             .lines()
             .find_map(|l| l.strip_prefix(&format!("{key}=")))
@@ -96,7 +98,7 @@ fn holds(file: &str, stem: &str) {
         assert_eq!(
             n,
             Some(0),
-            "docs/{stem}.png's frame has {key}={n:?}; the lines marked `=` or `!`:\n{fresh}"
+            "docs/{stem}.png's frame has {key}={n:?}; the lines marked `=`, `!` or `^`:\n{fresh}"
         );
     }
 

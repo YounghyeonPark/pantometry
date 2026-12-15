@@ -273,7 +273,7 @@ pub fn draw_readout(
     at: egui::Pos2,
     text: &str,
     visuals: &egui::Visuals,
-) {
+) -> egui::Rect {
     let font = egui::FontId::monospace(11.0);
     let galley = painter.layout_no_wrap(text.to_string(), font, visuals.strong_text_color());
     let pad = egui::vec2(6.0, 3.0);
@@ -290,4 +290,5 @@ pub fn draw_readout(
         egui::StrokeKind::Inside,
     );
     painter.galley(origin + pad, galley, visuals.strong_text_color());
+    box_rect
 }

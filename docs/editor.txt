@@ -3,9 +3,12 @@ texts=148
 elided=3
 cut=0
 overlap=0
+over_model=0
+cover=3640
 unwritable=0
 callbacks=1
-viewport=738,58 754x604
+viewport=738,58 559x474
+view=738,58 754x604
       16     4    20  File
       60     4    23  Edit
      107     4    28  View
@@ -74,7 +77,9 @@ viewport=738,58 754x604
       66   362    53  Readings
      261   364    30  Group
       78   386    43  bracket
+     920   386    40  bracket
      261   387    30  Group
+    1152   390    21  max
       82   408    28  peak
      255   410    36  Scalar
       82   432    32  mean
@@ -83,15 +88,13 @@ viewport=738,58 754x604
      255   456    36  Scalar
       82   478    54  absorbed
      255   479    36  Scalar
-     990   480    40  bracket
      308   492    37  Assets
      675   492    38  rescan
-     990   494   247  field: false colour — nothing here is hot enough to glow
       82   500    60  generated
      255   502    36  Scalar
-     746   520   181  0 triangles, 0 lines, 0 paints
      316   524     7  +
      339   526   126  parts/heat-sink.stl
+     746   538   287  bracket: false colour — nothing here is hot enough to glow
        8   544    54  Inspector
      316   548     7  +
      339   548   126  parts/l-bracket.stl
@@ -102,7 +105,7 @@ viewport=738,58 754x604
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     808   578    30  20 mm
+     793   578    30  20 mm
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +

@@ -1,0 +1,135 @@
+//! **The viewport's words are beside the model, not across it.**
+//!
+//! `--ui-dump`'s `overlap` compares strings with strings, and the model is not a string. Scene 29's
+//! committed figure carried the colour bar's name, its field's note and the shaded pass's draw
+//! count across the bracket, with an unlabelled ring on its edge, at `overlap=0`. The dump now
+//! reports `over_model`: strings that touch a shaded triangle as the last paint projected it,
+//! leaving out the labels that belong on the model — a domain's name at its corner, a face's name,
+//! a readout on its plate. `cover` is how many triangles that was read against, so a zero is a zero
+//! about something.
+//!
+//! The scenes are chosen by what each once wrote over itself: 29's notes and colour bar, 18's and
+//! 25's and 39's readings down the right edge, 33's one reading, 02's `max` on the room's name, 35's
+//! summary note scrolled under the form, and 31 because it is the other committed figure.
+
+#![cfg(not(target_family = "wasm"))]
+
+fn dump(args: &[&str]) -> String {
+    let mut argv = vec!["--ui-dump".to_string()];
+    argv.extend(args.iter().map(|a| (*a).to_string()));
+    let none = std::env::temp_dir().join("pantometry-no-such-recent-list.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pantometry"))
+        .args(&argv)
+        .env("PANTOMETRY_RECENT", none.to_string_lossy().into_owned())
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "--ui-dump {argv:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn scene(prefix: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pantometry-world/scenes");
+    std::fs::read_dir(&dir)
+        .expect("the scenes directory reads")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix))
+        })
+        .unwrap_or_else(|| panic!("no scene {prefix}"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn header(d: &str, key: &str) -> usize {
+    d.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key} in:\n{d}"))
+        .parse()
+        .expect("a number")
+}
+
+#[test]
+fn no_scene_writes_over_its_own_model() {
+    for prefix in ["02-", "18-", "25-", "29-", "31-", "33-", "35-", "39-"] {
+        let d = dump(&[&scene(prefix), "--ran"]);
+        assert!(
+            header(&d, "cover") > 0,
+            "{prefix}: no surfaces were read, so over_model says nothing:\n{d}"
+        );
+        assert_eq!(
+            (header(&d, "over_model"), header(&d, "overlap")),
+            (0, 0),
+            "{prefix}: a string over the model (^) or over another (=):\n{d}"
+        );
+    }
+}
+
+/// **The ring says what it marks.** The region's maximum is circled on the model, and the circle
+/// alone was a cyan ring nothing on screen explained.
+#[test]
+fn the_ring_on_the_model_is_named() {
+    let d = dump(&[&scene("29-"), "--ran"]);
+    let (vx, _, vw, _) = viewport(&d);
+    // The dump's columns: two marks, x, y and width at five each, two spaces, then the string.
+    let in_view = d
+        .lines()
+        .filter(|l| l.get(22..).map(str::trim_end) == Some("max"))
+        .filter_map(|l| l[2..8].trim().parse::<f32>().ok())
+        .any(|x| x >= vx && x <= vx + vw);
+    assert!(in_view, "no `max` beside the ring in the view:\n{d}");
+}
+
+/// **A long note leaves the form on screen.** With the assets under the settings rather than in a
+/// column of their own, scene 35's four-line clearance note ran down over `Assets`; held in a
+/// scroll area of its own, it must not take the section either, or the form is laid out below
+/// the section's foot and seen nowhere — `~` in the dump's first column.
+#[test]
+fn a_long_note_leaves_the_form_on_screen() {
+    let d = dump(&[&scene("35-"), "--ran"]);
+    let form = d
+        .lines()
+        .find(|l| {
+            l.get(22..)
+                .is_some_and(|t| t.starts_with("the scene itself"))
+        })
+        .unwrap_or_else(|| panic!("no form heading:\n{d}"));
+    assert!(!form.starts_with('~'), "the form is out of sight:\n{d}");
+    assert!(
+        d.lines().any(
+            |l| l.get(22..).is_some_and(|t| t.starts_with("note: casting")) && !l.starts_with('~')
+        ),
+        "and the note is on screen too:\n{d}"
+    );
+}
+
+/// **The draw count is the renderer's, and asked for.** It was under every model a reader opened.
+#[test]
+fn the_draw_count_is_not_shown_unless_asked_for() {
+    let d = dump(&[&scene("29-"), "--ran"]);
+    assert!(
+        !d.contains(" triangles, "),
+        "the shaded pass's count is on the picture:\n{d}"
+    );
+}
+
+fn viewport(d: &str) -> (f32, f32, f32, f32) {
+    let v = d
+        .lines()
+        .find_map(|l| l.strip_prefix("viewport="))
+        .unwrap_or_else(|| panic!("no viewport:\n{d}"));
+    let (at, size) = v.split_once(' ').expect("x,y wxh");
+    let (x, y) = at.split_once(',').expect("x,y");
+    let (w, h) = size.split_once('x').expect("wxh");
+    (
+        x.parse().expect("x"),
+        y.parse().expect("y"),
+        w.parse().expect("w"),
+        h.parse().expect("h"),
+    )
+}

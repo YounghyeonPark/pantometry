@@ -1018,8 +1018,10 @@ pub fn paint(painter: &egui::Painter, origin: egui::Pos2, drawing: &chart::Drawi
 pub struct Overlay {
     /// Each a polyline.
     pub lines: Vec<Vec<[f64; 3]>>,
-    /// Each a point to circle.
-    pub marks: Vec<[f64; 3]>,
+    /// Each a point to circle, and the word the panel calls it by. A circle alone was a cyan ring
+    /// on scene 29's bracket that nothing on screen explained: it is where the region's `max` is,
+    /// and the panel's row says `max` beside the place.
+    pub marks: Vec<([f64; 3], &'static str)>,
 }
 
 /// The overlay for what `r` is reading in `frame` of `run`: nothing until the panel has set its
@@ -1056,10 +1058,10 @@ pub fn overlay(r: &Results, run: &viewer_core::Run, frame: usize) -> Overlay {
         }
         Tab::Line => {
             out.lines.push(vec![world(r.a), world(r.b)]);
-            out.marks.push(world(r.a));
-            out.marks.push(world(r.b));
+            out.marks.push((world(r.a), "start"));
+            out.marks.push((world(r.b), "end"));
         }
-        Tab::Point => out.marks.push(world(r.point)),
+        Tab::Point => out.marks.push((world(r.point), "probe")),
         Tab::Region => {
             // Where the largest value is, read from the statistics the panel last drew.
             if let Some(s) = r
@@ -1068,7 +1070,7 @@ pub fn overlay(r: &Results, run: &viewer_core::Run, frame: usize) -> Overlay {
                 .and_then(|(_, h)| h.get(frame))
                 .and_then(|h| h.1)
             {
-                out.marks.push(world(s.max_at));
+                out.marks.push((world(s.max_at), "max"));
             }
             if let Some(b) = r.within() {
                 let corners = g.place.corners_of(b);

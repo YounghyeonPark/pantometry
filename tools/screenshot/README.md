@@ -114,5 +114,11 @@ bar's two ends run together as `3.9674e-119.5054e-11` for exactly that reason. I
 recorded the collision faithfully, as `overlap=0` at the time, because the overlap check shrank
 rects sideways too.
 
+**And `over_model=0`.** `overlap` compares strings with strings, and the model is not one:
+`docs/editor.png` carried the colour bar's name, the field's note and the shaded pass's draw count
+across the bracket at `overlap=0`. `over_model` counts the strings that touch a shaded triangle as
+the frame projected it, leaving out the labels that belong on the model, and `cover` says how many
+triangles that was, so a zero is a zero about something.
+
 When it fails, retake the picture with the command above. Editing `editor.txt` alone would restore
 the green and leave the PNG exactly as stale as it was, which is why one script writes both.

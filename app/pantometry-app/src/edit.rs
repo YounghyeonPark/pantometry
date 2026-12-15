@@ -366,6 +366,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         Some(p) => App::new(Some(p)),
         None => App::empty(),
     };
+    app.dumping = true;
     // And the third, which a window reaches by clicking New project. Without it the chooser is
     // the one screen this hook cannot see, which is the position the whole editor was in.
     if let Some(ticked) = choosing {
@@ -617,9 +618,16 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
     // colour bar's two ends did exactly that on `docs/editor-protein.png` — `3.9674e-11` ending at
     // x=1121 and `9.5054e-11` starting there, read as one number — at `overlap=0`. A galley's
     // width is its glyphs' advance, so side by side, touching is touching.
+    //
+    // **What is seen of each, which is the string cut to its clip.** A scroll area lays out the
+    // lines it has scrolled past and the painter clips them away; compared whole, scene 35's
+    // summary note, scrolled under the form's heading, was counted on top of `Scene` and the form's
+    // first line, which nobody can see. A string wholly outside its clip is seen nowhere.
     let piled = |a: &Drawn, b: &Drawn| {
         let slack = egui::vec2(0.0, 2.0);
-        a.at.shrink2(slack).intersects(b.at.shrink2(slack))
+        let seen = |d: &Drawn| d.at.intersect(d.clip).shrink2(slack);
+        let (a, b) = (seen(a), seen(b));
+        a.is_positive() && b.is_positive() && a.intersects(b)
     };
     let mut over = 0usize;
     for (i, a) in texts.iter().enumerate() {
@@ -629,12 +637,29 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
             }
         }
     }
+    // **A string written over the model.** `overlap` compares strings with strings, and the
+    // model is not one: scene 29's colour bar name, its field's note and the shaded pass's draw
+    // count were all written across the bracket at `overlap=0`. The shaded triangles as the last
+    // paint projected them are the model; a string touching one is counted, unless it sits in a
+    // label that belongs there — a domain's name at its corner, a face's name, a readout on its
+    // plate. Shrunk as `piled` shrinks, for the same slack.
+    let on_model = |d: &Drawn| {
+        let r = d.at.shrink2(egui::vec2(0.0, 2.0));
+        !app.attached
+            .iter()
+            .any(|a| a.expand(1.0).contains_rect(d.at))
+            && app.cover.iter().any(|t| triangle_touches(t, r))
+    };
+    let over_model = texts.iter().filter(|d| on_model(d)).count();
     // **The viewport's rect, because that rect is the defect this whole hook exists for.** It
     // was handed zero width once and drew nothing, correctly, for an afternoon in the renderer.
     // Reported rather than inferred from what happens to be drawn inside it.
     let mut s = format!(
-        "size={width}x{height}\ntexts={}\nelided={elided}\ncut={cut_off}\noverlap={over}\nunwritable={}\ncallbacks={}\n",
+        "size={width}x{height}\ntexts={}\nelided={elided}\ncut={cut_off}\noverlap={over}\nover_model={over_model}\ncover={}\nunwritable={}\ncallbacks={}\n",
         texts.len(),
+        // How many triangles `over_model` was read against: zero is a frame with no surfaces,
+        // or a check that saw nothing, and a reader of `over_model=0` needs to know which.
+        app.cover.len(),
         unwritable.len(),
         callbacks.len()
     );
@@ -654,6 +679,15 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
             r.height()
         ));
     }
+    if let Some(r) = app.view_rect {
+        s.push_str(&format!(
+            "view={:.0},{:.0} {:.0}x{:.0}\n",
+            r.left(),
+            r.top(),
+            r.width(),
+            r.height()
+        ));
+    }
     // A string that sits on another is marked the way a cut one is, so the dump names the pair
     // rather than only counting it.
     for d in &texts {
@@ -665,10 +699,20 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
                 "!"
             } else if unwritten {
                 "?"
+            } else if !d.at.intersects(d.clip) {
+                // Laid out and seen nowhere: scrolled past, or pushed below a section's foot.
+                // `overlap` reads only what is seen, so this is where an unseen string shows.
+                "~"
             } else {
                 " "
             },
-            if on_another { "=" } else { " " },
+            if on_another {
+                "="
+            } else if on_model(d) {
+                "^"
+            } else {
+                " "
+            },
             d.at.left(),
             d.at.top(),
             d.at.width(),
@@ -676,6 +720,59 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         ));
     }
     Ok(s)
+}
+
+/// One reading as the viewport's column writes it, and as the column is measured.
+fn reading_line(r: &viewer_core::Reading) -> String {
+    format!(
+        "{} {} {} {}",
+        r.domain,
+        r.label,
+        editor_core::magnitude(r.value),
+        r.unit
+    )
+}
+
+/// Whether a screen triangle and a rect share any point: a corner of either inside the other, or
+/// an edge of the one crossing an edge of the other. Exact for the convex pair; a string's rect is
+/// small against a model, so the cheap bounding-box test turns almost every triangle away first.
+fn triangle_touches(t: &[egui::Pos2; 3], r: egui::Rect) -> bool {
+    let bounds = egui::Rect::from_points(t);
+    if !bounds.intersects(r) {
+        return false;
+    }
+    if t.iter().any(|p| r.contains(*p)) {
+        return true;
+    }
+    let cross = |o: egui::Pos2, a: egui::Pos2, b: egui::Pos2| {
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    };
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
+    let inside = |p: egui::Pos2| {
+        let s = [
+            cross(t[0], t[1], p),
+            cross(t[1], t[2], p),
+            cross(t[2], t[0], p),
+        ];
+        s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+    };
+    if corners.iter().any(|c| inside(*c)) {
+        return true;
+    }
+    let crosses = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2| {
+        let (d1, d2) = (cross(a, b, c), cross(a, b, d));
+        let (d3, d4) = (cross(c, d, a), cross(c, d, b));
+        d1 * d2 < 0.0 && d3 * d4 < 0.0
+    };
+    (0..3).any(|i| {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        (0..4).any(|j| crosses(a, b, corners[j], corners[(j + 1) % 4]))
+    })
 }
 
 /// A menu on the bar, closing the way it did before egui 0.32.
@@ -1049,6 +1146,29 @@ struct App {
     /// default because a temperature is read on a linear one; on, a compartment's terminal phase
     /// is a straight line whose slope is its rate. See `editor_core::chart`.
     log_readings: bool,
+    /// Say in the viewport how many triangles, lines and paints the shaded pass drew. Off by
+    /// default: it is the one way to tell a pass that drew nothing from one never asked to, which
+    /// is a question about the renderer, and on by default it was `3640 triangles, 12 lines, 64
+    /// paints` under every model a reader opened.
+    draw_counts: bool,
+    /// Set by `--ui-dump` alone: keep what [`App::cover`] is computed from. A window never pays
+    /// for a second copy of its surfaces.
+    dumping: bool,
+    /// The shaded surfaces as last built, framing-local, while [`App::dumping`]: positions and
+    /// triangle indices, the same numbers the GPU was handed.
+    solid_copy: Option<(Vec<f32>, Vec<u32>)>,
+    /// The last paint's surfaces on screen, a triangle each, while [`App::dumping`] — so the dump
+    /// can say which strings were written over the model, the one collision its `overlap` column
+    /// could not see because the model is not a string.
+    cover: Vec<[egui::Pos2; 3]>,
+    /// Where the last paint wrote a label that belongs on the model — a domain's name at its
+    /// corner, a face's name, the word beside a results ring. Over the model by design, so the
+    /// dump does not count them.
+    attached: Vec<egui::Rect>,
+    /// The whole viewport the last paint was given: the stage the picture is projected into and
+    /// the strip of readouts under it. The dump reports it as `view=` beside the stage's
+    /// `viewport=`, which is the rect the paint callback was handed.
+    view_rect: Option<egui::Rect>,
     /// Start a run on the first update. Set by `--run`; cleared once it has fired.
     run_at_once: bool,
     /// The window title last sent, so it is sent when it changes rather than every frame.
@@ -1220,6 +1340,12 @@ impl App {
             built: None,
             shaded: true,
             log_readings: false,
+            draw_counts: false,
+            dumping: false,
+            solid_copy: None,
+            cover: Vec::new(),
+            attached: Vec::new(),
+            view_rect: None,
             run_at_once: false,
             title: String::new(),
             shaded_probes: Vec::new(),
@@ -1994,6 +2120,7 @@ impl App {
                     // For the scenes with nothing to place, whose viewport is their readings
                     // against time. It changes the picture, so it is here and not in a panel.
                     ui.checkbox(&mut self.log_readings, "Readings on log axes");
+                    ui.checkbox(&mut self.draw_counts, "What the shaded pass drew");
                     ui.separator();
                     // **Solo is the outliner's.** It acts on the *selection*, and the
                     // outliner is where a selection is made — so the checkbox sits in its header,
@@ -2571,13 +2698,23 @@ impl App {
                         });
                         ui.separator();
                         if let Some(summary) = &self.checked.summary {
-                            ui.label(summary.clone());
-                            for note in &self.checked.notes {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(230, 180, 60),
-                                    format!("note: {note}"),
-                                );
-                            }
+                            // **Scrolled, at most two fifths of the section.** The summary and
+                            // its notes sat above the form with nothing holding them, and with
+                            // the assets under this section rather than in a column of their own
+                            // scene 35's four-line clearance note ran down over `Assets` and its
+                            // first row.
+                            egui::ScrollArea::vertical()
+                                .id_salt("summary")
+                                .max_height(ui.available_height() * 0.4)
+                                .show(ui, |ui| {
+                                    ui.label(summary.clone());
+                                    for note in &self.checked.notes {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(230, 180, 60),
+                                            format!("note: {note}"),
+                                        );
+                                    }
+                                });
                             ui.separator();
                         }
                         if self.source {
@@ -4505,7 +4642,62 @@ impl App {
     fn viewport(&mut self, ui: &mut egui::Ui) {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-        let rect = response.rect;
+        let whole = response.rect;
+        self.view_rect = Some(whole);
+
+        // **The model has a stage, and the readouts have the strip under it.** The scale bar,
+        // the colour bar, the line of notes and the transport took the viewport's bottom while
+        // the camera fitted the model to the whole of it, so a fitted model sat under them:
+        // scene 29's colour bar name `bracket / °C` was written over the bracket, and its note
+        // over the bracket's foot. The picture is projected into `rect`, the stage, and only
+        // what reads the picture is drawn in the strip.
+        //
+        // Counted, not measured, for the reason the transport is: a row for the frame slider
+        // with its time, three for the isosurface level with its name and its note, 22 points a
+        // widget row; then three bands of 26, the scale bar's, the colour bar's and the notes'.
+        // `colour_bar` occupies `bottom - 34 .. bottom - 10` of whatever rect it is given, and
+        // the scale bar `bottom - 33 .. bottom - 14`, so one band is 26 points.
+        const BAND: f32 = 26.0;
+        let rows = usize::from(self.run.as_ref().is_some_and(|v| v.run.frames.len() > 1)) * 2
+            + usize::from(self.iso.is_some()) * 3;
+        let reserved = if rows == 0 {
+            0.0
+        } else {
+            8.0 + rows as f32 * 22.0
+        };
+        // **And the readings have the column at the right.** A run's readings are listed down the
+        // viewport's right edge, and a fitted model reached under them: scene 25's `stress peak
+        // von Mises` and three more were written across the module, scene 18's four across the
+        // puck. The stage stops where the widest of them starts.
+        let column = self
+            .run
+            .as_ref()
+            .and_then(|v| v.run.frames.get(v.frame))
+            .map_or(0.0, |f| {
+                f.readings
+                    .iter()
+                    .map(|r| {
+                        painter
+                            .layout_no_wrap(
+                                reading_line(r),
+                                egui::FontId::monospace(11.0),
+                                egui::Color32::WHITE,
+                            )
+                            .size()
+                            .x
+                            + 16.0
+                    })
+                    .fold(0.0, f32::max)
+            });
+        // Never less than half the viewport either way: a small window keeps a picture, and the
+        // readouts may then reach into it, which is legible; a stage of no size is not.
+        let rect = egui::Rect::from_min_max(
+            whole.min,
+            egui::pos2(
+                (whole.max.x - column).max(whole.center().x),
+                (whole.max.y - reserved - 3.0 * BAND).max(whole.center().y),
+            ),
+        );
         let aspect = (rect.width() / rect.height().max(1.0)) as f64;
 
         // **The world this paint frames**, hoisted above the camera because the handles need it
@@ -4803,16 +4995,16 @@ impl App {
                     &self.checked.bodies,
                     &view.run,
                     self.log_readings,
-                    rect.width() as f64,
-                    rect.height() as f64,
+                    whole.width() as f64,
+                    whole.height() as f64,
                     view.frame,
                 ) {
-                    crate::results::paint(&painter, rect.min, &drawing);
+                    crate::results::paint(&painter, whole.min, &drawing);
                     return;
                 }
             }
             painter.text(
-                rect.center(),
+                whole.center(),
                 egui::Align2::CENTER_CENTER,
                 editor_core::nothing_to_draw(self.checked.error.is_none(), self.run.is_some()),
                 egui::FontId::proportional(14.0),
@@ -4836,6 +5028,9 @@ impl App {
             let key = self.geometry_key(&framing);
             if self.built != Some(key) {
                 let (solid, lines, probes, notes) = self.batches(&framing);
+                if self.dumping {
+                    self.solid_copy = Some((solid.positions.clone(), solid.indices.clone()));
+                }
                 if let Ok(mut gpu) = self.gpu.lock() {
                     gpu.pending_solid = Some(solid);
                     gpu.pending_lines = Some(lines);
@@ -4897,6 +5092,27 @@ impl App {
         };
         let to_screen = |p: [f64; 3]| -> egui::Pos2 { project(p).0 };
 
+        // What the dump reads to find a string over the model: every shaded triangle, projected
+        // the way every label is. A triangle with a corner the camera cannot see is left out
+        // rather than clamped onto the screen as a sliver it is not.
+        self.cover.clear();
+        self.attached.clear();
+        if self.dumping && self.shaded {
+            if let Some((positions, indices)) = &self.solid_copy {
+                let world = |v: usize| {
+                    let at =
+                        |a: usize| positions[3 * v + a] as f64 * framing.span + framing.centre[a];
+                    [at(0), at(1), at(2)]
+                };
+                for k in 0..indices.len() / 3 {
+                    let ps = [0, 1, 2].map(|c| world(indices[3 * k + c] as usize));
+                    if ps.iter().all(|p| seen(*p)) {
+                        self.cover.push(ps.map(to_screen));
+                    }
+                }
+            }
+        }
+
         // **The translate handles**, on top of everything because they are a control rather than
         // a picture — the same reason every caption and the colour bar are egui over the shaded
         // pass. Painted last, below, so nothing occludes what the pointer has to hit; the hit
@@ -4947,45 +5163,36 @@ impl App {
         // reported `overlap=2` and marked `13`, `frame` and `0 triangles, 0 lines, 0 paints` as
         // sitting on each other.
         //
-        // **Counted, not measured.** The transport is a `Ui` and is laid out *after* these are
-        // painted, so there is nothing to ask. What it will take is a row for the frame slider
-        // and three for the isosurface level, its name and its note, and 22 points is a widget row with its
-        // spacing. A number arrived at that way is exactly the kind that goes quietly wrong, so
-        // `a_frame_of_the_editor_can_be_read` asserts `overlap` is zero on a run with both.
-        // One band of the viewport's bottom, and there are three of them above the transport:
-        // the scale bar, the colour bar, and the count of what the shaded pass drew.
-        const BAND: f32 = 26.0;
-        let rows = usize::from(self.run.as_ref().is_some_and(|v| v.run.frames.len() > 1)) * 2
-            + usize::from(self.iso.is_some()) * 3;
-        let reserved = if rows == 0 {
-            0.0
-        } else {
-            8.0 + rows as f32 * 22.0
-        };
+        // **Counted, not measured** — see `BAND` at the top, where the stage is cut from the
+        // same numbers. A number arrived at that way is exactly the kind that goes quietly wrong,
+        // so `a_frame_of_the_editor_can_be_read` asserts `overlap` is zero on a run with both.
+        // Three bands of the strip above the transport: the scale bar, the colour bar, and the
+        // fields' notes with, when asked for, the count of what the shaded pass drew.
         let floor =
-            egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.max.y - reserved));
+            egui::Rect::from_min_max(whole.min, egui::pos2(whole.max.x, whole.max.y - reserved));
 
         // **Where a label hung from a corner may reach down to.** A domain's name sits above its
-        // first corner and a field's note below it, so the camera decides their height, while the
-        // readouts hold the bands above. With the results panel taking the bottom of the window,
-        // the built-in room's corner fell on the draw count at 700 points; both labels are held
-        // above the bands now, by one rule, so they move together and stay in their order.
+        // first corner, so the camera decides its height, while the strip under the stage holds
+        // the readouts. With the results panel taking the bottom of the window, the built-in
+        // room's corner fell on the draw count at 700 points; a name is held on the stage.
         //
-        // **And never above the viewport's own top.** The bands are fixed and the viewport is
-        // not: with the results panel taking the bottom of a short window, `floor.bottom()` less
-        // the bands was above the viewport, every corner was held there, and the painter clipped
-        // every name and note away with nothing said. Held inside, a crowded short view may
-        // stack labels over the readouts, which is legible; clipped, it was empty.
-        let lowest = (floor.bottom() - 3.0 * BAND - 30.0).max(rect.top() + 16.0);
+        // **And never above the viewport's own top.** With the results panel taking the bottom
+        // of a short window the bottom less the bands was above the viewport, every corner was
+        // held there, and the painter clipped every name away with nothing said. Held inside, a
+        // crowded short view may stack labels over the readouts, which is legible; clipped, it
+        // was empty.
+        let lowest = (rect.bottom() - 4.0).max(rect.top() + 16.0);
         // **What the corner labels have taken, so a second one finds room.** Two domains that
         // share a corner — a structure on its block's own grid, two pucks side by side — drew their
         // names on one spot and their notes on another: scene 25's `module` and `stress` at one
-        // point, its two identical notes on one line. A name steps up past what is taken, a note
-        // steps down, and a note that says what one already says there is drawn once.
+        // point. A name steps up past what is taken.
         let mut taken: Vec<(egui::Rect, String)> = Vec::new();
-        // Where each note was anchored and what it said, so a second one saying the same from the
-        // same corner is known by where it was meant to go and not by where the first one ended.
-        let mut noted: Vec<(egui::Pos2, String)> = Vec::new();
+        // **A field's note, for the strip, not for its corner.** Hung below the field's first
+        // corner it was written over the model wherever the camera put that corner — scene 29's
+        // `field: false colour — nothing here is hot enough to glow` across the bracket's foot.
+        // It says how to read the colours, so it goes where the colour bar is: one line, each
+        // note once with the fields that carry it.
+        let mut field_notes: Vec<(&'static str, Vec<String>)> = Vec::new();
         let clear = |taken: &[(egui::Rect, String)], r: egui::Rect| {
             !taken.iter().any(|(t, _)| {
                 t.shrink2(egui::vec2(0.0, 2.0))
@@ -5058,6 +5265,16 @@ impl App {
                 place = place.translate(egui::vec2(0.0, -galley.rect.height()));
             }
             taken.push((place, placed.name.clone()));
+            self.attached.push(place);
+            // On a plate when there are surfaces under it: scene 29's `bracket` was dark grey on
+            // the bracket's own green and read as a smudge.
+            if self.shaded {
+                painter.rect_filled(
+                    place.expand(2.0),
+                    2.0,
+                    ui.visuals().extreme_bg_color.gamma_multiply(0.85),
+                );
+            }
             painter.galley(place.min, galley, colour);
         }
 
@@ -5075,9 +5292,40 @@ impl App {
                         }
                     }
                 }
-                for mark in &overlay.marks {
+                for (mark, word) in &overlay.marks {
                     if seen(*mark) {
-                        painter.circle_stroke(to_screen(*mark), 5.0, ink);
+                        let at = to_screen(*mark);
+                        painter.circle_stroke(at, 5.0, ink);
+                        // In the ring's colour on a plate of the viewport's, so it reads over a
+                        // surface of any colour and is known as the ring's and not the model's.
+                        let galley = painter.layout_no_wrap(
+                            word.to_string(),
+                            egui::FontId::proportional(11.0),
+                            ink.color,
+                        );
+                        // Right of the ring, else left, below or above: whichever is clear of the
+                        // names. A maximum at a domain's first corner — every scene whose field
+                        // peaks where its name hangs, 02, 04, 10, 14 and 39 — put `max` on the name.
+                        let size = galley.size();
+                        let place = [
+                            egui::vec2(8.0, -size.y * 0.5),
+                            egui::vec2(-8.0 - size.x, -size.y * 0.5),
+                            egui::vec2(-size.x * 0.5, 8.0),
+                            egui::vec2(-size.x * 0.5, -8.0 - size.y),
+                        ]
+                        .into_iter()
+                        .map(|d| egui::Rect::from_min_size(at + d, size))
+                        .find(|r| clear(&taken, r.expand(2.0)))
+                        .unwrap_or_else(|| {
+                            egui::Rect::from_min_size(at + egui::vec2(8.0, -size.y * 0.5), size)
+                        });
+                        painter.rect_filled(
+                            place.expand(2.0),
+                            2.0,
+                            ui.visuals().extreme_bg_color.gamma_multiply(0.85),
+                        );
+                        self.attached.push(place);
+                        painter.galley(place.min, galley, ink.color);
                     }
                 }
             }
@@ -5102,13 +5350,14 @@ impl App {
             if matches!(aim, crate::aim::Aim::Entry { .. }) {
                 for (face, centre) in aim.facing(eye) {
                     if let Some(at) = on_screen(centre).filter(|at| rect.contains(*at)) {
-                        painter.text(
+                        let written = painter.text(
                             at,
                             egui::Align2::CENTER_CENTER,
                             face.spelled(),
                             egui::FontId::proportional(11.0),
                             ui.visuals().weak_text_color(),
                         );
+                        self.attached.push(written);
                     }
                 }
             }
@@ -5148,13 +5397,14 @@ impl App {
                     } else if let Some(p) = on_screen(aim.place().apply(h.local)) {
                         painter.circle_stroke(p, 5.0, egui::Stroke::new(1.5_f32, cyan));
                     }
-                    crate::aim::draw_readout(
+                    let box_rect = crate::aim::draw_readout(
                         &painter,
                         rect,
                         at,
                         &format!("{}\n{}", aim.readout(&h), aim.hint()),
                         ui.visuals(),
                     );
+                    self.attached.push(box_rect);
                 }
             }
         }
@@ -5215,7 +5465,7 @@ impl App {
                 // **One strip, because two `bottom_up` scopes on the same rect draw on top of
                 // each other.** The frame slider was here first; the isosurface level joined it
                 // when it left the View menu, and it stacks above rather than over.
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(whole.shrink(8.0)), |ui| {
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                         if frames > 1 {
                             // **The time above the slider, not beside it.** Side by side they are
@@ -5449,32 +5699,10 @@ impl App {
                                 *lattice,
                             )
                         };
-                        if let Some(note) = note.filter(|_| seen(b.corners[0])) {
-                            // Held above the readouts' bands with the name: see `lowest`.
-                            let at = to_screen(b.corners[0]);
-                            let ink = ui.visuals().weak_text_color();
-                            let galley = painter.layout_no_wrap(
-                                note.to_string(),
-                                egui::FontId::proportional(10.0),
-                                ink,
-                            );
-                            let mut place = egui::Rect::from_min_size(
-                                egui::pos2(at.x, at.y.min(lowest)),
-                                galley.rect.size(),
-                            );
-                            let said_here = noted.iter().any(|(anchor, text)| {
-                                text == note && (*anchor - place.min).length() < 1.0
-                            });
-                            if !said_here {
-                                noted.push((place.min, note.to_string()));
-                                // Down past what is taken, and no further than the floor.
-                                while !clear(&taken, place)
-                                    && place.bottom() + galley.rect.height() <= floor.bottom()
-                                {
-                                    place = place.translate(egui::vec2(0.0, galley.rect.height()));
-                                }
-                                taken.push((place, note.to_string()));
-                                painter.galley(place.min, galley, ink);
+                        if let Some(note) = note {
+                            match field_notes.iter_mut().find(|(n, _)| *n == note) {
+                                Some((_, names)) => names.push(name.clone()),
+                                None => field_notes.push((note, vec![name.clone()])),
                             }
                         }
                     }
@@ -5503,20 +5731,17 @@ impl App {
             //
             // `editor_core::magnitude`, not `{:.4}` — a cavity holding 3.19e-10 J printed `0.0000`
             // here beside a field the same run reported at 921 V/m.
+            //
+            // In the column `rect` leaves at the viewport's right, which is as wide as the widest
+            // of these: see `column` at the top.
             let readings = &frame.readings;
             if !readings.is_empty() {
-                let mut y = rect.top() + 8.0;
+                let mut y = whole.top() + 8.0;
                 for r in readings {
                     painter.text(
-                        egui::pos2(rect.right() - 8.0, y),
+                        egui::pos2(whole.right() - 8.0, y),
                         egui::Align2::RIGHT_TOP,
-                        format!(
-                            "{} {} {} {}",
-                            r.domain,
-                            r.label,
-                            editor_core::magnitude(r.value),
-                            r.unit
-                        ),
+                        reading_line(r),
                         egui::FontId::monospace(11.0),
                         ui.visuals().text_color(),
                     );
@@ -5535,14 +5760,37 @@ impl App {
                 }
             }
 
-            // What the shaded pass actually drew. Every DCC viewport has this readout, and it is also
-            // the only thing that distinguishes a pass drawing nothing from a pass never asked to run.
-            if self.shaded {
+            // The third band of the strip: how to read the colours, left, and what the shaded pass
+            // drew, right, when the View menu asks for it.
+            let third = floor.bottom() - 3.0 * BAND + 6.0;
+            if !field_notes.is_empty() {
+                let line = field_notes
+                    .iter()
+                    .map(|(note, names)| {
+                        format!(
+                            "{}: {}",
+                            names.join(", "),
+                            note.strip_prefix("field: ").unwrap_or(note)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("   ·   ");
+                painter.text(
+                    egui::pos2(floor.left() + 8.0, third),
+                    egui::Align2::LEFT_TOP,
+                    line,
+                    egui::FontId::proportional(11.0),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            // The only thing that distinguishes a pass drawing nothing from a pass never asked to
+            // run — a renderer's question, so asked for rather than shown.
+            if self.shaded && self.draw_counts {
                 if let Ok(gpu) = self.gpu.lock() {
                     let (tris, lines, paints) = gpu.drawn;
                     painter.text(
-                        egui::pos2(floor.left() + 8.0, floor.bottom() - 3.0 * BAND),
-                        egui::Align2::LEFT_BOTTOM,
+                        egui::pos2(floor.right() - 8.0, third),
+                        egui::Align2::RIGHT_TOP,
                         format!("{tris} triangles, {lines} lines, {paints} paints"),
                         egui::FontId::monospace(10.0),
                         ui.visuals().weak_text_color(),
@@ -5588,7 +5836,9 @@ impl App {
         // One readout at a time: over the domain being pointed at, the pointing's says what a
         // click would do, which is the question the pointer is asking there.
         if !aim_hover {
-            probe.draw(&painter, ui.visuals());
+            if let Some(box_rect) = probe.draw(&painter, ui.visuals()) {
+                self.attached.push(box_rect);
+            }
         }
     }
 }
@@ -5643,9 +5893,10 @@ impl Probe {
         }
     }
 
-    fn draw(&self, painter: &egui::Painter, visuals: &egui::Visuals) {
+    /// Draws the readout, and gives back its box: the dump's to leave alone over the model.
+    fn draw(&self, painter: &egui::Painter, visuals: &egui::Visuals) -> Option<egui::Rect> {
         let Some((_, at, text)) = &self.best else {
-            return;
+            return None;
         };
         let font = egui::FontId::monospace(11.0);
         let galley = painter.layout_no_wrap(text.clone(), font, visuals.strong_text_color());
@@ -5665,6 +5916,7 @@ impl Probe {
             5.0,
             egui::Stroke::new(1.5_f32, visuals.strong_text_color()),
         );
+        Some(box_rect)
     }
 }
 

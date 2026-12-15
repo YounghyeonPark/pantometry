@@ -1285,6 +1285,24 @@ protects nothing.
 
 ### Changed
 
+- **The editor's readouts are beside the model, not across it** (`pantometry-app`). Scene 29's
+  figure had the colour bar's name `bracket / °C` over the bracket, the field's note across its
+  foot, `3640 triangles, 12 lines, 64 paints` under it and an unnamed cyan ring on its edge, at
+  `overlap=0`; scenes 18, 25, 33 and 39 had readings down the right edge across theirs. The
+  picture now has a stage: the viewport less the strip under it (the transport's rows and three
+  26-point bands: scale bar, colour bar, notes) and less the readings' column, as wide as the
+  widest reading. A field's note is one line in the strip, each note once with the fields that
+  carry it; the draw count is a View menu toggle, off; the results ring says what it marks
+  (`max`, `start`, `end`, `probe`) on a plate, on the side clear of the domains' names; a
+  domain's name has a plate over surfaces. `--ui-dump` reports `over_model` — strings touching a
+  shaded triangle as the frame projected it, marked `^`, labels that belong on the model left
+  out — with `cover`, the triangles it was read against, and `view`, the whole viewport beside
+  `viewport`, the stage; `overlap` compares what is seen of each string, and a string seen
+  nowhere is marked `~`. That found item one's regression: scene 35's clearance note ran over
+  `Assets` once the assets were under the settings, and the summary and notes now scroll, held to
+  two fifths of the section. Every shipped scene but 37 reads `over_model=0` at 1500 x 950 and
+  `overlap=0` but 34, whose compartment diagram puts `1.21e-39 mg` against `CL 60.0 L/h` —
+  recorded open. `the_screenshot_is_still_true` holds the figures to `over_model=0` as well.
 - **Every temperature the editor shows is in °C, and a frame's time is in its charts' unit**
   (`viewer-core`, `editor-core`, `pantometry-app`, `editor-wasm`). Scene 29's editor gave the
   bracket's peak as `51.8655 C` among the readings and `325.02 K` in the region table beside it,

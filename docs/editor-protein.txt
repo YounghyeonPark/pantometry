@@ -1,11 +1,14 @@
 size=1500x950
-texts=128
+texts=127
 elided=2
 cut=0
 overlap=0
+over_model=0
+cover=8832
 unwritable=0
 callbacks=1
-viewport=738,58 754x604
+viewport=738,58 513x474
+view=738,58 754x604
       16     4    20  File
       60     4    23  Edit
      107     4    28  View
@@ -75,7 +78,6 @@ viewport=738,58 754x604
      255   387    36  Scalar
      308   492    37  Assets
      675   492    38  rescan
-     746   520   181  0 triangles, 0 lines, 0 paints
      316   524     7  +
      339   526   126  parts/heat-sink.stl
        8   544    54  Inspector
@@ -88,7 +90,7 @@ viewport=738,58 754x604
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     798   578    24  1 nm
+     786   578    24  1 nm
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +

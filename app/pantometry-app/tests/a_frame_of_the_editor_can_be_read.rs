@@ -115,13 +115,17 @@ fn box_of(line: &str) -> Option<(f32, f32, f32)> {
 /// The rect the paint callback was handed, which is the number the original defect was: it was
 /// zero points wide and the pass drew nothing, correctly, for an afternoon.
 fn viewport(dump: &str) -> (f32, f32, f32, f32) {
+    rect_named(dump, "viewport")
+}
+
+/// A `key=left,top WxH` line: `viewport`, the stage the picture is projected into, or `view`, the
+/// whole viewport with the strip of readouts under the stage.
+fn rect_named(dump: &str, key: &str) -> (f32, f32, f32, f32) {
     let line = dump
         .lines()
-        .find(|l| l.starts_with("viewport="))
-        .unwrap_or_else(|| panic!("no viewport in:\n{dump}"));
-    let (pos, size) = line["viewport=".len()..]
-        .split_once(' ')
-        .expect("left,top WxH");
+        .find(|l| l.starts_with(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key} in:\n{dump}"));
+    let (pos, size) = line[key.len() + 1..].split_once(' ').expect("left,top WxH");
     let (l, t) = pos.split_once(',').expect("left,top");
     let (w, h) = size.split_once('x').expect("WxH");
     let n = |s: &str| s.parse::<f32>().expect("a number");
@@ -580,8 +584,10 @@ fn the_isosurface_level_is_on_the_picture_it_changes() {
         "the level is in two places, or none:\n{d}"
     );
 
-    // On the picture: inside the viewport's own rect, not in a panel beside it.
-    let (vx, vy, vw, vh) = viewport(&d);
+    // On the picture: inside the viewport's own rect, not in a panel beside it. The whole of it,
+    // `view=`: the picture's stage stops above the strip the level is on, which is the point of
+    // the strip.
+    let (vx, vy, vw, vh) = rect_named(&d, "view");
     let line = d
         .lines()
         .find(|l| said(l) == Some("isosurface level"))
