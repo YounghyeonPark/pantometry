@@ -1,11 +1,11 @@
 size=1500x950
-texts=127
+texts=128
 elided=2
 cut=0
 overlap=0
 unwritable=0
 callbacks=1
-viewport=823,58 374x604
+viewport=738,58 754x604
       16     4    20  File
       60     4    23  Edit
      107     4    28  View
@@ -24,111 +24,112 @@ viewport=823,58 374x604
      673    30     7  >
      704    30    11  >|
        8    54    48  Outliner
-     227    54    24  solo
-     276    54    47  Settings
-     347    54    40  Source
-     603    54    37  Assets
-     760    54    38  rescan
-    1214    54    54  Inspector
-     970    66   219  crambin softest mode 2.1837e11 Hz
-    1010    80   179  crambin spread 5.7185e-11 m
-     268    84   313  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
-    1214    84   264  nothing selected — pick a row in the outliner, or click something in the viewport
-      54    86   158  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
-     611    86     7  +
-     634    88   126  parts/heat-sink.stl
-     221    88    30  Scene
-     970    94   219  crambin displacement 5.2996e-11 m
-    1010   108   179  crambin energy 5.6523e-19 J
+     267    54    24  solo
+     316    54    47  Settings
+     387    54    40  Source
+    1265    66   219  crambin softest mode 2.1837e11 Hz
+    1305    80   179  crambin spread 5.7185e-11 m
+     308    84   396  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
+      54    86   189  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
+     261    88    30  Scene
+    1265    94   219  crambin displacement 5.2996e-11 m
+    1305   108   179  crambin energy 5.6523e-19 J
       66   110    51  Domains
-     611   110     7  +
-     634   110   126  parts/l-bracket.stl
-     221   111    30  Group
-     997   122   192  crambin temperature 37.0000 C
+     261   111    30  Group
+     308   117   268  note: crambin: 46 residues, 688 springs at 15 A
+    1292   122   192  crambin temperature 37.0000 C
       70   132    47  crambin
-     268   132   268  note: crambin: 46 residues, 688 springs at 15 A
-     611   132     7  +
-     634   134    93  parts/pipe.stl
-     209   134    42  protein
-    1010   136   179  crambin rigid modes 6.0000
-     964   150   225  crambin mode separation 1.4020e14
+     249   134    42  protein
+    1305   136   179  crambin rigid modes 6.0000
+     346   146   369  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
+     308   148    30  Scene
+    1259   150   225  crambin mode separation 1.4020e14
       66   156    23  Run
-     611   156     7  +
-     634   156    99  parts/plate.stl
-     221   157    30  Group
-     306   162   275  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
-     268   163    30  Scene
+     261   157    30  Group
+     308   167   384  the scene itself — pick a row in the outliner to set up that part of it
       70   178    47  crambin
-     611   178     7  +
-     634   180    86  parts/rod.stl
-     215   180    36  Bodies
-     268   182   306  the scene itself — pick a row in the outliner to set up that part of it
+     255   180    36  Bodies
+     419   196   228  crambin at body temperature, moving along the collective modes its own fold has
       66   202    53  Readings
-     611   202     7  +
-     634   202    99  parts/wedge.stl
-     221   203    30  Group
+     261   203    30  Group
+     308   212    33  title
       78   224    47  crambin
-     611   224     7  +
-     634   226   126  structures/1CRN.pdb
-     221   226    30  Group
-     379   226   133  crambin at body temperature, moving along the collective modes its own fold has
+     261   226    30  Group
       82   248    77  softest mode
-     215   249    36  Scalar
-     268   250    33  title
+     255   249    36  Scalar
+     419   250    65  2.0000e-11
+     308   250    93  duration_s (s)
       82   270    39  spread
-     215   272    36  Scalar
+     255   272    36  Scalar
+     423   274    15  16
+     308   274    40  frames
       82   294    78  displacement
-     379   294    65  2.0000e-11
-     215   295    36  Scalar
-     268   296    93  duration_s (s)
+     255   295    36  Scalar
       82   316    40  energy
-     215   318    36  Scalar
-     383   318    15  16
-     268   320    40  frames
+     255   318    36  Scalar
       82   340    74  temperature
-     215   341    36  Scalar
+     255   341    36  Scalar
       82   362    68  rigid modes
-     215   364    36  Scalar
+     255   364    36  Scalar
       82   386    98  mode separation
-     215   387    36  Scalar
-     831   520   181  0 triangles, 0 lines, 0 paints
-     974   548    66  crambin / m
-    1049   561    60  3.9674e-11
-    1121   561    60  9.5054e-11
-     862   578    24  1 nm
-     831   616    92  t = 2.0000e-11 s
-     952   636    15  16
-     987   636    35  frame
-     268   676    42  Results
-     340   676    41  Region
-     405   676    26  Slice
-     455   676    24  Line
-     503   676    31  Point
-     558   676    53  Readings
-     276   708   127  crambin softest mode
-     444   708    94  2.1837e11 Hz
-     726   713    13  Hz
-     276   730    89  crambin spread
-     444   730    94  5.7185e-11 m
+     255   387    36  Scalar
+     308   492    37  Assets
+     675   492    38  rescan
+     746   520   181  0 triangles, 0 lines, 0 paints
+     316   524     7  +
+     339   526   126  parts/heat-sink.stl
+       8   544    54  Inspector
+     316   548     7  +
+     339   548   126  parts/l-bracket.stl
+    1191   548    66  crambin / m
+    1265   561    60  3.9674e-11
+    1340   561    60  6.7364e-11
+    1416   561    60  9.5054e-11
+     316   570     7  +
+     339   572    93  parts/pipe.stl
+       8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
+     798   578    24  1 nm
+     316   594     7  +
+     339   594    99  parts/plate.stl
+     316   616     7  +
+     746   616    92  t = 2.0000e-11 s
+     339   618    86  parts/rod.stl
+     867   636    15  16
+     902   636    35  frame
+     316   640     7  +
+     339   640    99  parts/wedge.stl
+     316   662     7  +
+     339   664   126  structures/1CRN.pdb
+     308   676    42  Results
+     380   676    41  Region
+     445   676    26  Slice
+     495   676    24  Line
+     543   676    31  Point
+     598   676    53  Readings
+     316   708   127  crambin softest mode
+     484   708    94  2.1837e11 Hz
+     766   713    13  Hz
+     316   730    89  crambin spread
+     484   730    94  5.7185e-11 m
     1340   737   132  crambin softest mode
-     276   752   127  crambin displacement
-     444   752    94  5.2996e-11 m
-     667   758    53  2.185e11
-     276   774    90  crambin energy
-     444   774    94  5.6523e-19 J
-     667   795    53  2.184e11
-     276   796   124  crambin temperature
-     444   796    70  37.0000 C
-     276   818   118  crambin rigid modes
-     444   818    55  6.0000
-     667   832    53  2.183e11
-     276   840   148  crambin mode separation
-     444   840    78  1.4020e14
-     667   869    53  2.182e11
-     723   900     7  0
-     891   900    46  5.0e-12
-    1079   900    46  1.0e-11
-    1267   900    46  1.5e-11
+     316   752   127  crambin displacement
+     484   752    94  5.2996e-11 m
+     707   758    53  2.185e11
+     316   774    90  crambin energy
+     484   774    94  5.6523e-19 J
+     707   795    53  2.184e11
+     316   796   124  crambin temperature
+     484   796    70  37.0000 C
+     316   818   118  crambin rigid modes
+     484   818    55  6.0000
+     707   832    53  2.183e11
+     316   840   148  crambin mode separation
+     484   840    78  1.4020e14
+     707   869    53  2.182e11
+     763   900     7  0
+     921   900    46  5.0e-12
+    1099   900    46  1.0e-11
+    1277   900    46  1.5e-11
     1432   900    46  2.0e-11
     1425   914    53  time / s
        8   933    83  ran: 17 frames

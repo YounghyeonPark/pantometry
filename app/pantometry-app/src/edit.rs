@@ -778,6 +778,9 @@ pub const INSPECTOR_MIN: f32 = 200.0;
 /// The narrowest useful asset panel: a file name and the button that adds it, side by side.
 pub const ASSETS_MIN: f32 = 190.0;
 
+/// The shortest a section sharing a column can be dragged: its heading and a few rows.
+pub const SECTION_MIN: f32 = 90.0;
+
 /// What a side panel costs beyond its own width: the gap egui leaves beside it.
 ///
 /// Read from the style rather than written down — it is egui's number, not this program's, and
@@ -804,10 +807,7 @@ fn panel_gap() -> f32 {
 pub fn layout_at(width: f32) -> String {
     let app = App::new(None);
     let (fits, dropped) = app.panels_that_fit(width);
-    let taken = (if fits.outliner { OUTLINER_MIN } else { 0.0 })
-        + (if fits.text { TEXT_MIN } else { 0.0 })
-        + (if fits.inspector { INSPECTOR_MIN } else { 0.0 })
-        + (if fits.assets { ASSETS_MIN } else { 0.0 });
+    let taken: f32 = fits.columns().sum();
     let on = |b: bool| if b { "on" } else { "off" };
     format!(
         "width={width} view={} outliner={} text={} inspector={} assets={} dropped={}",
@@ -828,12 +828,43 @@ pub fn layout_at(width: f32) -> String {
 ///
 /// Not the same as the `show_*` flags: those are what the reader asked for, this is what there is
 /// room for. Keeping them apart is what makes a widened window restore the panel by itself.
+///
+/// **Four panels in two columns.** The outliner sits above the inspector and the scene text above
+/// the assets, so a window holds two side columns rather than four. Four were 1130 points of a
+/// 1500-point window at their default widths, and the view had the **374 x 604** left over: the
+/// smallest panel in a 3D editor was the 3D. Each pair is a column because each pair is one act —
+/// choosing a row and reading what it is, writing the scene and adding to it — and the assets
+/// stay against the view, so the drag that adds a part still crosses one boundary.
 #[derive(Clone, Copy, Debug)]
 struct Panels {
     outliner: bool,
     text: bool,
     inspector: bool,
     assets: bool,
+}
+
+impl Panels {
+    /// The narrowest the outliner's column can be: the wider of the two sections it shows, or
+    /// nothing when it shows neither.
+    fn left_min(&self) -> f32 {
+        let outliner = if self.outliner { OUTLINER_MIN } else { 0.0 };
+        let inspector = if self.inspector { INSPECTOR_MIN } else { 0.0 };
+        outliner.max(inspector)
+    }
+
+    /// The narrowest the scene text's column can be, the same way.
+    fn middle_min(&self) -> f32 {
+        let text = if self.text { TEXT_MIN } else { 0.0 };
+        let assets = if self.assets { ASSETS_MIN } else { 0.0 };
+        text.max(assets)
+    }
+
+    /// The columns on screen, each at its narrowest.
+    fn columns(&self) -> impl Iterator<Item = f32> {
+        [self.left_min(), self.middle_min()]
+            .into_iter()
+            .filter(|w| *w > 0.0)
+    }
 }
 
 /// One thing the cursor can be over in the shaded view, with its readout already written.
@@ -2404,8 +2435,8 @@ impl App {
         let (fits, squeezed) = self.panels_that_fit(ctx.content_rect().width());
         // **Only when it changes.** This ran every paint, so at any width where something is
         // squeezed the status bar could say nothing else: an "added parts/rod.stl" was overwritten
-        // in the frame it appeared in. It was survivable while the first panel went at 950 points
-        // and is not now the assets go at 1150, which is most windows.
+        // in the frame it appeared in. It was survivable while the first panel went at 950 points,
+        // and was not once the assets went at 1150, which was most windows.
         if squeezed != self.squeezed_was {
             if let Some(note) = squeezed_note(&squeezed) {
                 self.status = note;
@@ -2423,13 +2454,36 @@ impl App {
         // reader has dragged, which `default_size` is not consulted about after the first frame.
         let share = self.panel_budget(ctx.content_rect().width(), &fits);
         let cap = |min: f32, most: f32| (min + share).min(most);
-        if fits.outliner {
-            let most = cap(OUTLINER_MIN, 440.0);
+        // **The outliner above the inspector, in one column.** A row is chosen at the top and
+        // read at the bottom; the split between them is the reader's to drag.
+        if fits.outliner || fits.inspector {
+            let least = fits.left_min();
+            let most = cap(least, 460.0);
             egui::Panel::left("outliner")
                 .resizable(true)
-                .default_size(260.0)
-                .size_range(OUTLINER_MIN..=most)
-                .show(ui, |ui| self.outliner(ui, &tree));
+                .default_size(300.0)
+                .size_range(least..=most)
+                .show(ui, |ui| match (fits.outliner, fits.inspector) {
+                    (true, true) => {
+                        let room = ui.available_height();
+                        let half = (room * 0.45).max(SECTION_MIN);
+                        // **Filled to the height it was given.** A panel is as tall as what is in
+                        // it and stores that as its size, so "nothing selected", two lines, made
+                        // the inspector 90 points tall for the rest of the session.
+                        egui::Panel::bottom("inspector")
+                            .resizable(true)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+                            .default_size(half)
+                            .size_range(SECTION_MIN..=(room - SECTION_MIN).max(SECTION_MIN))
+                            .show(ui, |ui| {
+                                ui.set_min_height(ui.available_height());
+                                self.inspector(ui, &tree);
+                            });
+                        egui::CentralPanel::no_frame().show(ui, |ui| self.outliner(ui, &tree));
+                    }
+                    (true, false) => self.outliner(ui, &tree),
+                    _ => self.inspector(ui, &tree),
+                });
         }
 
         // **The results, under everything but the tree.** Declared after the outliner and before
@@ -2476,60 +2530,72 @@ impl App {
             }
         }
 
-        if fits.inspector {
-            let most = cap(INSPECTOR_MIN, 460.0);
-            egui::Panel::right("inspector")
-                .resizable(true)
-                .default_size(320.0)
-                .size_range(INSPECTOR_MIN..=most)
-                .show(ui, |ui| self.inspector(ui, &tree));
-        }
-
-        if fits.text {
-            let most = cap(TEXT_MIN, 560.0);
+        // **The scene text above the assets, in one column, against the view**: the drag that
+        // adds a part crosses one boundary rather than three.
+        if fits.text || fits.assets {
+            let least = fits.middle_min();
+            let most = cap(least, 560.0);
             egui::Panel::left("text")
                 .resizable(true)
                 .default_size(430.0)
-                .size_range(TEXT_MIN..=most)
+                .size_range(least..=most)
                 .show(ui, |ui| {
-                    // **Two tabs, one model.** The form is what a person sets a simulation up
-                    // with; the source is the file it writes, byte for byte. Neither is a copy of
-                    // the other: the form reads the text on every frame and writes it by splice.
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!self.source, "Settings").clicked() {
-                            self.source = false;
-                        }
-                        if ui.selectable_label(self.source, "Source").clicked() {
-                            self.source = true;
-                        }
-                    });
-                    ui.separator();
-                    if let Some(summary) = &self.checked.summary {
-                        ui.label(summary.clone());
-                        for note in &self.checked.notes {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(230, 180, 60),
-                                format!("note: {note}"),
-                            );
-                        }
-                        ui.separator();
+                    if !fits.text {
+                        self.assets_panel(ui);
+                        return;
                     }
-                    if self.source {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            let edit = ui.add(
-                                egui::TextEdit::multiline(&mut self.text)
-                                    .code_editor()
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(34),
-                            );
-                            if edit.changed() {
-                                self.dirty = true;
-                                self.recheck();
+                    if fits.assets {
+                        let room = ui.available_height();
+                        egui::Panel::bottom("assets")
+                            .resizable(true)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+                            .default_size((room * 0.3).max(SECTION_MIN))
+                            .size_range(SECTION_MIN..=(room - SECTION_MIN).max(SECTION_MIN))
+                            .show(ui, |ui| {
+                                ui.set_min_height(ui.available_height());
+                                self.assets_panel(ui);
+                            });
+                    }
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        // **Two tabs, one model.** The form is what a person sets a simulation up
+                        // with; the source is the file it writes, byte for byte. Neither is a copy of
+                        // the other: the form reads the text on every frame and writes it by splice.
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(!self.source, "Settings").clicked() {
+                                self.source = false;
+                            }
+                            if ui.selectable_label(self.source, "Source").clicked() {
+                                self.source = true;
                             }
                         });
-                    } else {
-                        self.settings(ui, &tree);
-                    }
+                        ui.separator();
+                        if let Some(summary) = &self.checked.summary {
+                            ui.label(summary.clone());
+                            for note in &self.checked.notes {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(230, 180, 60),
+                                    format!("note: {note}"),
+                                );
+                            }
+                            ui.separator();
+                        }
+                        if self.source {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                let edit = ui.add(
+                                    egui::TextEdit::multiline(&mut self.text)
+                                        .code_editor()
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(34),
+                                );
+                                if edit.changed() {
+                                    self.dirty = true;
+                                    self.recheck();
+                                }
+                            });
+                        } else {
+                            self.settings(ui, &tree);
+                        }
+                    });
                 });
         }
 
@@ -2565,17 +2631,6 @@ impl App {
                 crate::sweeping::Asked::Run(p, values) => self.start_sweep(p, values),
                 crate::sweeping::Asked::Stop => self.stop.store(true, Ordering::Relaxed),
             }
-        }
-
-        // Declared after the other left panels so it sits **against the viewport**: the drag
-        // that adds a part crosses one boundary rather than three.
-        if fits.assets {
-            let most = cap(ASSETS_MIN, 300.0);
-            egui::Panel::left("assets")
-                .resizable(true)
-                .default_size(220.0)
-                .size_range(ASSETS_MIN..=most)
-                .show(ui, |ui| self.assets_panel(ui));
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -2892,7 +2947,6 @@ impl App {
         true
     }
 
-    /// The outliner: what is in this scene, as a tree you can select, hide and collapse.
     /// The asset panel: the files beside this scene that a domain could read.
     ///
     /// **A row is draggable and it is also a button.** The drag is what an asset browser is for.
@@ -3010,6 +3064,7 @@ impl App {
         }
     }
 
+    /// The outliner: what is in this scene, as a tree you can select, hide and collapse.
     fn outliner(&mut self, ui: &mut egui::Ui, tree: &editor_core::Tree) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Outliner").strong());
@@ -4384,16 +4439,7 @@ impl App {
         // the chrome measured 16 points, not 8, and the viewport settled at 272 against a floor
         // of 280. `+ gap` unconditionally is that side.
         let gap = panel_gap();
-        let taken = |p: &Panels| {
-            gap + (if p.outliner { OUTLINER_MIN + gap } else { 0.0 })
-                + (if p.text { TEXT_MIN + gap } else { 0.0 })
-                + (if p.inspector {
-                    INSPECTOR_MIN + gap
-                } else {
-                    0.0
-                })
-                + (if p.assets { ASSETS_MIN + gap } else { 0.0 })
-        };
+        let taken = |p: &Panels| gap + p.columns().map(|w| w + gap).sum::<f32>();
         // **Every panel that went, in the order it went.** This was an `Option` holding the first,
         // which was right while the first was the inspector and the test that guards this asked
         // after the inspector. With the assets going first it named them alone at 500 points —
@@ -4401,25 +4447,26 @@ impl App {
         // left without a word, which is the silent failure that test exists for.
         let mut dropped = Vec::new();
 
-        // **Three steps, written out.** Least useful first for somebody looking at a picture: the
-        // inspector describes the selection, which the viewport is already showing; the text is the
-        // scene, which is not what a view is for; the outliner is how you *choose* what to look at,
-        // so it goes last. A loop over closures here was a type clippy refused and three constants
-        // nobody can get wrong quietly are what the twelve edges of a box are written out for.
-        // **The assets go first**, for the reason the order below is written out: this is a
-        // palette of files to add, and somebody looking at a picture needs it least of the four.
-        // It is also the only one of them that says nothing about the scene that is open.
-        if width - taken(&fits) < FLOOR && fits.assets {
+        // **Three steps, written out**, least useful first for somebody looking at a picture. The
+        // scene text's column goes whole, assets and all: the assets are a palette of files to
+        // add and the text is the scene, and neither is what a view is for. Dropping the assets
+        // alone would free nothing, since the text is the wider of the two. Then the inspector,
+        // which takes the outliner's column from its 200 points to the outliner's 170 and
+        // describes a selection the viewport is already showing. The outliner is how you *choose*
+        // what to look at, so it goes last.
+        if width - taken(&fits) < FLOOR && (fits.assets || fits.text) {
+            if fits.assets {
+                dropped.push("the assets");
+            }
+            if fits.text {
+                dropped.push("the scene text");
+            }
             fits.assets = false;
-            dropped.push("the assets");
+            fits.text = false;
         }
         if width - taken(&fits) < FLOOR && fits.inspector {
             fits.inspector = false;
             dropped.push("the inspector");
-        }
-        if width - taken(&fits) < FLOOR && fits.text {
-            fits.text = false;
-            dropped.push("the scene text");
         }
         if width - taken(&fits) < FLOOR && fits.outliner {
             fits.outliner = false;
@@ -4444,14 +4491,8 @@ impl App {
     /// only while nobody drags them. `size_range` clamps a remembered width into the range each
     /// frame, so narrowing the window pulls a panel in rather than eating the view.
     fn panel_budget(&self, width: f32, fits: &Panels) -> f32 {
-        let mins = (if fits.outliner { OUTLINER_MIN } else { 0.0 })
-            + (if fits.text { TEXT_MIN } else { 0.0 })
-            + (if fits.inspector { INSPECTOR_MIN } else { 0.0 })
-            + (if fits.assets { ASSETS_MIN } else { 0.0 });
-        let shown = usize::from(fits.outliner)
-            + usize::from(fits.text)
-            + usize::from(fits.inspector)
-            + usize::from(fits.assets);
+        let mins: f32 = fits.columns().sum();
+        let shown = fits.columns().count();
         if shown == 0 {
             return 0.0;
         }
@@ -5693,15 +5734,40 @@ fn colour_bar(
             visuals.weak_text_color(),
         );
     }
+    // **The name stays inside the view.** It is right-aligned against the bar's left end and was
+    // drawn whatever its width, so in a view near its 280-point floor `room / Pa  (0 at the
+    // middle)` ran out of the viewport's left edge and over the asset section beside it — measured
+    // at a 900-point window once the view had a column beside it rather than a gap. What does not
+    // fit loses the note about the middle first, then its own end, and says so with an ellipsis.
+    let room_left = x0 - 8.0 - (rect.left() + 8.0);
+    let full = if signed {
+        format!("{label}  (0 at the middle)")
+    } else {
+        label.to_string()
+    };
+    let name = if span(&full) <= room_left {
+        full
+    } else if span(label) <= room_left {
+        label.to_string()
+    } else {
+        let mut kept: Vec<char> = label.chars().collect();
+        loop {
+            kept.pop();
+            let shown = format!("{}…", kept.iter().collect::<String>());
+            if kept.is_empty() || span(&shown) <= room_left {
+                break if kept.is_empty() {
+                    String::new()
+                } else {
+                    shown
+                };
+            }
+        }
+    };
     painter.text(
         egui::pos2(x0 - 8.0, y + 4.0),
         egui::Align2::RIGHT_CENTER,
-        if signed {
-            format!("{label}  (0 at the middle)")
-        } else {
-            label.to_string()
-        },
-        egui::FontId::monospace(10.0),
+        name,
+        font,
         visuals.weak_text_color(),
     );
 }

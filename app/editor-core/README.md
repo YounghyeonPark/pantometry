@@ -100,6 +100,12 @@ format reads any string there and resolves the name at build.
 spread, and no inputs: those are on the form beside the tree. The two used to share the inspector,
 inputs above results, and the line between them is now a line between two panels.
 
+**Four panels, two columns.** The inspector sits under the outliner and the assets under the scene
+text, each split the reader's to drag, so the window holds two side columns and the view has the
+rest — 754 x 604 of a 1500 x 950 window, where four columns side by side left it 374. A window too
+narrow for both drops the scene text's column first, then the inspector, then the outliner, and
+the status bar names what went.
+
 **Colour by** is in the inspector too, as a way of looking rather than an input. A run row with other fields — a structure's
 displacement along each axis and its von Mises stress — offers its own field and each of those,
 and the viewport draws the chosen one in the panel's place: `coloured` is the substitution, and it

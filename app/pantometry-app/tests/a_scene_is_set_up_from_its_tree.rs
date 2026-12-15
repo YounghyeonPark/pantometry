@@ -92,6 +92,20 @@ fn says(dump: &str, text: &str) -> bool {
     drawn(dump).iter().any(|d| d.text == text)
 }
 
+/// Where the settings pane ends: the right end of the asset section's `rescan`, which is laid out
+/// against the column's right edge.
+///
+/// It was the asset panel's heading while the assets were a column between the pane and the
+/// view; they sit under the settings now, and the heading's x is the pane's own left. Not the
+/// viewport's rect, because a scene before its run, like the protein, has no viewport to report.
+fn pane_edge(dump: &str) -> f32 {
+    drawn(dump)
+        .iter()
+        .find(|d| d.text == "rescan")
+        .map(|d| d.x + d.w)
+        .unwrap_or_else(|| panic!("no asset section to find the pane's edge by:\n{dump}"))
+}
+
 /// What is drawn outside the viewport. A selected cooled face's entry names its domain's faces in
 /// the view, so `x-min` is drawn there before any menu opens; a check about the panes reads them.
 fn off_view(dump: &str) -> Vec<Drawn> {
@@ -312,18 +326,15 @@ fn a_face_picked_from_its_menu_is_written() {
 
 /// What is drawn on the line of a form that says `label`, to its right and inside the pane.
 ///
-/// Inside, because the asset panel's rows sit at the same heights: the face line of a cooled
-/// face's form shares its y with an asset's `+` and its file name, and this read all three.
-/// The pane ends where the asset panel's heading begins.
+/// Inside, because what is beside the pane can sit at the same heights: when the asset panel was
+/// a column of its own, the face line of a cooled face's form shared its y with an asset's `+` and
+/// its file name, and this read all three. The pane ends where the viewport begins.
 fn on_line(dump: &str, label: &str) -> Vec<String> {
     let rows = drawn(dump);
     let Some(key) = rows.iter().find(|d| d.text == label) else {
         panic!("nothing drawn says {label:?}:\n{dump}");
     };
-    let edge = rows
-        .iter()
-        .find(|d| d.text == "Assets")
-        .map_or(f32::INFINITY, |d| d.x);
+    let edge = pane_edge(dump);
     rows.iter()
         .filter(|d| (d.y - key.y).abs() < 6.0 && d.x > key.x && d.x < edge)
         .map(|d| d.text.clone())
@@ -389,11 +400,7 @@ fn a_long_value_wraps_inside_its_pane() {
         .iter()
         .find(|r| r.text == "title")
         .unwrap_or_else(|| panic!("the scene's form has no title line:\n{d}"));
-    let edge = rows
-        .iter()
-        .find(|r| r.text == "Assets")
-        .unwrap_or_else(|| panic!("no asset panel to stay left of:\n{d}"))
-        .x;
+    let edge = pane_edge(&d);
     let title = "crambin at body temperature, moving along the collective modes its own fold has";
     let value = rows
         .iter()
@@ -401,7 +408,7 @@ fn a_long_value_wraps_inside_its_pane() {
         .unwrap_or_else(|| panic!("the title is not drawn in its field:\n{d}"));
     assert!(
         value.x + value.w <= edge,
-        "the title runs from x={} to x={}, past the asset panel at x={edge}:\n{d}",
+        "the title runs from x={} to x={}, past the pane's edge at x={edge}:\n{d}",
         value.x,
         value.x + value.w
     );

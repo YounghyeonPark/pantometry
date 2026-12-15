@@ -959,7 +959,7 @@ pub(crate) fn chart_fits(room: egui::Vec2) -> bool {
 
 /// What a tab says in place of a chart it has no room for.
 ///
-/// **Said, not left blank.** Under 921 points the inspector goes and the outliner narrows, and
+/// **Said, not left blank.** In a narrow window the outliner narrows, and
 /// the region's chart and the readings' had less than [`CHART_MIN`] beside their tables: each
 /// was a table and an empty half, which is what a chart with nothing to draw looks like too.
 pub(crate) const NO_ROOM: &str = "the chart needs a wider or taller panel";

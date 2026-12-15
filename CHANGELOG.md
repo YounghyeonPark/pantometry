@@ -1285,6 +1285,28 @@ protects nothing.
 
 ### Changed
 
+- **The editor's view is twice as wide: four panels in two columns** (`pantometry-app`). The
+  outliner, the scene text, the assets and the inspector were four side columns, and at their
+  default widths they took 1130 points of the 1500-point window: the view had **374 x 604**, the
+  smallest panel in a 3D editor. The inspector now sits under the outliner and the assets under
+  the scene text, each split the reader's to drag, and the view has **754 x 604** on the same
+  window. The assets stay against the view, so the drag that adds a part still crosses one edge.
+  A narrowing window drops a column rather than a panel: the scene text and the assets together
+  below 744 points, then the inspector below 496 (the column narrows from its 200 points to the
+  outliner's 170), then the outliner below 466, each named on the status bar as before.
+  - A section is filled to the height it was given. A panel is as tall as what it holds and
+    remembers that, so the inspector's "nothing selected", two lines, made it **90** points tall
+    for the session; it starts at 45% of its column now, its heading at y=544 of 950.
+  - The colour bar's name stays inside the view. It was right-aligned against the bar and drawn
+    at any width, so in a view near its 280-point floor `room / Pa  (0 at the middle)` ran out of
+    the viewport over the asset section — `overlap=1` at a 900-point window, which a column of
+    nothing had hidden. It drops the note about the middle first, then its own end, with an
+    ellipsis.
+  - Two tests read a pane's edge from where the next column began, and one read the error from
+    whichever line said it first, which was the form's while the form began left of the status
+    bar's `loaded`. They read the asset section's `rescan` and the status bar's own line now.
+  - `docs/editor.png` and `docs/editor-protein.png` retaken.
+
 - **A cut solid steps 2.5 times faster, and every bit is as it was** (`pantometry-thermal`). Scene
   29's bracket, cut, ran its 200 s in 15.63 s where its staircase takes 2.28, both pinned to one
   P-core, and in a debug build in 8 min 22 s. Not the step: both take 9.657485e-3 s. A substep

@@ -81,10 +81,10 @@ fn a_wider_window_gets_its_panels_back() {
     println!("  1600: {}", wide.trim());
 
     assert!(
-        narrow.contains("inspector=off"),
-        "600 points cannot hold all three and the view: {narrow}"
+        narrow.contains("text=off") && narrow.contains("assets=off"),
+        "600 points cannot hold both columns and the view: {narrow}"
     );
-    for panel in ["outliner=on", "text=on", "inspector=on"] {
+    for panel in ["outliner=on", "text=on", "inspector=on", "assets=on"] {
         assert!(
             wide.contains(panel),
             "1600 points holds everything, but {panel} is not set: {wide}"

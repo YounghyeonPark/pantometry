@@ -150,6 +150,33 @@ fn a_frame_has_something_on_it_and_a_viewport_to_draw_in() {
     assert_eq!(count(&d, "callbacks"), 1, "no shaded viewport:\n{d}");
 }
 
+/// **The view is the widest thing on the default window, and the inspector is not a sliver.**
+///
+/// Four side columns left the view 374 of 1500 points; two columns, the outliner over the
+/// inspector and the text over the assets, leave it 754. Held at 45% of the window, which the
+/// four columns missed by half and the two clear. And the inspector, filled to the height it was
+/// given: a panel is as tall as what it holds and remembers it, so "nothing selected" made it 90
+/// points tall with its heading at y=883 of 950 — under 70% of the window it is not that.
+#[test]
+fn the_view_has_the_window_and_the_inspector_has_its_share() {
+    let d = dump(&[&scene()]);
+    let (_, _, w, _) = viewport(&d);
+    assert!(
+        w >= 0.45 * 1500.0,
+        "the view is {w} of 1500 points wide:\n{d}"
+    );
+    let heading = d
+        .lines()
+        .find(|l| said(l) == Some("Inspector"))
+        .and_then(box_of)
+        .unwrap_or_else(|| panic!("no inspector on the default window:\n{d}"));
+    assert!(
+        heading.1 < 0.7 * 950.0,
+        "the inspector's heading is at y={} of 950, a sliver at the column's foot:\n{d}",
+        heading.1
+    );
+}
+
 #[test]
 fn the_viewport_keeps_its_floor_at_every_width() {
     // **The assertion the arithmetic could not make.** `--layout-at 900` said `view=290` while the
@@ -302,7 +329,7 @@ fn every_control_is_still_there_at_every_width() {
 
 #[test]
 fn a_dropped_panel_says_so_rather_than_vanishing() {
-    // At 500 points the inspector does not fit. The failure this guards is the silent one — a
+    // At 500 points the scene text's column does not fit. The failure this guards is the silent one — a
     // panel that is simply not there, which reads as a missing feature rather than as a window
     // that is too narrow.
     let wide = dump(&[&scene(), "--width", "1500"]);
@@ -316,9 +343,13 @@ fn a_dropped_panel_says_so_rather_than_vanishing() {
     // them and only them, and the inspector left without a word at the very width this guards —
     // the test caught it. So the assertion is generalised rather than repointed: whichever of the
     // headings is on screen at 1500 and absent at 500 has to be in the note.
+    //
+    // The four are two columns now, the outliner over the inspector and the text over the
+    // assets, and a column goes whole: at 500 that is the text and the assets together.
     for (heading, called) in [
         ("Inspector", "the inspector"),
         ("Assets", "the assets"),
+        ("Settings", "the scene text"),
         ("Outliner", "the outliner"),
     ] {
         assert!(wide.contains(heading), "no {heading} at 1500:\n{wide}");
@@ -329,7 +360,8 @@ fn a_dropped_panel_says_so_rather_than_vanishing() {
             );
         }
     }
-    assert!(!narrow.contains("Inspector"), "the inspector fits at 500?");
+    // And something did go, or the loop above asked nothing of the note.
+    assert!(!narrow.contains("Assets"), "the assets fit at 500?");
 }
 
 #[test]
@@ -738,12 +770,17 @@ fn a_scene_that_does_not_check_out_says_why_on_the_screen() {
     // Reading order: the document's problem first, then what happened. The error was on the
     // right-hand side of the window for one commit, because a right-to-left row puts the first
     // widget added at the right.
+    // **On the status bar, which is the lowest line that says it.** The form beside the tree
+    // shows the error too, and this took the first line that did: it passed while the form began
+    // at x=268, left of the status bar's `loaded` at 299, and failed when the outliner's column
+    // widened to 300 — a test of where the panes are rather than of the order on the bar.
     let x = |needle: &str| -> f32 {
-        let line = d
-            .lines()
-            .find(|l| said(l).is_some_and(|t| t.starts_with(needle)))
-            .unwrap_or_else(|| panic!("no {needle} in:\n{d}"));
-        box_of(line).expect("a left edge").0
+        d.lines()
+            .filter(|l| said(l).is_some_and(|t| t.starts_with(needle)))
+            .filter_map(box_of)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_else(|| panic!("no {needle} in:\n{d}"))
+            .0
     };
     assert!(
         x("1:100") < x("loaded "),

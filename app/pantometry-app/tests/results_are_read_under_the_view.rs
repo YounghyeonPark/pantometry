@@ -506,7 +506,7 @@ fn the_window_menu_puts_the_results_away() {
 
 /// **At every size the panel draws its answer, or says it has no room for it, and nothing is on
 /// top of anything.** The line tab has the widest row, two corners of three coordinates and three
-/// buttons; under 921 points the inspector goes and the charts beside the tables lose their room.
+/// buttons; in the narrower windows below the charts beside the tables lose their room.
 /// Asserting only that nothing overlapped passed over a panel that drew nothing at all.
 #[test]
 fn the_panel_holds_at_every_size() {
