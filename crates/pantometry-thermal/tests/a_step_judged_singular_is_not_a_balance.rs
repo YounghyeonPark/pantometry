@@ -54,7 +54,9 @@
 //! largest, and read a body taken out with no slope against an exact zero: a picowatt in a room at
 //! 0 K did not converge, and a body at a balance of 0 K was thrown from it by what rounding left
 //! of its total, a nanowatt started at its closed form refused as below zero — each answered
-//! before. Now a body taken out is balanced within 1e-12 of the largest of the part's flows.
+//! before. Now a body taken out is balanced within 1e-12 of the sizes of the terms its own total
+//! sums; it was 1e-12 of the largest flow in its part, and a body that drew 2e-25 W beside a
+//! picowatt circulating in another was taken for balanced at 0 K, where it balances at 2.437 K.
 //!
 //! **A part that loses nothing**, judged singular, was moved as a whole by the heat it already
 //! held and asked for nothing: each balance of its step was over its own body's slope, next to
@@ -1384,5 +1386,43 @@ fn a_sinks_part_drawn_down_together_is_refused_as_below_zero() {
             "{why}: refused as having no balance above absolute zero: {e}"
         );
         println!("  {why}: {}", e.quantity);
+    }
+}
+
+/// **A body's balance is read against its own terms, not a flow inside another**: two bodies in a
+/// room at 0 K, the film on the first, `p` generated in the first's first cell and drawn from its
+/// second, and `q` generated in the second, of emissivity 1e-13 — a picowatt or a nanowatt
+/// beside 2e-25 W or 1e-22 W. Everything `q` warms is out through the film, so the first body's
+/// surface is the fourth root of `q` over its film, its cells that plus the drop `q` and `p` make
+/// across them, and the second that across the clearance. A body taken out was balanced within
+/// 1e-12 of its part's largest flow, the circulating `p`, and from absolute zero every one of
+/// these was answered with the second at 0 K, where it balances at 2.437 K to 11.52 K, and the
+/// first at 0 K. Every cell at its chain, from 0 K and from 1e-300 K.
+#[test]
+fn a_bodys_balance_is_read_against_its_own_terms() {
+    for (p, q) in [(1e-12, 2e-25), (1e-9, 2e-25), (1e-12, 1e-22), (1e-9, 1e-22)] {
+        let radiative = EMISSIVITY * STEFAN_BOLTZMANN.to_si() * AREA;
+        let t0 = odd_root(q / radiative) + q / HALF;
+        let t1 = t0 + (q - p) / WHOLE;
+        let near = t1 + q / HALF;
+        let t3 = odd_root(fourth(near) + q / pair(EMISSIVITY, 1e-13)) + q / HALF;
+        let want = [t0, t1, f64::NAN, t3];
+        assert!(t3 > 2.4, "the second body is kelvins warm: {t3} K");
+        for start in [0.0, 1e-300] {
+            let (b, void) = bodies(
+                &[2, 1],
+                &[EMISSIVITY, 1e-13],
+                Face::XMin,
+                film(0.0, 0.0, AREA),
+                &[start, start],
+            );
+            let b = b
+                .dissipating(p, |i, _, _| i == 0)
+                .dissipating(-p, |i, _, _| i == 1)
+                .dissipating(q, |i, _, _| i == 3);
+            let why = format!("{p:e} W circulating beside {q:e} W, from {start:e} K");
+            let worst = answered(&why, &b, &void, &want);
+            println!("  {why}: {worst:.2e} K from its chain, the second at {t3} K");
+        }
     }
 }

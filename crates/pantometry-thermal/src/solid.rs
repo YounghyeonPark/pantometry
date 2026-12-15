@@ -3539,39 +3539,65 @@ impl Solid3D {
                 }
                 (a, rhs)
             };
-            // The largest flow in part `p`: what any of its cells generates, what any of its films
-            // and air take, what any of its pairs carries. A body's total is a sum of such flows,
-            // so what rounding leaves of it is read against this. For a step judged singular, and
-            // for a part stopped below zero; on the field `t` it is given.
-            let largest_flow = |t: &[f64], p: usize| -> f64 {
-                let mut largest: f64 = 0.0;
+            // **What rounding can leave of body `b`'s own total**, on the field `t`: 1e-12 of the
+            // sum of the sizes of the terms that make it — what each of its cells generates, what
+            // each of its films and air takes and would take with the cell at zero, and of each of
+            // its pairs what it carries and both ends' `C·T⁴`. A total is a sum of such terms,
+            // each rounded to 1.1e-16 of itself, and 1e-12 of their sum is ten thousand of those.
+            // For a step judged singular, and for a part stopped below zero.
+            //
+            // **It was 1e-12 of the largest flow anywhere in the body's part**, and a flow inside
+            // one body is no measure of what another's total can read. Measured: two bodies from
+            // absolute zero in a room at 0 K, a picowatt generated in the first cell of the first
+            // and drawn from its second, and 2e-25 W in the second, of emissivity 1e-13, were
+            // answered `Ok` with the second at 0 K where it balances at 2.437 K, and the first at
+            // 0 K where it balances at 1.41e-3 K; a nanowatt beside 1e-22 W, the second at 0 K
+            // where it balances at 11.52 K. And over 3000 random rows of up to four bodies near
+            // absolute zero, each cell against its closed form, 17 answered more than 1e-5 K from
+            // it are answered within it, one answered with no balance above zero is refused, one
+            // refused with a balance is answered, and none answered within it before is not now.
+            // From 1e-12 to 1e-14 of this sum the rows and every test here read the same; at
+            // 1e-16, below a rounding, a nanowatt across emissivity 1e-11 started at its closed
+            // form is thrown from it.
+            let rounding_left = |t: &[f64], b: usize| -> f64 {
+                let mut scratch = t.to_vec();
+                let mut sum = 0.0_f64;
                 for z in 0..nz {
                     for j in 0..ny {
                         for i in 0..nx {
                             let c = i + nx * (j + ny * z);
-                            if body[c].is_some_and(|b| part[b] == p) {
-                                let shed = self.film_flux(t, (i, j, z), c) * dx;
-                                largest = largest.max(self.source[c].abs()).max(shed.abs());
+                            if body[c] != Some(b) {
+                                continue;
+                            }
+                            sum += self.source[c].abs();
+                            if films {
+                                sum += (self.film_flux(t, (i, j, z), c) * dx).abs();
+                                scratch[c] = 0.0;
+                                sum += (self.film_flux(&scratch, (i, j, z), c) * dx).abs();
+                                scratch[c] = t[c];
                             }
                         }
                     }
                 }
                 for (pa, pb, coefficient) in &self.gaps {
-                    if body[*pa].is_some_and(|b| part[b] == p) {
+                    if body[*pa] == Some(b) || body[*pb] == Some(b) {
                         let watts = self.crossing_at(t, *pa, *pb, *coefficient).watts;
-                        largest = largest.max(watts.abs());
+                        let (a4, b4) = (t[*pa] * t[*pa], t[*pb] * t[*pb]);
+                        sum += watts.abs() + coefficient * (a4 * a4 + b4 * b4);
                     }
                 }
-                largest
+                1e-12 * sum
             };
             // **A body taken out of a step judged singular in a part that loses is moved to its own
             // balance**, the others where they are in `work`: the level at which what crosses its
             // boundary — what its cells generate, what its films and air take, what its pairs carry
             // — comes to nothing, found by widening a bracket from where it is and halving it. That
             // falls with its level, each film and pair taking more from a hotter body, so a bracket
-            // that closes holds the one root. Within 1e-12 of the part's largest flow it is balanced
-            // and stays; where no bracket closes, nothing is found. `work` is left with it moved.
-            let own_root = |b: usize, work: &mut Vec<f64>, largest: f64| {
+            // that closes holds the one root. Within what rounding leaves of its total it is
+            // balanced and stays — see `rounding_left`; where no bracket closes, nothing is found.
+            // `work`
+            // is left with it moved.
+            let own_root = |b: usize, work: &mut Vec<f64>| {
                 let cells: Vec<usize> = (0..work.len()).filter(|c| body[*c] == Some(b)).collect();
                 let pairs: Vec<usize> = (0..self.gaps.len())
                     .filter(|g| {
@@ -3601,7 +3627,7 @@ impl Solid3D {
                     made - shed + crossed
                 };
                 let first = own(work);
-                if first.abs() <= 1e-12 * largest {
+                if first.abs() <= rounding_left(work, b) {
                     return Ok(Some(0.0));
                 }
                 let base: Vec<f64> = cells.iter().map(|c| work[*c]).collect();
@@ -3782,8 +3808,8 @@ impl Solid3D {
                     // arithmetic the same step, the balances of a part that loses nothing adding
                     // to its net source, which where it has a balance is nothing. Where that is
                     // singular still, the body at the column the solve failed at is taken out as in
-                    // a part that loses, below: balanced within 1e-12 of the part's largest flow,
-                    // stepping alone where it is not, the heat it takes left out of what the rest
+                    // a part that loses, below: balanced within what rounding leaves of its total,
+                    // `rounding_left`, stepping alone where it is not, the heat it takes left out of what the rest
                     // put back, and not settled where it has no slope to step on.
                     //
                     // A first form kept the slack and brought every balance over the part's largest
@@ -3800,7 +3826,6 @@ impl Solid3D {
                     // 4e-5 K. This form answers each, and three bodies from 20 K, 300 K and 300 K
                     // the step as it was answered where they started, at their level of 206.67 K.
                     Err(_) if closed_part => {
-                        let largest = largest_flow(&t, p);
                         let mut rest = bodies.to_vec();
                         let mut keep = held[p];
                         loop {
@@ -3817,7 +3842,7 @@ impl Solid3D {
                                 }
                                 Err(failed) => {
                                     let b = rest.remove(failed);
-                                    if total[b].abs() > 1e-12 * largest {
+                                    if total[b].abs() > rounding_left(&t, b) {
                                         match alone(b)? {
                                             Some((wanted, step)) => {
                                                 asked = asked.max(wanted.abs());
@@ -3891,11 +3916,10 @@ impl Solid3D {
                         // were refused by both, where they were answered within 2.1e-24 K of zero;
                         // they are answered at the room.
                         //
-                        // **A body taken out whose total is within 1e-12 of the largest of the
-                        // part's flows is balanced**, and takes no step: what each cell generates,
-                        // what its films and air take, what each pair carries. A total is a sum of
-                        // such flows, each rounded to 1.1e-16 of itself, and 1e-12 of the largest
-                        // is ten thousand of those. Its slope next to nothing, its own step was
+                        // **A body taken out whose total is within what rounding leaves of it is
+                        // balanced**, and takes no step — see `rounding_left`, which reads it
+                        // against its own terms and no longer the part's largest flow. Its slope
+                        // next to nothing, its own step was
                         // what rounding left of its total over that slope, held to a quarter of the
                         // block's level: a nanowatt drawn into a body at a balance of 0 K across a
                         // clearance of emissivity 1e-11, started at its closed form, was thrown
@@ -3903,12 +3927,9 @@ impl Solid3D {
                         // nothing to step on, has not settled; read against nothing rather than
                         // that, two cells sharing a picowatt in a room at 0 K, the other body an
                         // ulp from zero, did not converge, where they were answered. No test here
-                        // needs two of these: the pairs' share of the largest — at a balance no
-                        // pair carries more than the part's cells generate and its films take,
-                        // summed — nor a body taken out asking its own step, which moves it by
+                        // needs a body taken out asking its own step, which moves it by
                         // what it asks or by a quarter of the larger of its level and the block's,
                         // a move the stop reads unless both are within 4 µK of zero.
-                        let largest = largest_flow(&t, p);
                         let mut rest = bodies.to_vec();
                         let mut out = Vec::new();
                         loop {
@@ -3952,7 +3973,7 @@ impl Solid3D {
                             }
                             out.sort_by(|x, y| total[*y].total_cmp(&total[*x]));
                             for b in out {
-                                if let Some(moved) = own_root(b, &mut work, largest)? {
+                                if let Some(moved) = own_root(b, &mut work)? {
                                     asked = asked.max(moved.abs());
                                     shift[b] = moved;
                                 } else {
@@ -4132,7 +4153,7 @@ impl Solid3D {
                 //
                 // **A body the balance cannot tell from one at zero is lifted to it, once.** Where
                 // a sink's part stops below zero, each body whose coldest cell lies below it by no
-                // more than its level can read — 1e-12 of its part's largest flow over its slope,
+                // more than its level can read — what rounding leaves of its total over its slope,
                 // the rule a body taken out is balanced by — is shifted so that cell is at zero, the
                 // refusal kept, and the solve goes on: a level it cannot read stops there as a
                 // balance, and one it can is drawn back down and refused as it would have been, the
@@ -4162,7 +4183,7 @@ impl Solid3D {
                             }
                         }
                         let unread = |b: usize| {
-                            let depth = 1e-12 * largest_flow(&t, part[b]);
+                            let depth = rounding_left(&t, b);
                             low[b] < -BELOW_ZERO && -low[b] * resist[b] <= depth
                         };
                         if (0..count).any(unread) {

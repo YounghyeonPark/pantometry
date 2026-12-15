@@ -1559,6 +1559,41 @@ protects nothing.
 
 ### Fixed
 
+- **A body near absolute zero was taken for balanced by a flow inside another**
+  (`pantometry-thermal`). `Solid3D::steady_state` takes a body with next to no slope out of the
+  step its part's bodies take together, and judged it balanced where its total was within 1e-12
+  of the largest flow anywhere in its part — recorded as open with that rule. A flow circulating
+  inside one body is no measure of what another's total can read. Measured before the change: two
+  bodies from absolute zero in a room at 0 K, a picowatt generated in the first cell of the first
+  and drawn from its second, and 2e-25 W in the second, of emissivity 1e-13, were answered `Ok`
+  with the second at 0 K where it balances at 2.437 K and the first at 0 K where it balances at
+  1.41e-3 K; beside a nanowatt, and with 1e-22 W, the same, the second balancing at 11.52 K.
+
+  A body taken out, a sealed one taken out, and the lift of a body its level cannot read from zero
+  are each read now against 1e-12 of the sum of the sizes of the terms its own total sums: what its
+  cells generate, what its films and air take and would take with the cell at zero, and of each of
+  its pairs what it carries and both ends' `C·T⁴`. Over 3000 random rows of up to four bodies near
+  absolute zero, each cell against its closed form — the film's surface, the drops across each
+  face, and the fourth roots across each clearance — 17 answered more than 1e-5 K from it are
+  answered within it, one answered where it has no balance above zero is refused, one refused with
+  a balance is answered, and none answered within it before is not now. From 1e-12 to 1e-15 of the
+  sum the 3000 read the same, and every test here from 1e-12 to 1e-14; at 1e-16, below a rounding,
+  a nanowatt across emissivity 1e-11 started at its closed form is thrown from it.
+
+  Held by a new test, the four pairs of watts from 0 K and 1e-300 K, every cell within 1.1e-12 K
+  of its chain. 9 sabotages: the scale read over the whole part, below a rounding, or never
+  balancing a body taken out, and the lift to no depth, are each caught; the scale ten thousand
+  times looser, or without its sources, its film at zero or its pairs, and a sealed body taken out
+  always stepping, are reached by no test here.
+
+  Open, from the same 3000: 39 are still answered more than 1e-5 K from their closed form. 16 are
+  one body whose only film radiates, started at or within 1e-22 K of zero: its film has no slope
+  there, so the step on its level asks for nothing and the sweep moves it by what the film carries
+  over its cell's conduction, about 1e-40 K a round — a body of two cells in a room at 1e-3 K under
+  a film of 1e-21 m², from 0 K, is answered at 2.0e-39 K. Four balance near 1e13 K, a milliwatt
+  through a film of 1e-21 m², where their 1.95e-3 K is a rounding of it. 19 are rows of several
+  bodies, each its own case.
+
 - **A puck's pump could pull, or be no number, and the library stepped it** (`pantometry-porous`).
   The scene format refuses a `bar` below zero, but the library's `Puck` took any drive, recorded
   as found in passing with that change, below. Its flow is solved at one pascal and scaled, so the
