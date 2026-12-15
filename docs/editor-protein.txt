@@ -37,7 +37,7 @@ viewport=738,58 754x604
       66   110    51  Domains
      261   111    30  Group
      308   117   268  note: crambin: 46 residues, 688 springs at 15 A
-    1292   122   192  crambin temperature 37.0000 C
+    1285   122   199  crambin temperature 37.0000 °C
       70   132    47  crambin
      249   134    42  protein
     1305   136   179  crambin rigid modes 6.0000
@@ -119,7 +119,7 @@ viewport=738,58 754x604
      484   774    94  5.6523e-19 J
      707   795    53  2.184e11
      316   796   124  crambin temperature
-     484   796    70  37.0000 C
+     484   796    78  37.0000 °C
      316   818   118  crambin rigid modes
      484   818    55  6.0000
      707   832    53  2.183e11

@@ -587,8 +587,9 @@ average, but the peak reads 1.332 K after four seconds. Heat arriving on a plain
 place, so `Bar1D` puts it in the first cell and conduction has not finished levelling it.
 
 **A bar's panel is in kelvin and its readings are in celsius**, and both say which. The field
-returns what the cells hold; celsius is a conversion a view chooses, and no view here makes it.
-So `04` prints `|K| 294.4823` for a bar whose hottest cell is at 21.33 °C. It said `|C| 21.3321` while this
+returns what the cells hold; celsius is a conversion a view chooses. The editor and the viewer
+make it, once, after reading the run (`viewer_core::Run::in_celsius`); the run file does not, and
+the command line prints the file. So `04` prints `|K| 294.4823` for a bar whose hottest cell is at 21.33 °C. It said `|C| 21.3321` while this
 application sampled fields itself and applied the offset in the same expression as the label —
 which meant nothing could disagree with anything. `FRICTION.md` 22 is that gap, still open.
 

@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> i32 {
             std::process::exit(1);
         }
     };
-    let run = match Run::from_json(&text) {
+    let run = match Run::from_json(&text).map(Run::in_celsius) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");

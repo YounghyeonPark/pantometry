@@ -167,9 +167,9 @@ const BLOCK: &str = "15-a-hot-spot-in-a-block.json";
 
 /// **The region's numbers are the block's.** Scene 15 is a 9 x 9 x 9 block of 1 mm cells, heated
 /// at the middle cell and cooled nowhere. Its volume is (9 mm)^3, its mean is fixed by its initial
-/// condition at 293.15 + 60/729 K for the whole run, the hottest place is the cell the heat was
+/// condition at 20 + 60/729 °C for the whole run, the hottest place is the cell the heat was
 /// put in, and the domain reports its own peak in Celsius every frame — which the field's
-/// maximum has to be, read off a different path.
+/// maximum has to be, read off a different path and shown in the same unit.
 #[test]
 fn a_field_opens_on_its_region_and_the_numbers_are_the_blocks() {
     let d = dump(&[&scene(BLOCK), "--ran"]);
@@ -182,21 +182,29 @@ fn a_field_opens_on_its_region_and_the_numbers_are_the_blocks() {
 
     assert_eq!(beside(&rows, "volume"), ["7.2900e-7 m^3"]);
     assert_eq!(beside(&rows, "cells"), ["729"]);
-    let mean = 293.15 + 60.0 / 729.0;
-    assert_eq!(beside(&rows, "mean"), [format!("{mean:.2} K")]);
+    // In °C, as the readings beside it are: 20 °C at the start and the heat spread over 729 cells.
+    let mean = 20.0 + 60.0 / 729.0;
+    assert_eq!(
+        beside(&rows, "mean"),
+        [format!("{} °C", editor_core::magnitude(mean))]
+    );
 
-    // The block's own reading, on the same frame, from the readout the viewport draws.
+    // The block's own reading, on the same frame, from the readout the viewport draws — in the
+    // same unit as the row, so the two are compared as written and not through an offset.
     let peak: f64 = drawn(&d)
         .iter()
         .find_map(|r| {
             r.text
                 .strip_prefix("block peak ")?
-                .strip_suffix(" C")?
+                .strip_suffix(" °C")?
                 .parse()
                 .ok()
         })
         .unwrap_or_else(|| panic!("no peak reading:\n{d}"));
-    assert_eq!(beside(&rows, "max"), [format!("{:.2} K", peak + 273.15)]);
+    assert_eq!(
+        beside(&rows, "max"),
+        [format!("{} °C", editor_core::magnitude(peak))]
+    );
     // Where the heat was put, and where it stays by symmetry: on the row under `max`, since
     // the row under `min` names a place in the same words.
     assert_eq!(beside_after(&rows, "max", "at"), ["(4.5, 4.5, 4.5) mm"]);
@@ -236,17 +244,16 @@ fn a_part_with_holes_agrees_with_its_own_readings() {
             .find_map(|r| {
                 r.text
                     .strip_prefix(&format!("bracket {label} "))?
-                    .strip_suffix(" C")?
+                    .strip_suffix(" °C")?
                     .parse()
                     .ok()
             })
             .unwrap_or_else(|| panic!("no {label} reading:\n{d}"))
     };
     for (row, label) in [("max", "peak"), ("min", "coldest"), ("mean", "mean")] {
-        let kelvin = reading(label) + 273.15;
         assert_eq!(
             beside(&rows, row),
-            [format!("{} K", editor_core::magnitude(kelvin))],
+            [format!("{} °C", editor_core::magnitude(reading(label)))],
             "{row} against the bracket's own {label}"
         );
     }
@@ -267,8 +274,12 @@ fn every_tab_draws_its_own_answer() {
 
     let (rows, d) = tab("slice");
     assert!(says(&rows, "x 0 to 9 across, y 0 to 9 up, mm"), "{d}");
-    // The colour bar's ends are the run's range: where the block began and the hot cell began.
-    assert!(says(&rows, "353.15 K") && says(&rows, "293.15 K"), "{d}");
+    // The colour bar's ends are the run's range: where the block began and the hot cell began,
+    // the scene's 20 °C and 60 K above it.
+    assert!(
+        says(&rows, "80.0000 °C") && says(&rows, "20.0000 °C"),
+        "{d}"
+    );
 
     let (rows, d) = tab("line");
     assert!(

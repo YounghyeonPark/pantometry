@@ -941,7 +941,9 @@ impl Colouring {
     pub fn of(unit: &str, values: &[f64], scale: Option<(f64, f64)>) -> Colouring {
         let kelvin_offset = match unit {
             "K" => Some(0.0),
+            // What the file says, and what `viewer_core::Run::in_celsius` makes either of them.
             "C" => Some(273.15),
+            viewer_core::CELSIUS => Some(273.15),
             _ => None,
         };
         let hottest = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -1825,7 +1827,10 @@ pub fn tree(checked: &Checked, run: Option<&viewer_core::Run>, frame: usize) -> 
                     "frame".into(),
                     format!("{} of {}", frame + 1, run.frames.len()),
                 ),
-                ("t".into(), format!("{} s", magnitude(f.t))),
+                (
+                    "t".into(),
+                    chart::time_of_run(run.frames[run.frames.len() - 1].t - run.frames[0].t, f.t),
+                ),
             ],
         });
         // **A row per panel the viewport draws.** Another field of one — a structure's stress

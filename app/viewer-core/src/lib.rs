@@ -118,6 +118,18 @@ impl Placed {
 /// What each number added is tabled beside the writer's.
 pub const FORMAT: u32 = 4;
 
+/// The unit every temperature is shown in once [`Run::in_celsius`] has read it.
+///
+/// A run says a temperature two ways: a field's values are kelvin, `K`, because a field's `at`
+/// answers in the SI base unit, and a reading is celsius, `C`, because that is the unit a column of
+/// them is read in. Both are the file's business. Shown side by side they are the same number in
+/// two units: scene 29's editor gave its peak as `51.8655 C` among the readings and `325.02 K` in
+/// the region table beside them, and a scene's own inputs are typed in `°C`.
+pub const CELSIUS: &str = "°C";
+
+/// Kelvin at 0 °C.
+const ZERO_CELSIUS: f64 = 273.15;
+
 /// Read an array of numbers in which a hole is written `null`.
 ///
 /// **JSON has no NaN, and a field with a hole is the ordinary case.** A `block` filled from an STL
@@ -396,6 +408,16 @@ impl Panel {
         }
     }
 
+    /// Its unit and its values, to change together or not at all.
+    fn unit_and_values_mut(&mut self) -> (&mut String, &mut Vec<f64>) {
+        match self {
+            Panel::Field { unit, values, .. }
+            | Panel::Points { unit, values, .. }
+            | Panel::Paths { unit, values, .. }
+            | Panel::Surface { unit, values, .. } => (unit, values),
+        }
+    }
+
     /// The panel this one is **another field of**, or `None` for one that stands for its domain.
     ///
     /// A structure's stress and strain are the same solid as its displacement, in the same place,
@@ -665,6 +687,34 @@ impl Run {
             ));
         }
         serde_json::from_str(text).map_err(|e| format!("not a pantometry run: {e}"))
+    }
+
+    /// The same run with every temperature in [`CELSIUS`]: a panel in `K` less 273.15, and a
+    /// reading in `C` relabelled, its value already celsius.
+    ///
+    /// **For showing, after reading, and not in [`Run::from_json`].** The file is the library's and
+    /// says what the library wrote; a viewer that converted as it read would leave nothing that
+    /// reads the file as it is. Every `K` and `C` the library writes is an absolute temperature —
+    /// a temperature rise would be the same in both and is written in neither — so the shift is
+    /// right for each. A hole stays a hole: NaN less anything is NaN.
+    pub fn in_celsius(mut self) -> Run {
+        for frame in &mut self.frames {
+            for panel in &mut frame.panels {
+                let (unit, values) = panel.unit_and_values_mut();
+                if unit == "K" {
+                    *unit = CELSIUS.to_string();
+                    for v in values.iter_mut() {
+                        *v -= ZERO_CELSIUS;
+                    }
+                }
+            }
+            for r in &mut frame.readings {
+                if r.unit == "C" {
+                    r.unit = CELSIUS.to_string();
+                }
+            }
+        }
+        self
     }
 
     /// The value range of one panel **across every frame**.

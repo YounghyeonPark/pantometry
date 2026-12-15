@@ -218,7 +218,7 @@ function draw() {
     $('readings').textContent = (out.readings || [])
       .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
     $('notes').textContent = '';
-    $('clock').textContent = `t = ${out.t.toFixed(4)} s`;
+    $('clock').textContent = out.clock;
     return;
   }
   if (out.empty) {
@@ -283,7 +283,7 @@ function draw() {
     .join('\n');
   $('readings').textContent = (out.readings || [])
     .map(r => `${r.domain}  ${r.label}  ${r.value.toFixed(4)} ${r.unit}`).join('\n');
-  $('clock').textContent = frames ? `t = ${out.t.toFixed(4)} s` : 't = —';
+  $('clock').textContent = frames ? out.clock : 't = —';
 }
 
 // A chart or a diagram as the module laid it out, in the canvas's own pixels: every stroke, then

@@ -368,6 +368,13 @@ pub fn time_unit(span_s: f64) -> (&'static str, f64) {
     }
 }
 
+/// A time `t` of a run lasting `span_s`, said in the unit [`time_unit`] gives that span: what a
+/// chart of the run is labelled in, so a frame's time and the axis it is read against agree.
+pub fn time_of_run(span_s: f64, t: f64) -> String {
+    let (unit, per) = time_unit(span_s);
+    format!("{} {unit}", crate::magnitude(t / per))
+}
+
 /// The unit a length is labelled in, and metres in one of it: millimetres for a part, microns
 /// for a channel. Spelled `um`, as [`crate::metres`] spells it.
 pub fn length_unit(span_m: f64) -> (&'static str, f64) {

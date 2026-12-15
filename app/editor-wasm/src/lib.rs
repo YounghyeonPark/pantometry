@@ -239,6 +239,15 @@ unsafe fn borrow(ptr: *const u8, len: usize) -> String {
     String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
 }
 
+/// A frame's time as the page's clock says it, in the unit the run's charts are labelled in —
+/// the native editor's words, from the same `editor_core::chart::time_of_run`. `t = —` with no run.
+fn clock(run: Option<&viewer_core::Run>, t: f64) -> String {
+    match run.and_then(|r| Some((r.frames.first()?.t, r.frames.last()?.t))) {
+        Some((first, last)) => format!("t = {}", editor_core::chart::time_of_run(last - first, t)),
+        None => "t = —".to_string(),
+    }
+}
+
 /// Hand a string back, length-prefixed, and forget it — the page frees it.
 fn give(s: String) -> *mut u8 {
     let body = s.into_bytes();
@@ -310,7 +319,7 @@ pub extern "C" fn pantometry_run() -> *mut u8 {
         return give(serde_json::json!({ "error": why }).to_string());
     }
     let out = match editor_core::run(&s.text, &s.files.clone()) {
-        Ok(json) => match viewer_core::Run::from_json(&json) {
+        Ok(json) => match viewer_core::Run::from_json(&json).map(viewer_core::Run::in_celsius) {
             Ok(run) => {
                 let n = run.frames.len();
                 s.run = Some(run);
@@ -417,6 +426,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                     "chart": drawing(&d),
                     "readings": readings,
                     "t": frame.map_or(0.0, |f| f.t),
+                    "clock": clock(Some(run), frame.map_or(0.0, |f| f.t)),
                 })
                 .to_string(),
             );
@@ -707,7 +717,8 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
     give(
         serde_json::json!({
             "lines": lines, "dots": dots, "labels": labels, "notes": notes,
-            "readings": readings, "t": t, "colourings": colourings, "aim": aim,
+            "readings": readings, "t": t, "clock": clock(s.run.as_ref(), t),
+            "colourings": colourings, "aim": aim,
             "camera": { "azimuth": camera.azimuth, "elevation": camera.elevation,
                         "distance": camera.distance, "scale": camera.scale },
         })

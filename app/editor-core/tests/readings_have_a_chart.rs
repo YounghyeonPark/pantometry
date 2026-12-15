@@ -315,3 +315,25 @@ fn the_slope_the_chart_draws_is_the_slowest_mode() {
         "the chart draws the blood falling at {drawn:.12}/h, and the slowest mode is {want:.12}"
     );
 }
+
+/// **A frame's time is said in the unit the run's charts are.** The editor's slider said `t = 200.00 s`
+/// over a chart of the same run labelled in minutes; a reader comparing the two had to divide.
+#[test]
+fn a_frames_time_is_in_the_charts_unit() {
+    use editor_core::chart::{time_of_run, time_unit};
+    // 200 s is past the 120 s at which a chart changes to minutes.
+    assert_eq!(time_unit(200.0).0, "min");
+    assert_eq!(
+        time_of_run(200.0, 200.0),
+        format!("{} min", editor_core::magnitude(200.0 / 60.0))
+    );
+    // The span decides, not the frame: the first frame of that run is in minutes too.
+    assert_eq!(
+        time_of_run(200.0, 0.0),
+        format!("{} min", editor_core::magnitude(0.0))
+    );
+    assert_eq!(
+        time_of_run(10.0, 5.0),
+        format!("{} s", editor_core::magnitude(5.0))
+    );
+}

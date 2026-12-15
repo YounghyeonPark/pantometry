@@ -1285,6 +1285,18 @@ protects nothing.
 
 ### Changed
 
+- **Every temperature the editor shows is in °C, and a frame's time is in its charts' unit**
+  (`viewer-core`, `editor-core`, `pantometry-app`, `editor-wasm`). Scene 29's editor gave the
+  bracket's peak as `51.8655 C` among the readings and `325.02 K` in the region table beside it,
+  its colour bar in K, and its inputs typed in °C; its slider said `t = 200.00 s` over charts in
+  minutes. `viewer_core::Run::in_celsius` is a step after reading, taken where the editor, the
+  viewer and the browser module load a run: a panel in K less 273.15 and labelled `°C`, a reading
+  in `C` relabelled, holes left holes, anything else untouched, a second pass a no-op. The run
+  file still says K and C, and an export still writes kelvin. The sweep relabels the readings it
+  takes from the library's frames; `chart::time_of_run` says a time in the unit the run's charts
+  use, in the slider's label, the inspector's Run row and the browser page's clock. The region
+  rows now read what the readings say — `51.8655 °C` both — and the tests compare them as written
+  rather than through 273.15. `docs/editor.png` and `docs/editor-protein.png` retaken.
 - **The editor's view is twice as wide: four panels in two columns** (`pantometry-app`). The
   outliner, the scene text, the assets and the inspector were four side columns, and at their
   default widths they took 1130 points of the 1500-point window: the view had **374 x 604**, the

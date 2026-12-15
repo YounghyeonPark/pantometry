@@ -27,12 +27,12 @@ viewport=738,58 754x604
      267    54    24  solo
      316    54    47  Settings
      387    54    40  Source
-    1338    66   146  bracket peak 51.8655 C
-    1338    80   146  bracket mean 43.2410 C
+    1332    66   152  bracket peak 51.8655 °C
+    1332    80   152  bracket mean 43.2410 °C
      308    84   405  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
       54    86   195  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
      261    88    30  Scene
-    1318    94   166  bracket coldest 30.2982 C
+    1312    94   172  bracket coldest 30.2982 °C
     1352   108   132  bracket absorbed 0 J
       66   110    51  Domains
      261   111    30  Group
@@ -95,10 +95,10 @@ viewport=738,58 754x604
        8   544    54  Inspector
      316   548     7  +
      339   548   126  parts/l-bracket.stl
-    1191   548    66  bracket / K
-    1265   561    36  303.40
-    1352   561    36  314.21
-    1440   561    36  325.02
+    1185   548    72  bracket / °C
+    1265   561    42  30.2517
+    1349   561    42  41.0586
+    1434   561    42  51.8655
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
@@ -106,7 +106,7 @@ viewport=738,58 754x604
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +
-     746   616    67  t = 200.00 s
+     746   616    83  t = 3.3333 min
      339   618    86  parts/rod.stl
      867   636    15  13
      902   636    35  frame
@@ -123,28 +123,28 @@ viewport=738,58 754x604
      689   676    43  bracket
      326   708   104  the whole domain
      308   730    24  max
-     365   730    63  325.02 K
-     686   736     7  K
+     365   730    78  51.8655 °C
+     686   736    13  °C
      308   754    18  at
      365   754   102  (49, 9, 1) mm
-     660   756    20  325
     1399   760    73  bracket max
+     667   767    13  50
     1393   775    79  bracket mean
      308   776    22  min
-     365   776    63  303.45 K
-     660   785    20  320
+     365   776    78  30.2982 °C
     1399   790    73  bracket min
+     667   796    13  45
      308   800    18  at
      365   800   102  (9, 49, 1) mm
-     660   814    20  315
      308   822    32  mean
-     365   822    63  316.39 K
-     660   843    20  310
+     365   822    78  43.2410 °C
+     667   825    13  40
      308   846    45  integral
-     365   846   110  0.010378 K m^3
+     365   846   117  0.001418 °C m^3
+     667   854    13  35
      308   868    43  volume
      365   868   102  3.2800e-5 m^3
-     660   872    20  305
+     667   883    13  30
      308   892    25  cells
      365   892   243  4100 and 2660 not in the domain
      683   900     7  0

@@ -121,4 +121,19 @@ fn a_run_carries_temperatures_the_viewport_can_colour() {
         c[0] > c[1] && c[1] > c[2],
         "a 1473 K block is orange: {c:?}"
     );
+
+    // **And the run as the editor holds it, in °C, glows the same.** The editor colours the run
+    // `Run::in_celsius` gave it, so a colour rule that knew `K` and `C` and not `°C` would draw
+    // this block in false colour, a fallback a reader cannot tell from a cool block's.
+    let shown = run.clone().in_celsius();
+    let celsius = shown.frames[0]
+        .panels
+        .iter()
+        .find(|p| p.name() == "block")
+        .expect("the block has a panel");
+    assert_eq!(celsius.unit(), viewer_core::CELSIUS);
+    let raw = editor_core::Colouring::of(panel.unit(), panel.values(), run.scale_of("block"));
+    let seen =
+        editor_core::Colouring::of(celsius.unit(), celsius.values(), shown.scale_of("block"));
+    assert!(raw.physical() && seen.physical(), "both glow");
 }

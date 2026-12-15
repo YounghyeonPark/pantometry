@@ -204,7 +204,7 @@ enum Job {
 pub fn drawn_extent(scene: Option<String>, run_path: &str) -> Result<String, String> {
     let mut app = App::new(scene);
     let text = std::fs::read_to_string(run_path).map_err(|e| format!("{run_path}: {e}"))?;
-    let run = viewer_core::Run::from_json(&text)?;
+    let run = viewer_core::Run::from_json(&text)?.in_celsius();
     app.run = Some(RunView {
         run,
         frame: 0,
@@ -1441,7 +1441,8 @@ impl App {
         )?;
         let json = pantometry::view::to_json(&ran.scene.title, &ran.frames);
         let run = viewer_core::Run::from_json(&json)
-            .map_err(|e| format!("the run's own JSON did not read back: {e}"))?;
+            .map_err(|e| format!("the run's own JSON did not read back: {e}"))?
+            .in_celsius();
         self.kept = Some(Box::new(ran));
         let last = run.frames.len().saturating_sub(1);
         self.status = format!("ran: {} frames", run.frames.len());
@@ -1499,7 +1500,7 @@ impl App {
                 editor_core::Streamed::Whole(json) => (json, true),
             };
             let run = match viewer_core::Run::from_json(&json) {
-                Ok(run) => run,
+                Ok(run) => run.in_celsius(),
                 // The editor wrote this JSON one call ago, so the viewer failing to read it
                 // back is a wire-format defect, not a user mistake — say so.
                 Err(e) => {
@@ -5227,9 +5228,16 @@ impl App {
                             ui.add(
                                 egui::Slider::new(&mut view.frame, 0..=frames - 1).text("frame"),
                             );
+                            // **In the charts' unit.** This said seconds whatever the run, and
+                            // the charts below said the unit the run's span is read in: scene
+                            // 29's last frame was `t = 200.00 s` over a time axis in minutes.
+                            let fs = &view.run.frames;
                             ui.label(format!(
-                                "t = {} s",
-                                editor_core::magnitude(view.run.frames[view.frame].t)
+                                "t = {}",
+                                editor_core::chart::time_of_run(
+                                    fs[fs.len() - 1].t - fs[0].t,
+                                    fs[view.frame].t
+                                )
                             ));
                         }
                         if let Some(level) = iso.as_mut() {

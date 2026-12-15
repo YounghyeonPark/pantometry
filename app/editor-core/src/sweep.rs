@@ -388,7 +388,13 @@ pub fn run_point(text: &str, pointer: &str, value: f64, files: &dyn crate::Parts
             .map(|r| Reading {
                 domain: r.domain.clone(),
                 label: r.label.clone(),
-                unit: r.unit.to_string(),
+                // The library's frames, not a viewer's run, so relabelled here as
+                // `viewer_core::Run::in_celsius` relabels the editor's: one `°C` in both tables.
+                unit: if r.unit == "C" {
+                    viewer_core::CELSIUS.to_string()
+                } else {
+                    r.unit.to_string()
+                },
                 value: r.value,
             })
             .collect(),

@@ -663,4 +663,21 @@ fn a_point_is_its_runs_last_frame() {
         .expect("a peak")
         .value;
     assert_eq!(format!("{mine:.6e}"), format!("{:.6e}", peak(last)));
+
+    // **And in the unit the editor shows it in.** The sweep reads the library's frames, which say
+    // `C`; the editor's run is relabelled `°C` once it is read, and the sweep's table was the one
+    // place `C` survived beside it.
+    let shown = run.in_celsius();
+    let unit = |rs: &[viewer_core::Reading]| {
+        rs.iter()
+            .find(|r| r.label == "peak")
+            .map(|r| r.unit.clone())
+    };
+    let mine = point
+        .readings
+        .iter()
+        .find(|r| r.label == "peak")
+        .map(|r| r.unit.clone());
+    assert_eq!(mine.as_deref(), Some(viewer_core::CELSIUS));
+    assert_eq!(mine, unit(&shown.frames[shown.frames.len() - 1].readings));
 }
