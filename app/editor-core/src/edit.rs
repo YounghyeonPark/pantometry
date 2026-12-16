@@ -101,18 +101,28 @@ pub enum Value {
 }
 
 /// The unit a key names, by the suffix convention the scene format already uses.
+fn unit_of(key: &str) -> &'static str {
+    unit_and_suffix(key).map_or("", |(unit, _)| unit)
+}
+
+/// The unit a key names and how many of its bytes say so, from the end.
 ///
 /// Longest suffix first, because `_m` matches the tail of `_mm` and would win otherwise. Keys
-/// this does not recognise get no unit at all rather than a plausible one.
-fn unit_of(key: &str) -> &'static str {
+/// this does not recognise get no unit at all rather than a plausible one — which is why
+/// `density` has none: it is kilograms a cubic metre in a declared material and reduced units in
+/// a box of atoms, and the key alone cannot say which.
+///
+/// A suffix carries the whole unit's words, `_w_per_m_k` and not `_per_m_k`, because what is left
+/// of the key is its [`caption`]: `conductivity_w`, read as a name, is not one.
+fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
     // **A rate is named whole, before its last word can be.** This read the suffix alone, so
     // `convection_w_per_m2_k` was labelled `K`, `stiffness_n_per_m` `m` and `w_per_k` `K` — on the
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 26] = [
-        ("_per_s2", "m/s²"),
-        ("_per_m_k", "W/m·K"),
+    const SUFFIXES: [(&str, &str); 36] = [
+        ("m_per_s2", "m/s²"),
+        ("w_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
         ("l_per_h", "L/h"),
         ("w_per_k", "W/K"),
@@ -126,29 +136,110 @@ fn unit_of(key: &str) -> &'static str {
         ("kj_per_mol", "kJ/mol"),
         // A crack's toughness, an energy per area of crack.
         ("j_per_m2", "J/m²"),
+        ("_ohm_m", "Ω·m"),
+        ("_cm2", "cm²"),
+        ("_mm2", "mm²"),
+        ("_cm3", "cm³"),
+        ("_deg", "°"),
+        ("_mpa", "MPa"),
         ("_nm", "nm"),
         ("_um", "µm"),
         ("_mm", "mm"),
         ("_hz", "Hz"),
         ("_pa", "Pa"),
         ("_kg", "kg"),
+        ("_mg", "mg"),
         ("_m", "m"),
         ("_s", "s"),
+        ("_h", "h"),
+        ("_l", "L"),
         ("_c", "°C"),
         ("_k", "K"),
         ("_j", "J"),
         ("_w", "W"),
         ("_v", "V"),
+        // A network's cutoff, in ångström as the PDB file it reads is.
+        ("cutoff_a", "Å"),
     ];
-    if key == "watts" {
-        return "W";
+    // Keys that are a unit's own name, or a quantity a field of the format writes in one.
+    const WHOLE: [(&str, &str); 6] = [
+        ("watts", "W"),
+        ("amps", "A"),
+        ("volts", "V"),
+        ("bar", "bar"),
+        ("mpa", "MPa"),
+        ("degrees", "°"),
+    ];
+    if let Some((_, unit)) = WHOLE.iter().find(|(k, _)| *k == key) {
+        return Some((unit, key.len()));
     }
-    for (suffix, unit) in SUFFIXES {
-        if key.ends_with(suffix) {
-            return unit;
+    SUFFIXES
+        .iter()
+        .find(|(suffix, _)| key.ends_with(suffix))
+        .map(|(suffix, unit)| (*unit, suffix.len()))
+}
+
+/// What a key is called on a form: `duration_s` is `duration`, `convection_w_per_m2_k` is
+/// `convection`, `hot_spot.above_k` is `hot spot · above` and `regions[1].material` is
+/// `regions 2 · material`.
+///
+/// The form printed the key as the file spells it, so a person setting up a scene read
+/// `duration_s (s)` and `conservation_tolerance` — the unit twice and the words joined by the
+/// character a file name uses. The unit is beside the caption already, from the same suffix, so
+/// it comes off; what is left is the key's own words. Where that leaves nothing a reader can call
+/// a quantity — `w_per_k` is a unit and nothing else, `cell_mm` is a size and says `cell` — a
+/// short table names it. The key itself is still one hover away on the form, because it is what
+/// the Source tab and the documentation call it.
+pub fn caption(label: &str) -> String {
+    // The quantity, where the key's own words without their unit do not say it.
+    const NAMED: [(&str, &str); 18] = [
+        ("cell_mm", "cell size"),
+        // A place, where `at_s` and `at_c` are a time and a temperature something happens at.
+        ("at_m", "position"),
+        ("at_mm", "position"),
+        ("w_per_k", "conductance"),
+        ("w_per_m2_k", "film coefficient"),
+        ("w_per_m_k", "conductivity"),
+        ("rate_at_1_mpa_per_s", "rate at 1 MPa"),
+        ("watts", "power"),
+        ("amps", "current"),
+        ("volts", "voltage"),
+        ("bar", "pressure"),
+        ("mpa", "pressure"),
+        ("degrees", "turn"),
+        ("initial_c", "initial temperature"),
+        ("brew_c", "brew temperature"),
+        ("reference_c", "reference temperature"),
+        ("above_k", "rise above start"),
+        ("thermostat_t", "thermostat temperature"),
+    ];
+    let words = |key: &str| -> String {
+        if let Some((_, name)) = NAMED.iter().find(|(k, _)| *k == key) {
+            return (*name).to_string();
         }
-    }
-    ""
+        let bare = unit_and_suffix(key)
+            .map_or(key, |(_, n)| &key[..key.len() - n])
+            .trim_end_matches('_');
+        let bare = if bare.is_empty() { key } else { bare };
+        bare.replace('_', " ")
+    };
+    label
+        .split('.')
+        .map(|segment| {
+            // `regions[1]` is the second region: counted from one, as the tree counts entries.
+            match segment.split_once('[') {
+                Some((key, rest)) => {
+                    let n = rest
+                        .trim_end_matches(']')
+                        .parse::<usize>()
+                        .map_or_else(|_| rest.to_string(), |j| (j + 1).to_string());
+                    format!("{} {n}", words(key))
+                }
+                None => words(segment),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Every value the inspector can change for the selected outliner row.

@@ -1285,6 +1285,17 @@ protects nothing.
 
 ### Changed
 
+- **The editor's form names a quantity, not a key** (`editor-core`, `pantometry-app`). It
+  labelled each value with its key as the file spells it: `duration_s (s)`, the unit twice, and
+  `conservation_tolerance`. `editor_core::caption` is the key less the suffix its unit came
+  from, `_` as a space, a nested key as `hot spot · rise above start` and an element counted from
+  one; a table of eighteen names what is left when that says nothing (`w_per_k` is a
+  conductance, `cell_mm` a cell size). The key is on hover. The unit table missed 17 keys the
+  shipped scenes write — 61 rows, among them `area_cm2`, `volume_l`, `dose_mg`, `amps` and
+  `bar` — drawn as bare numbers on the form and on a sweep's axis; it knows them now, and
+  `a_key_is_named_on_its_form` walks every form of every shipped scene for a caption with no `_`
+  and a number with no unit that is not on a list of 38 that have none, with why. `--ui-dump
+  --hover` holds the pointer past egui's tooltip delay: no dump had ever drawn a tooltip.
 - **The editor's readouts are beside the model, not across it** (`pantometry-app`). Scene 29's
   figure had the colour bar's name `bracket / °C` over the bracket, the field's note across its
   foot, `3640 triangles, 12 lines, 64 paints` under it and an unnamed cyan ring on its edge, at

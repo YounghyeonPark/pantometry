@@ -529,6 +529,13 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         over.events = vec![egui::Event::PointerMoved(egui::pos2(x, y))];
         ctx.run_ui(over, |ui| app.ui(ui))
             .drop_without_applying_deltas();
+        // **And held there**, past egui's tooltip delay. Every frame here is a sixtieth of a second
+        // after the last, so a hover was half a second short of any tooltip, and what a form's
+        // label says on hover — the key as the file spells it — was a claim no dump could read.
+        let mut held = input();
+        held.time = Some(ctx.input(|i| i.time) + 1.0);
+        ctx.run_ui(held, |ui| app.ui(ui))
+            .drop_without_applying_deltas();
     }
     if run_after {
         if let Err(e) = app.run_here() {
@@ -3796,13 +3803,13 @@ impl App {
                             for row in &form.rows {
                                 match row {
                                     editor_core::Row::One(field) => {
-                                        ui.label(Self::setting_label(&field.label, field.unit));
+                                        Self::setting_label(ui, &field.label, field.unit);
                                         if let Some(c) = Self::setting_widget(ui, field, true) {
                                             change = Some(c);
                                         }
                                     }
                                     editor_core::Row::Many { label, unit, items } => {
-                                        ui.label(Self::setting_label(label, unit));
+                                        Self::setting_label(ui, label, unit);
                                         ui.horizontal_wrapped(|ui| {
                                             for field in items {
                                                 if let Some(c) =
@@ -3992,7 +3999,7 @@ impl App {
                         .striped(true)
                         .spacing([10.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label(Self::setting_label("at_m", "m"));
+                            Self::setting_label(ui, "at_m", "m");
                             let mut dragged = false;
                             ui.horizontal(|ui| {
                                 for slot in to.iter_mut() {
@@ -4010,12 +4017,12 @@ impl App {
                             // being, which is the only part that needed writing.
                             let (axis, degrees) = editor_core::turn_of(&self.text, &domain);
                             let (mut spin, mut about) = (degrees, axis);
-                            ui.label(Self::setting_label("turn", "deg"));
+                            Self::setting_label(ui, "degrees", "°");
                             if ui.add(egui::DragValue::new(&mut spin).speed(1.0)).changed() {
                                 turned = Some((domain.clone(), about, spin));
                             }
                             ui.end_row();
-                            ui.label(Self::setting_label("turn axis", ""));
+                            Self::setting_label(ui, "turn.axis", "");
                             let mut tilted = false;
                             ui.horizontal(|ui| {
                                 for slot in about.iter_mut() {
@@ -4063,14 +4070,21 @@ impl App {
         }
     }
 
-    /// A form's label: the key as the file spells it, and the unit the key names when it names one.
-    fn setting_label(label: &str, unit: &str) -> egui::RichText {
+    /// A form's label: what the key is called, the unit it names when it names one, and the key as
+    /// the file spells it on hover.
+    ///
+    /// It was the key itself, in a monospace face, so the form read `duration_s (s)` and
+    /// `conservation_tolerance`. The key is what the Source tab and the documentation say, so it
+    /// is kept one hover away rather than dropped.
+    fn setting_label(ui: &mut egui::Ui, key: &str, unit: &str) {
+        let name = editor_core::caption(key);
         let text = if unit.is_empty() {
-            label.to_string()
+            name
         } else {
-            format!("{label} ({unit})")
+            format!("{name} ({unit})")
         };
-        egui::RichText::new(text).weak().monospace().size(11.0)
+        ui.label(egui::RichText::new(text).weak())
+            .on_hover_text(egui::RichText::new(key).monospace());
     }
 
     /// The widget for one value, and the change it was given this frame, if any.

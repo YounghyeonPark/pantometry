@@ -52,7 +52,7 @@ pub mod post;
 pub mod sweep;
 
 pub use edit::{
-    add_domain, add_domain_json, add_entry, asset_domain, domain_named, drag_along_axis,
+    add_domain, add_domain_json, add_entry, asset_domain, caption, domain_named, drag_along_axis,
     duplicate_entry, editable, pose_of, remove_domain, remove_entry, set_number, set_pose,
     set_text, set_turn, turn_of, Editable, Value, ASSET_EXTENSIONS,
 };

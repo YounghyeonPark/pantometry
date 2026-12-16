@@ -54,24 +54,24 @@ view=738,58 754x604
      267   203    24  List
       94   224    72  dissipation 1
      261   226    30  Entry
-     472   226   226  a designed bracket carrying a module's heat along its own shape to its bolts
-     308   234    33  title
+     459   226   226  a designed bracket carrying a module's heat along its own shape to its bolts
+     308   234    24  title
       90   248    63  Cooling (2)
      267   249    24  List
-     472   264    54  multirate
-     308   266    53  schedule
+     308   264    51  schedule
+     459   264    54  multirate
       94   270    31  z-min
      261   272    30  Entry
-     472   288    40  200.00
-     308   290    93  duration_s (s)
+     308   288    66  duration (s)
+     459   288    40  200.00
       94   294    34  z-max
      261   295    30  Entry
-     476   312    15  13
-     308   314    40  frames
+     308   312    40  frames
+     463   312    15  13
       66   316    23  Run
      261   318    30  Group
-     472   336    58  1.0000e-8
-     308   338   146  conservation_tolerance
+     308   336   133  conservation tolerance
+     459   336    58  1.0000e-8
       70   340    43  bracket
      261   341    30  Field
       66   362    53  Readings

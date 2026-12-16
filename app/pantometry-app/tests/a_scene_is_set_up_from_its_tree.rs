@@ -162,7 +162,7 @@ fn the_pane_is_a_form_and_the_source_is_a_tab() {
         "two tabs:\n{plain}"
     );
     assert!(
-        says(&plain, "duration_s (s)"),
+        says(&plain, "duration (s)"),
         "the scene's own settings:\n{plain}"
     );
     assert!(
@@ -181,6 +181,39 @@ fn the_pane_is_a_form_and_the_source_is_a_tab() {
     );
 }
 
+/// **A form's label is what the value is, and the key is on hover.** It was the key itself, so
+/// the scene's own form read `duration_s (s)` and `conservation_tolerance`. The key is what the
+/// Source tab and the documentation say, so it is one hover away rather than gone.
+#[test]
+fn a_label_names_the_quantity_and_hovers_the_key() {
+    let plain = dump(&[&scene()]);
+    for raw in ["duration_s", "conservation_tolerance"] {
+        assert!(!says_prefix(&plain, raw), "{raw} is on the form:\n{plain}");
+    }
+    let hovered = dump(&[&scene(), "--hover", &at(&plain, "duration (s)")]);
+    assert!(
+        says(&hovered, "duration_s"),
+        "hovering `duration (s)` does not show its key:\n{hovered}"
+    );
+    let entry = dump(&[&scene(), "--select", "/domains/bracket/cooling/0"]);
+    let hovered = dump(&[
+        &scene(),
+        "--select",
+        "/domains/bracket/cooling/0",
+        "--hover",
+        &at(&entry, "convection (W/m²·K)"),
+    ]);
+    assert!(
+        says(&hovered, "convection_w_per_m2_k"),
+        "and an entry's label hovers its own:\n{hovered}"
+    );
+}
+
+/// Whether any drawn string starts with `text`.
+fn says_prefix(dump: &str, text: &str) -> bool {
+    drawn(dump).iter().any(|d| d.text.starts_with(text))
+}
+
 /// **An entry's row opens that entry's form**, with the format's set for its face and the two
 /// things an entry can have done to it.
 #[test]
@@ -189,12 +222,12 @@ fn an_entry_opens_its_own_form() {
     // `z-min` is also the entry's name in the tree and the inspector's heading, so the face is
     // read off its own line of the form.
     assert_eq!(on_line(&d, "face"), ["z-min"], "{d}");
-    for want in ["ambient_c (°C)", "duplicate", "delete"] {
+    for want in ["ambient (°C)", "duplicate", "delete"] {
         assert!(says(&d, want), "{want} is not drawn:\n{d}");
     }
     // The domain's own values are on the domain's form, not this one.
     assert!(
-        !says(&d, "cell_mm (mm)"),
+        !says(&d, "cell size (mm)"),
         "the entry's form holds the domain's values:\n{d}"
     );
 }
@@ -351,11 +384,11 @@ fn a_small_number_is_drawn_with_its_magnitude() {
         .to_string_lossy()
         .into_owned();
     let d = dump(&[&protein]);
-    assert_eq!(on_line(&d, "duration_s (s)"), ["2.0000e-11"], "{d}");
+    assert_eq!(on_line(&d, "duration (s)"), ["2.0000e-11"], "{d}");
 
     let d = dump(&[&scene()]);
-    assert_eq!(on_line(&d, "conservation_tolerance"), ["1.0000e-8"], "{d}");
-    assert_eq!(on_line(&d, "duration_s (s)"), ["200.00"], "{d}");
+    assert_eq!(on_line(&d, "conservation tolerance"), ["1.0000e-8"], "{d}");
+    assert_eq!(on_line(&d, "duration (s)"), ["200.00"], "{d}");
 }
 
 /// **Placement is offered for a domain that is at somewhere, and only there.** A thermal network
@@ -365,7 +398,7 @@ fn a_small_number_is_drawn_with_its_magnitude() {
 fn placement_is_offered_only_where_it_moves_something() {
     let bracket = dump(&[&scene(), "--select", "/domains/bracket"]);
     assert!(
-        says(&bracket, "at_m (m)"),
+        says(&bracket, "position (m)"),
         "the bracket can be placed:\n{bracket}"
     );
 
@@ -375,7 +408,7 @@ fn placement_is_offered_only_where_it_moves_something() {
         .into_owned();
     let network = dump(&[&motor, "--select", "/domains/motor"]);
     assert!(
-        !says(&network, "at_m (m)"),
+        !says(&network, "position (m)"),
         "a network offered a position:\n{network}"
     );
     assert!(

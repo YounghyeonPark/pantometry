@@ -1,0 +1,157 @@
+//! **A form names a quantity, not a key.**
+//!
+//! The settings form printed each value's key as the file spells it, so the scene's own form read
+//! `duration_s (s)` — the unit twice — and `conservation_tolerance`, and a film coefficient was
+//! `convection_w_per_m2_k (W/m²·K)`. [`editor_core::caption`] is what the form says instead; the
+//! key stays on hover.
+//!
+//! And a unit is not optional where a key names one. Run against the table as it was before this
+//! test, the walk below found 61 rows of 17 keys that said a unit the table did not know —
+//! `area_cm2`, `volume_l`, `dose_mg`, `inclinations_deg`, `amps` and `bar` among them — drawn
+//! with no unit at all. Every number a shipped scene states is now either labelled or on the list below of keys
+//! that are a count, a ratio or a reduced quantity, so the next key to arrive with a unit nobody
+//! taught the table fails here rather than on a form.
+//!
+//! # Not under `wasm32`
+//!
+//! It reads the scenes off a disk.
+
+#![cfg(not(target_family = "wasm"))]
+
+use editor_core::{caption, form, model, Row, Value};
+
+#[test]
+fn a_key_reads_as_what_it_is() {
+    for (key, want) in [
+        ("duration_s", "duration"),
+        ("conservation_tolerance", "conservation tolerance"),
+        ("convection_w_per_m2_k", "convection"),
+        ("conductivity_w_per_m_k", "conductivity"),
+        ("drive_m_per_s2", "drive"),
+        ("w_per_k", "conductance"),
+        ("cell_mm", "cell size"),
+        ("watts", "power"),
+        ("hot_spot.above_k", "hot spot · rise above start"),
+        ("regions[1].material", "regions 2 · material"),
+        ("rate_at_1_mpa_per_s", "rate at 1 MPa"),
+    ] {
+        assert_eq!(caption(key), want, "{key}");
+    }
+}
+
+/// Numbers that carry no unit, and why each: a count, a ratio, a reduced quantity, or a property
+/// whose unit the key cannot tell — `density` is kg/m³ in a declared material and `ρ*` in a box of
+/// atoms.
+const UNITLESS: [&str; 38] = [
+    // A cell's index, or a box of them.
+    "from",
+    "to",
+    "at",
+    "blocked",
+    // A direction, normalised where it is read.
+    "axis",
+    // Counts and numbers of a state.
+    "faces",
+    "mode",
+    "eigenstate",
+    "cells",
+    "cells_across",
+    "nodes_across",
+    "nx",
+    "ny",
+    "frames",
+    "seed",
+    "cycles",
+    "conservation_tolerance",
+    "emissivity",
+    "absorbing",
+    "porosity",
+    "channel_porosity",
+    "volume_fraction",
+    "waist_fraction",
+    "bioavailability",
+    "poisson_ratio",
+    "exponent",
+    "coefficient",
+    "partition",
+    "damping",
+    "density",
+    "temperature",
+    "thermostat_t",
+    "conductivity",
+    "specific_heat",
+    "expansion",
+    "stiffness",
+    "youngs_modulus",
+    "yield_strength",
+];
+
+#[test]
+fn every_value_on_every_form_is_named_and_labelled() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pantometry-world/scenes");
+    let mut seen = 0;
+    let mut scenes = 0;
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("reads") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        scenes += 1;
+        let text = std::fs::read_to_string(&path).expect("reads");
+        let tree = model(&text);
+        let mut rows = vec!["/".to_string()];
+        for g in &tree.groups {
+            for e in &g.entries {
+                rows.push(format!("/scene/{}/{e}", g.key));
+            }
+        }
+        for d in &tree.domains {
+            rows.push(format!("/domains/{}", d.name));
+            for l in &d.lists {
+                for j in 0..l.entries.len() {
+                    rows.push(format!("/domains/{}/{}/{j}", d.name, l.key));
+                }
+            }
+        }
+        for row in &rows {
+            for r in form(&text, row).rows {
+                let (label, unit, number) = match &r {
+                    Row::One(e) => (
+                        e.label.clone(),
+                        e.unit,
+                        matches!(e.value, Value::Number { .. }),
+                    ),
+                    Row::Many { label, unit, items } => (
+                        label.clone(),
+                        *unit,
+                        items
+                            .iter()
+                            .any(|e| matches!(e.value, Value::Number { .. })),
+                    ),
+                };
+                seen += 1;
+                let said = caption(&label);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                if said.is_empty() || said.contains('_') {
+                    wrong.push(format!("{name:?}: {row}: {label} reads {said:?}"));
+                }
+                let key = label.rsplit('.').next().unwrap_or(&label);
+                let key = key.split('[').next().unwrap_or(key);
+                if number && unit.is_empty() && !UNITLESS.contains(&key) {
+                    wrong.push(format!(
+                        "{name:?}: {row}: {label} is a number with no unit, and not one of \
+                         the keys that has none"
+                    ));
+                }
+            }
+        }
+    }
+    // Every miss at once: one at a time is a loop of runs for what one reading can say.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(scenes >= 39, "{scenes} scenes read");
+    assert!(
+        seen > 500,
+        "only {seen} rows read: the walk missed the forms"
+    );
+}
