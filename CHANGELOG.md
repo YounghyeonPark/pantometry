@@ -1285,6 +1285,15 @@ protects nothing.
 
 ### Changed
 
+- **The frame slider has a track, and the status counts the frames the scene asked for**
+  (`editor-core`, `pantometry-app`, `editor-wasm`). The slider was egui's default: 100 points of
+  rail in the grey of the viewport it sits on, so `docs/editor.png` showed a knob, `13` and
+  `frame` and no track, and the number sat 121 points from the slider's left on a view 754 wide.
+  It is the strip's width now, its rail in the weak text colour and filled to the knob, and the
+  isosurface level's rail shares the colour. The status said `ran: 14 frames` for a scene whose
+  `frames` is 13, because a run keeps its start as frame zero: it says `ran: 13 frames after the
+  start` now, from one `editor_core::ran` both editors call — the browser's line had been written
+  separately in the page.
 - **The editor's form names a quantity, not a key** (`editor-core`, `pantometry-app`). It
   labelled each value with its key as the file spells it: `duration_s (s)`, the unit twice, and
   `conservation_tolerance`. `editor_core::caption` is the key less the suffix its unit came

@@ -155,8 +155,8 @@ ok('which offers nothing to colour it by', $('colouring').children.length === 0
 $('run').onclick();
 ok('pressing run runs it', await until(() => status().startsWith('ran')), status());
 // `"frames": 20` is twenty steps, and a run keeps the state it started from as well: 21.
-ok('and the slider spans its 21 frames, on the last',
-   status() === 'ran: 21 frames' && +$('frame').max === 20 && +$('frame').value === 20
+ok('and says the 20 frames the scene asked for, with a slider over all 21',
+   status() === 'ran: 20 frames after the start' && +$('frame').max === 20 && +$('frame').value === 20
    && !$('frame').disabled,
    `${status()}; max ${$('frame').max}, value ${$('frame').value}, disabled ${$('frame').disabled}`);
 ok('which the module draws in colour', !last().error && last().dots.length > 0,

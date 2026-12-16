@@ -1578,7 +1578,7 @@ impl App {
             .in_celsius();
         self.kept = Some(Box::new(ran));
         let last = run.frames.len().saturating_sub(1);
-        self.status = format!("ran: {} frames", run.frames.len());
+        self.status = editor_core::ran(run.frames.len());
         self.run = Some(RunView {
             run,
             frame: last,
@@ -1707,7 +1707,7 @@ impl App {
                             // already knew. Only on a *finished* run: a stopped one is a prefix,
                             // and jumping to the end of a prefix says it ended there.
                             v.frame = v.run.frames.len().saturating_sub(1);
-                            self.status = format!("ran: {} frames", v.run.frames.len());
+                            self.status = editor_core::ran(v.run.frames.len());
                         }
                     }
                     Ok(editor_core::RunEnd::Stopped) => {
@@ -5480,6 +5480,10 @@ impl App {
                 // each other.** The frame slider was here first; the isosurface level joined it
                 // when it left the View menu, and it stacks above rather than over.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(whole.shrink(8.0)), |ui| {
+                    // Both sliders' rails, in a colour that reads on the viewport's grey: see the
+                    // frame slider below. Scoped, so no other widget's fill changes.
+                    let rail = ui.visuals().weak_text_color();
+                    ui.visuals_mut().widgets.inactive.bg_fill = rail;
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                         if frames > 1 {
                             // **The time above the slider, not beside it.** Side by side they are
@@ -5489,8 +5493,32 @@ impl App {
                             // would fix the clipping and make the transport's height depend on
                             // the width, which the band the readouts above it reserve cannot ask
                             // about. Two rows always is the arrangement with one answer.
+                            // **A rail you can see, as long as the stage.** It was egui's default:
+                            // 100 points of rail in `inactive.bg_fill`, which is the grey of the
+                            // viewport it sits on, so the figure showed a knob, `13` and `frame`
+                            // and no track — on a view 754 points wide, the number beside the
+                            // rail was 121 points from the slider's left edge. The
+                            // rail is in the weak text colour, set above, which is chosen to be
+                            // read on that grey; it is filled to the knob, and given the stage's
+                            // width less the number and the word.
+                            let word = "frame";
+                            let beside = ui.spacing().interact_size.x
+                                + 2.0 * ui.spacing().item_spacing.x
+                                + ui.fonts_mut(|f| {
+                                    f.layout_no_wrap(
+                                        word.into(),
+                                        egui::TextStyle::Body.resolve(ui.style()),
+                                        egui::Color32::PLACEHOLDER,
+                                    )
+                                    .size()
+                                    .x
+                                });
+                            ui.spacing_mut().slider_width =
+                                (ui.available_width() - beside).max(100.0);
                             ui.add(
-                                egui::Slider::new(&mut view.frame, 0..=frames - 1).text("frame"),
+                                egui::Slider::new(&mut view.frame, 0..=frames - 1)
+                                    .text(word)
+                                    .trailing_fill(true),
                             );
                             // **In the charts' unit.** This said seconds whatever the run, and
                             // the charts below said the unit the run's span is read in: scene

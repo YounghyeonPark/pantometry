@@ -508,7 +508,7 @@ $('run').onclick = () => {
     $('frame').value = Math.max(0, frames - 1);
     $('frame').disabled = frames < 2;
     needsFit = true;
-    status(`ran: ${frames} frames`);
+    status(out.status);
     draw();
   }, 0);
 };

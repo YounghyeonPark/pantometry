@@ -306,8 +306,9 @@ pub unsafe extern "C" fn pantometry_check(ptr: *const u8, len: usize) -> *mut u8
 
 /// Run the scene last handed to [`pantometry_check`], and keep the frames.
 ///
-/// Returns `{frames}` or `{error}`. It is the CLI's run — same builder, same audit — so a
-/// violation arrives worded by the kernel rather than paraphrased here.
+/// Returns `{frames, status}` or `{error}`; `status` is [`editor_core::ran`]'s line. It is the
+/// CLI's run — same builder, same audit — so a violation arrives worded by the kernel rather than
+/// paraphrased here.
 #[no_mangle]
 pub extern "C" fn pantometry_run() -> *mut u8 {
     let s = state();
@@ -323,7 +324,7 @@ pub extern "C" fn pantometry_run() -> *mut u8 {
             Ok(run) => {
                 let n = run.frames.len();
                 s.run = Some(run);
-                serde_json::json!({ "frames": n })
+                serde_json::json!({ "frames": n, "status": editor_core::ran(n) })
             }
             // This module wrote that JSON one call ago, so failing to read it back is a wire
             // format defect rather than a user's mistake, and it says so.

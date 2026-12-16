@@ -561,12 +561,33 @@ fn a_run_can_be_looked_at_without_an_event_loop() {
         "the editor had already run without being asked:\n{before}"
     );
     assert!(
-        after.contains("ran: 12 frames"),
-        "no run happened:\n{after}"
+        after.contains("ran: 11 frames after the start"),
+        "no run happened, or it said the 12 it holds rather than the 11 it was asked for:\n{after}"
     );
     assert!(
         after.contains("t = 0.020000 s"),
         "no time on the transport:\n{after}"
+    );
+}
+
+#[test]
+fn the_frame_slider_is_as_long_as_the_view() {
+    // **egui's default is 100 points of rail**, on a view 754 wide: the figure showed a knob, a
+    // number and the word `frame` at the left, and a track in the viewport's own grey that could
+    // not be seen. The word comes after the rail, so where it ends says how long the rail is —
+    // the strip is the view less 8 points a side, and the word should end at its right edge.
+    let ran = dump(&[&scene(), "--ran"]);
+    let (left, _, width, _) = rect_named(&ran, "view");
+    let (x, _, w) = ran
+        .lines()
+        .find(|l| said(l) == Some("frame"))
+        .and_then(box_of)
+        .unwrap_or_else(|| panic!("no frame slider:\n{ran}"));
+    let end = left + width - 8.0;
+    assert!(
+        (x + w - end).abs() <= 2.0,
+        "the slider's word ends at {} and the strip at {end}: the rail is not the strip's width\n{ran}",
+        x + w
     );
 }
 

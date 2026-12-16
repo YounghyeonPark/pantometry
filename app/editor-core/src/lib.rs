@@ -353,6 +353,18 @@ pub fn nothing_to_draw(checks: bool, ran: bool) -> &'static str {
     }
 }
 
+/// What the status line says when a run has finished, given how many frames it holds.
+///
+/// **The count the form asks for, not the count the run holds.** It said `ran: 14 frames` for a
+/// scene whose `frames` is 13, because a run keeps its initial condition as frame zero and then
+/// captures `frames` more. Both numbers are right, and the reader was shown the one that matches
+/// nothing they typed. The slider still runs 0 to 13, and frame zero is the start.
+///
+/// One function for both editors, for the reason [`nothing_to_draw`] is one.
+pub fn ran(held: usize) -> String {
+    format!("ran: {} frames after the start", held.saturating_sub(1))
+}
+
 /// Parse and build the text, and lay out its geometry.
 ///
 /// The same two steps `pantometry check` runs, in the same order, so the editor and the

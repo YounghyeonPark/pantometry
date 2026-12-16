@@ -111,8 +111,8 @@ view=738,58 754x604
      316   616     7  +
      746   616    83  t = 3.3333 min
      339   618    86  parts/rod.stl
-     867   636    15  13
-     902   636    35  frame
+    1414   636    15  13
+    1449   636    35  frame
      316   640     7  +
      339   640    99  parts/wedge.stl
      316   662     7  +
@@ -155,5 +155,5 @@ view=738,58 754x604
     1158   900     7  2
     1395   900     7  3
     1412   914    66  time / min
-       8   933    83  ran: 14 frames
+       8   933   167  ran: 13 frames after the start
     1396   933    96  watching the file
