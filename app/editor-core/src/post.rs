@@ -594,11 +594,15 @@ pub fn region_history(
 }
 
 /// The unit an integral over `dims` axes is in: the value's, times metres that many times.
+///
+/// **Written as a unit is printed, `m³`, not as code writes a power, `m^3`.** The panel said
+/// `volume 7.2900e-7 m^3` beside a form that says `cm³` and `W/m²·K`; one window, two ways to
+/// write a power. Superscripts, as every other unit in the editor has them.
 pub fn integral_unit(unit: &str, dims: usize) -> String {
     match dims {
         0 => unit.to_string(),
         1 => format!("{unit} m"),
-        n => format!("{unit} m^{n}"),
+        n => format!("{unit} m{}", superscript(n)),
     }
 }
 
@@ -607,7 +611,16 @@ pub fn measure_name(dims: usize) -> (&'static str, &'static str) {
     match dims {
         0 => ("samples", ""),
         1 => ("length", "m"),
-        2 => ("area", "m^2"),
-        _ => ("volume", "m^3"),
+        2 => ("area", "m²"),
+        _ => ("volume", "m³"),
     }
+}
+
+/// `n` in superscript digits, for a power in a unit.
+fn superscript(n: usize) -> String {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    n.to_string()
+        .chars()
+        .map(|c| DIGITS[c.to_digit(10).map_or(0, |d| d as usize)])
+        .collect()
 }

@@ -1285,6 +1285,11 @@ protects nothing.
 
 ### Changed
 
+- **The results panel writes a power as `m³`** (`editor-core`). Its volume, area and integral
+  units were `m^3`, `m^2` and `°C m^2`, beside a form that writes `cm³` and `W/m²·K`.
+  `post::measure_name` and `post::integral_unit` write superscripts now. Two of the library's
+  own reading units are still `kg/m3` (the puck's concentration) and `mm3` (a block's melted
+  volume); they are in run files and reports, and are left for a change of their own.
 - **A caution note can be read on a light theme** (`pantometry-app`). The editor's notes — a
   part's fill, a partial run, a file it could not read, a sweep point that refused — were one
   amber, `(230, 180, 60)`, on either theme: 1.8:1 on the light panel and 1.5:1 on the widget

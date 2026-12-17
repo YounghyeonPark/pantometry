@@ -180,7 +180,7 @@ fn a_field_opens_on_its_region_and_the_numbers_are_the_blocks() {
         "it opens on the region:\n{d}"
     );
 
-    assert_eq!(beside(&rows, "volume"), ["7.2900e-7 m^3"]);
+    assert_eq!(beside(&rows, "volume"), ["7.2900e-7 m³"]);
     assert_eq!(beside(&rows, "cells"), ["729"]);
     // In °C, as the readings beside it are: 20 °C at the start and the heat spread over 729 cells.
     let mean = 20.0 + 60.0 / 729.0;
@@ -235,7 +235,7 @@ fn a_part_with_holes_agrees_with_its_own_readings() {
         "{cells:?} against {filled} filled"
     );
     let cell = 0.002f64 * 0.002 * 0.002;
-    let volume = format!("{} m^3", editor_core::magnitude(filled as f64 * cell));
+    let volume = format!("{} m³", editor_core::magnitude(filled as f64 * cell));
     assert_eq!(beside(&rows, "volume"), [volume]);
 
     let reading = |label: &str| -> f64 {

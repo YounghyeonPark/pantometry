@@ -956,3 +956,17 @@ fn every_tick_says_a_different_number() {
     unique.dedup();
     assert_eq!(unique, times, "two times say the same number");
 }
+
+/// **A power in a unit is a superscript, as the form writes one.** The panel said `m^3` beside a
+/// form that says `cm³`; every measure and integral unit is checked here, two digits included.
+#[test]
+fn a_power_is_written_as_a_unit_is_printed() {
+    assert_eq!(post::measure_name(1), ("length", "m"));
+    assert_eq!(post::measure_name(2), ("area", "m²"));
+    assert_eq!(post::measure_name(3), ("volume", "m³"));
+    assert_eq!(post::integral_unit("°C", 0), "°C");
+    assert_eq!(post::integral_unit("°C", 1), "°C m");
+    assert_eq!(post::integral_unit("°C", 2), "°C m²");
+    assert_eq!(post::integral_unit("°C", 3), "°C m³");
+    assert_eq!(post::integral_unit("W", 10), "W m¹⁰");
+}
