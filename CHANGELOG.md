@@ -1654,6 +1654,16 @@ protects nothing.
 
 ### Fixed
 
+- **A file the editor was started on never went on the recent list** (`pantometry-app`). Only the
+  start screen's Open, File → Open… and Save as… wrote it, so `pantometry edit scene.json` — and a
+  file manager's "open with", which runs the same thing — left the start screen's list empty; on
+  the machine this was found on, no list had ever been written. The window now puts a file it
+  opened at launch on the list; `--ui-dump` still writes nothing. The list is also under
+  **File → Open recent**, with the same rule for a path that has gone, because nothing in the
+  editor leads back to the start screen. `--ui-dump --hover` after a `--click` now comes half a
+  second later: egui hides a tooltip while the last click is newer than the last move plus 0.1 s,
+  and at 1/60 s a frame no tooltip inside a menu could be read.
+
 - **A body near absolute zero was taken for balanced by a flow inside another**
   (`pantometry-thermal`). `Solid3D::steady_state` takes a body with next to no slope out of the
   step its part's bodies take together, and judged it balanced where its total was within 1e-12

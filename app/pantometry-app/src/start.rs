@@ -11,6 +11,14 @@
 //! version, no sample gallery, no tips. The list is what this program can offer that the file
 //! dialog cannot — the scenes *you* were working on — and it is short enough to read at a glance.
 //!
+//! # What goes on it
+//!
+//! Every file the editor opened or saved under a name: from this screen, from File → Open… or
+//! Save as…, and the file a window was started on (`pantometry edit scene.json`, which is also
+//! what a file manager's "open with" runs). That last one was missing, so a person who opens
+//! scenes that way came back to an empty list. `--ui-dump` writes nothing to it. The same list is
+//! under File → Open recent, since nothing in the editor leads back to this screen.
+//!
 //! # Where the list lives
 //!
 //! A JSON array of paths beside the platform's other per-user configuration:
@@ -73,10 +81,15 @@ pub fn list_file() -> Option<std::path::PathBuf> {
 /// A file that will not parse is the same as no file: the list is a convenience, and refusing to
 /// start because of it would be the tail wagging the dog.
 pub fn remembered() -> Vec<Recent> {
-    let Some(file) = list_file() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(&file) else {
+    list_file().map_or_else(Vec::new, |f| remembered_in(&f))
+}
+
+/// [`remembered`], from a list kept at `file`.
+///
+/// The form a test calls. Setting `PANTOMETRY_RECENT` inside a test binary changes it for every
+/// test running beside it, so the editor's own tests name the file instead.
+pub fn remembered_in(file: &std::path::Path) -> Vec<Recent> {
+    let Ok(text) = std::fs::read_to_string(file) else {
         return Vec::new();
     };
     let paths: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
@@ -90,17 +103,18 @@ pub fn remembered() -> Vec<Recent> {
         .collect()
 }
 
-/// Put `path` at the front of the list, and say what went wrong if the write did not happen.
+/// Why nothing was written when the platform names no place for the list.
+pub const NOWHERE: &str =
+    "nowhere to keep the recent list: neither APPDATA nor XDG_CONFIG_HOME nor HOME is set";
+
+/// Put `path` at the front of the list kept at `file`, and say what went wrong if the write did
+/// not happen.
 ///
 /// The error is returned rather than swallowed because the status bar can carry it: a list that
-/// quietly stops remembering is indistinguishable from a list nobody used.
-pub fn remember(path: &str) -> Result<(), String> {
-    let Some(file) = list_file() else {
-        return Err(String::from(
-            "nowhere to keep the recent list: neither APPDATA nor XDG_CONFIG_HOME nor HOME is set",
-        ));
-    };
-    let mut paths: Vec<String> = remembered().into_iter().map(|r| r.path).collect();
+/// quietly stops remembering is indistinguishable from a list nobody used. The file is named by
+/// the caller — [`list_file`] in the editor, a temporary one in a test.
+pub fn remember_in(file: &std::path::Path, path: &str) -> Result<(), String> {
+    let mut paths: Vec<String> = remembered_in(file).into_iter().map(|r| r.path).collect();
     paths.retain(|p| p != path);
     paths.insert(0, path.to_string());
     paths.truncate(KEEP);
@@ -108,7 +122,14 @@ pub fn remember(path: &str) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+    std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// How a remembered path is written on a list: its file name, and the whole path on hover.
+pub fn shown_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Draw the screen and report what was clicked.
@@ -152,9 +173,7 @@ pub fn screen(ui: &mut egui::Ui, recent: &[Recent]) -> Chose {
                 ui.label(egui::RichText::new("Recent").weak());
                 ui.add_space(4.0);
                 for r in recent {
-                    let name = std::path::Path::new(&r.path)
-                        .file_name()
-                        .map_or_else(|| r.path.clone(), |n| n.to_string_lossy().into_owned());
+                    let name = shown_name(&r.path);
                     if r.there {
                         if ui
                             .add(egui::Button::new(&name).frame(false))

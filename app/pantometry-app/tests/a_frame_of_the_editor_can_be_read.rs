@@ -807,6 +807,74 @@ fn a_remembered_file_that_is_gone_is_shown_and_refused() {
 }
 
 #[test]
+fn the_recent_list_is_in_the_file_menu_too() {
+    // **The list was only on the start screen**, and nothing in the editor goes back there: with
+    // a scene open, the scene open before it was a trip through the file dialog. File → Open
+    // recent is the same list under the same rule — a path that has gone is named and refused.
+    let dir = std::env::temp_dir().join("pantometry-open-recent-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let list = dir.join("recent.json");
+    let other = dir.join("other.json");
+    std::fs::copy(scene(), &other).expect("a second scene");
+    let other = other.to_string_lossy().into_owned();
+    let gone = dir.join("gone.json").to_string_lossy().into_owned();
+    std::fs::write(
+        &list,
+        serde_json::to_string(&[other.clone(), gone]).expect("two strings"),
+    )
+    .expect("writable");
+    let list = list.to_string_lossy().into_owned();
+
+    let plain = dump_listing(&list, &[&scene()]);
+    let (fx, fy) = menu_at(&plain, "File");
+    let file = format!("{fx},{fy}");
+    let menu = dump_listing(&list, &[&scene(), "--click", &file]);
+    let (rx, ry) = centre_of(&menu, "Open recent");
+    let recent = format!("{rx},{ry}");
+    let sub = dump_listing(&list, &[&scene(), "--click", &file, "--click", &recent]);
+    assert!(
+        sub.lines().any(|l| said(l) == Some("other.json")),
+        "the remembered scene is not in the menu:\n{sub}"
+    );
+    assert!(
+        sub.contains("gone.json — missing"),
+        "the scene that is gone left without a word:\n{sub}"
+    );
+
+    // **And choosing one opens it**, and moves it to the front of the list on disk.
+    let (ox, oy) = centre_of(&sub, "other.json");
+    let opened = dump_listing(
+        &list,
+        &[
+            &scene(),
+            "--click",
+            &file,
+            "--click",
+            &recent,
+            "--click",
+            &format!("{ox},{oy}"),
+        ],
+    );
+    assert!(
+        opened.contains(&format!("loaded {other}")),
+        "choosing it did not open it:\n{opened}"
+    );
+    let kept: Vec<String> =
+        serde_json::from_str(&std::fs::read_to_string(&list).expect("the list")).expect("json");
+    assert_eq!(kept.first(), Some(&other), "the list on disk: {kept:?}");
+
+    // With nothing remembered the entry is there, greyed, and says why.
+    let empty = dump(&[&scene(), "--click", &file]);
+    let (ex, ey) = centre_of(&empty, "Open recent");
+    let hovered = dump(&[&scene(), "--click", &file, "--hover", &format!("{ex},{ey}")]);
+    assert!(
+        hovered.contains("nothing has been opened yet"),
+        "an empty list's entry does not say why it is grey:\n{hovered}"
+    );
+}
+
+#[test]
 fn a_scene_that_does_not_check_out_says_why_on_the_screen() {
     // The parser knows `line:column` and the missing key by name. What this asserts is that the
     // sentence reaches the *screen* — a diagnostic that only ever appears on stderr is a

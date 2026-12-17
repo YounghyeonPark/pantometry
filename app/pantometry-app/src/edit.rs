@@ -155,10 +155,7 @@ fn open(passed: &[String]) -> eframe::Result {
             // has a scene somewhere or wants to make one, and both of those are on the start
             // screen. `App::new(None)` still builds the built-in scene underneath, so `New
             // project` has something to hand back and the fields are all populated.
-            let mut app = match path {
-                Some(p) => App::new(Some(p)),
-                None => App::empty(),
-            };
+            let mut app = App::for_window(path, crate::start::list_file().as_deref());
             app.run_at_once = run_at_once;
             app.results.tab = tab;
             // A path the tree does not have is the settings pane saying so, on screen.
@@ -362,10 +359,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         sweep,
     } = asked;
     // The same two doors the window opens by, so what this reports is what a person would see.
-    let mut app = match path {
-        Some(p) => App::new(Some(p)),
-        None => App::empty(),
-    };
+    let mut app = App::launch(path);
     app.dumping = true;
     // And the third, which a window reaches by clicking New project. Without it the chooser is
     // the one screen this hook cannot see, which is the position the whole editor was in.
@@ -527,6 +521,14 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
     if let Some((x, y)) = hover {
         let mut over = input();
         over.events = vec![egui::Event::PointerMoved(egui::pos2(x, y))];
+        // **Half a second after the last click**, which is about what it takes a hand to go from
+        // a menu's title to an item in it. egui shows no tooltip while the last click is more
+        // recent than the last move plus 0.1 s, and at a sixtieth of a second a frame the hover
+        // after a `--click` was 0.03 s behind it — so no tooltip inside a menu was a claim a dump
+        // could read.
+        if !click.is_empty() {
+            over.time = Some(ctx.input(|i| i.time) + 0.5);
+        }
         ctx.run_ui(over, |ui| app.ui(ui))
             .drop_without_applying_deltas();
         // **And held there**, past egui's tooltip delay. Every frame here is a sixtieth of a second
@@ -1249,8 +1251,12 @@ struct App {
     /// built-in scene whatever you meant by starting it, and a scene on disk was reachable only by
     /// typing its path into the toolbar's text box. See [`crate::start`].
     start: bool,
-    /// What the start screen lists, read once at startup and after each open.
+    /// What the start screen and File → Open recent list, read once at startup and after each
+    /// open.
     recent: Vec<crate::start::Recent>,
+    /// Whether `text` was read from `path` when the editor was made, rather than standing in for a
+    /// file that would not open. Only a file that opened goes on the recent list.
+    from_disk: bool,
     /// The kinds ticked in the New-project chooser, or `None` when it is not up.
     choosing: Option<std::collections::BTreeSet<String>>,
     /// Whether the chooser is showing the shipped scenes rather than the list of kinds.
@@ -1296,19 +1302,21 @@ struct App {
 
 impl App {
     fn new(path: Option<String>) -> App {
-        let (text, path, status) = match path {
+        let (text, path, status, from_disk) = match path {
             Some(p) => match std::fs::read_to_string(&p) {
-                Ok(t) => (t, p.clone(), format!("loaded {p}")),
+                Ok(t) => (t, p.clone(), format!("loaded {p}"), true),
                 Err(e) => (
                     default_scene(),
                     p.clone(),
                     format!("{p}: {e}; opened the built-in scene"),
+                    false,
                 ),
             },
             None => (
                 default_scene(),
                 String::from("scene.json"),
                 String::from("the built-in scene"),
+                false,
             ),
         };
         let checked = editor_core::check(&text, &Beside::of(&path));
@@ -1365,6 +1373,7 @@ impl App {
             framing_hold: None,
             start: false,
             recent: Vec::new(),
+            from_disk,
             choosing: None,
             picking: false,
             area: None,
@@ -1392,6 +1401,57 @@ impl App {
         app.recent = crate::start::remembered();
         app.status = String::new();
         app
+    }
+
+    /// The editor as the command line asks for it: the file named, or the start screen.
+    ///
+    /// The window and `--ui-dump` both start here, so a dump shows what a person would see. Only
+    /// the window then puts the file on the list — see [`App::keep_on_list`].
+    fn launch(path: Option<String>) -> App {
+        match path {
+            Some(p) => {
+                let mut app = App::new(Some(p));
+                app.recent = crate::start::remembered();
+                app
+            }
+            None => App::empty(),
+        }
+    }
+
+    /// [`App::launch`], and the named file put on the recent list kept at `list` if it opened.
+    ///
+    /// The one place a launch writes the list. `--ui-dump` starts from `launch` and does not: a
+    /// frame is looked at, not opened, and the tests' dumps share one path that stands for an
+    /// empty list.
+    fn for_window(path: Option<String>, list: Option<&std::path::Path>) -> App {
+        let mut app = App::launch(path);
+        if app.from_disk {
+            app.keep_on_list(list);
+        }
+        app
+    }
+
+    /// Put the open file at the front of the recent list kept at `list`, and read the list back.
+    ///
+    /// **A file named on the command line was never put on the list.** Only the start screen's
+    /// Open, File → Open… and Save as… did, so a person who opens scenes by `pantometry edit
+    /// scene.json` — or by a file association, which is the same thing — came back to a start
+    /// screen with no list on it, and on the machine this was found on no list had ever been
+    /// written. A failure to write goes on the status bar: a list that quietly stops remembering
+    /// is indistinguishable from a list nobody used.
+    fn keep_on_list(&mut self, list: Option<&std::path::Path>) {
+        let Some(list) = list else {
+            self.status = format!(
+                "{}; the recent list was not written: {}",
+                self.status,
+                crate::start::NOWHERE
+            );
+            return;
+        };
+        if let Err(e) = crate::start::remember_in(list, &self.path) {
+            self.status = format!("{}; the recent list was not written: {e}", self.status);
+        }
+        self.recent = crate::start::remembered_in(list);
     }
 
     /// Open some text as a new, unsaved project.
@@ -1432,10 +1492,7 @@ impl App {
             return;
         }
         self.start = false;
-        if let Err(e) = crate::start::remember(&self.path) {
-            self.status = format!("{}; the recent list was not written: {e}", self.status);
-        }
-        self.recent = crate::start::remembered();
+        self.keep_on_list(crate::start::list_file().as_deref());
     }
 
     fn recheck(&mut self) {
@@ -2025,6 +2082,36 @@ impl App {
                         }
                         ui.close();
                     }
+                    // **The list, where the editor is.** It was only on the start screen, and
+                    // nothing in the editor goes back to that screen: a person with a scene open
+                    // had the file dialog and nothing else for the scene they had open before.
+                    // The same entries, the same rule for one that has gone — named, greyed and
+                    // not a way in.
+                    let mut chosen: Option<String> = None;
+                    ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                        ui.menu_button("Open recent", |ui| {
+                            for r in &self.recent {
+                                let name = crate::start::shown_name(&r.path);
+                                if r.there {
+                                    if ui.button(&name).on_hover_text(&r.path).clicked() {
+                                        chosen = Some(r.path.clone());
+                                    }
+                                } else {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(format!("{name} — missing")),
+                                    )
+                                    .on_disabled_hover_text(&r.path);
+                                }
+                            }
+                        })
+                        .response
+                        .on_disabled_hover_text("nothing has been opened yet");
+                    });
+                    if let Some(p) = chosen {
+                        self.open(p);
+                        ui.close();
+                    }
                     // **Named for what it does.** It re-reads the path already in the toolbar's
                     // box, which is a revert; called `Load`, it was the only thing on this menu
                     // that looked like a way to open a different file, and it was not one.
@@ -2041,13 +2128,7 @@ impl App {
                         if let Some(p) = crate::start::pick_save(&self.path) {
                             self.path = p;
                             self.save_to_disk();
-                            if let Err(e) = crate::start::remember(&self.path) {
-                                self.status = format!(
-                                    "{}; the recent list was not written: {e}",
-                                    self.status
-                                );
-                            }
-                            self.recent = crate::start::remembered();
+                            self.keep_on_list(crate::start::list_file().as_deref());
                         }
                         ui.close();
                     }
@@ -6386,6 +6467,42 @@ fn write_held(dir: &std::path::Path, held: &[(&str, &[u8])]) -> Result<Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A file the window is started on goes on the recent list, and one that would not open
+    /// does not.** The window started on a named file never wrote the list, so the start screen of
+    /// someone who opens scenes from a shell or a file manager was always empty. The list is a
+    /// temporary file named here, not `PANTOMETRY_RECENT`, which would change for every test
+    /// running beside this one.
+    #[test]
+    fn a_file_the_window_starts_on_is_remembered() {
+        let dir = std::env::temp_dir().join("pantometry-launch-remembers");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let list = dir.join("recent.json");
+        let scene = dir.join("opened.json");
+        std::fs::write(&scene, default_scene()).expect("writable");
+        let scene = scene.to_string_lossy().into_owned();
+
+        let app = App::for_window(Some(scene.clone()), Some(&list));
+        assert!(app.from_disk, "{scene} did not open: {}", app.status);
+        let kept: Vec<String> = crate::start::remembered_in(&list)
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(kept, std::slice::from_ref(&scene), "the list on disk");
+        assert_eq!(app.recent.len(), 1, "the list File → Open recent shows");
+
+        // A name that does not open is the built-in scene with a message, not a file anyone had
+        // open, so it stays off the list and the list is as it was.
+        let gone = dir.join("not-there.json").to_string_lossy().into_owned();
+        let app = App::for_window(Some(gone.clone()), Some(&list));
+        assert!(!app.from_disk);
+        let kept: Vec<String> = crate::start::remembered_in(&list)
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(kept, [scene], "{gone} was put on the list");
+    }
 
     /// WCAG 2's contrast ratio between two opaque colours.
     fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
