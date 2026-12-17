@@ -310,11 +310,12 @@ fn every_control_is_still_there_at_every_width() {
     // draw its last three controls at all — `watch file`, `run on change` and `fit view` were not
     // laid out, not clipped, and the status bar said only that the inspector had gone. A control
     // that is absent reads as a feature the program does not have.
-    // What is left after seven of the nine went back to the menus that already held them. `deep`
-    // stays because it changes what `verify` does when you press it; `watch file` and `run on
-    // change` went because they change what happens when nobody presses anything, and that is a
-    // thing to read in the status bar rather than a control to keep room for.
-    let want = ["run", "verify", "deep", "fit view"];
+    // What is left after seven of the nine went back to the menus that already held them.
+    // `measure order` (once `deep`) stays because it changes what `verify` does when you press
+    // it; `watch file` and `run on change` went because they change what happens when nobody
+    // presses anything, and that is a thing to read in the status bar rather than a control to
+    // keep room for.
+    let want = ["run", "verify", "measure order", "fit view"];
     for width in [1500, 1100, 900, 700, 620, 500, 420] {
         let d = dump(&[&scene(), "--width", &width.to_string()]);
         // The text begins at column 21: a one-character marker, three five-wide numbers and two
@@ -567,6 +568,28 @@ fn a_run_can_be_looked_at_without_an_event_loop() {
     assert!(
         after.contains("t = 0.020000 s"),
         "no time on the transport:\n{after}"
+    );
+}
+
+#[test]
+fn the_deeper_verify_says_what_it_measures() {
+    // **A checkbox reading `deep`**, beside `verify`, with nothing to say what was deeper. It adds
+    // a third run to each of verify's sweeps and reports the order of convergence; the box says
+    // which, and its hover says how.
+    let plain = dump(&[&scene()]);
+    assert!(
+        !plain.lines().any(|l| said(l) == Some("deep")),
+        "the toolbar still says deep:\n{plain}"
+    );
+    let (x, y, w) = plain
+        .lines()
+        .find(|l| said(l) == Some("measure order"))
+        .and_then(box_of)
+        .unwrap_or_else(|| panic!("no measure-order box on the toolbar:\n{plain}"));
+    let hovered = dump(&[&scene(), "--hover", &format!("{},{}", x + w / 2.0, y + 7.0)]);
+    assert!(
+        hovered.contains("order of convergence") && !plain.contains("order of convergence"),
+        "hovering the box did not say what it measures:\n{hovered}"
     );
 }
 

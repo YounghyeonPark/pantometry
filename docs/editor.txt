@@ -19,13 +19,13 @@ view=738,58 754x604
        8    30   240  29-a-designed-bracket-becomes-cells.json
      278    30    20  run
      322    30    33  verify
-     388    30    29  deep
-     448    30    42  fit view
-     528    30    11  |<
-     563    30     7  <
-     594    30    24  play
-     642    30     7  >
-     673    30    11  >|
+     388    30    85  measure order
+     503    30    42  fit view
+     583    30    11  |<
+     618    30     7  <
+     650    30    24  play
+     697    30     7  >
+     729    30    11  >|
        8    54    48  Outliner
      267    54    24  solo
      316    54    47  Settings

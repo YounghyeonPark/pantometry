@@ -552,12 +552,15 @@ Two real defects were behind that hunt, and neither was the renderer:
 
 ## One home per command
 
-The strip under the menus carries four things: **run**, **verify**, **deep** and **fit view**.
+The strip under the menus carries four things: **run**, **verify**, **measure order** and **fit
+view**.
 It carried nine, and seven of those nine were also in a menu — a toolbar and a menu bar offering
 the same command is two answers to one question, and the screen did not say which was the real
 one. What stayed is what you reach for without thinking; what went back to the menus is what you
-look up. `deep` stayed because it changes what **verify** does when you press it, so it belongs
-beside that button; **Watch file** and **Run on change** went because they change what happens
+look up. **measure order** stayed because it changes what **verify** does when you press it, so
+it belongs beside that button. It was labelled `deep`, the command line's `--deep`, and said
+nothing about what was deeper; its hover says that now: a third run per sweep and each reading's
+order of convergence; **Watch file** and **Run on change** went because they change what happens
 when nobody presses anything, and that is a thing to *read* — the status bar says so on the right
 — rather than a control to keep permanent room for.
 

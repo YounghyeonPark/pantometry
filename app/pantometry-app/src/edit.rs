@@ -2270,7 +2270,8 @@ impl App {
                         self.start_verify();
                         ui.close();
                     }
-                    ui.checkbox(&mut self.deep, "Deep");
+                    ui.checkbox(&mut self.deep, "Measure convergence order")
+                        .on_hover_text(DEEP_VERIFY);
                     ui.separator();
                     if ui.button("Sweep a value…").clicked() {
                         self.sweeping.open = true;
@@ -2329,7 +2330,8 @@ impl App {
                 {
                     self.start_verify();
                 }
-                ui.checkbox(&mut self.deep, "deep");
+                ui.checkbox(&mut self.deep, "measure order")
+                    .on_hover_text(DEEP_VERIFY);
                 ui.separator();
                 if ui.button("fit view").clicked() {
                     self.needs_fit = true;
@@ -2496,10 +2498,10 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                 // **What the editor does when nobody clicks anything, said where a person looks
                 // to find out what it is doing.** These were two checkboxes on the toolbar, which
-                // is the wrong place for the same reason `deep` is the right one: `deep` changes
-                // what a button does when you press it, so it belongs beside that button, and
-                // these change what happens without anyone pressing anything. The toggles are in
-                // the Watch menu; this is their state.
+                // is the wrong place for the same reason `measure order` is the right one: it
+                // changes what a button does when you press it, so it belongs beside that button,
+                // and these change what happens without anyone pressing anything. The toggles are
+                // in the Watch menu; this is their state.
                 let watching = match (self.watch, self.auto_run) {
                     (true, true) => Some("watching the file, running on change"),
                     (true, false) => Some("watching the file"),
@@ -6239,6 +6241,16 @@ fn shade(value: f64, scale: Option<(f64, f64)>) -> egui::Color32 {
     let [r, g, b] = editor_core::value_colour(value, scale);
     egui::Color32::from_rgb(r, g, b)
 }
+
+/// What the verify option the command line calls `--deep` does, on hover over both its boxes.
+///
+/// **It was a checkbox reading `deep`**, beside `verify` on the toolbar and as `Deep` in the Run
+/// menu, with nothing on either to say what was deeper. It is `pantometry_world::verify`'s third
+/// run per sweep, and what that run buys is a number: each reading's order of convergence.
+const DEEP_VERIFY: &str = "Verify reruns the scene once with the coupling window halved and \
+once with the grid refined 2×. With this on, each of those gets a third run — window quartered, \
+grid 4× — and the report gives each reading's measured order of convergence: about 1 for a \
+first-order error, 2 for a second-order scheme. The added runs are the finest, so the slowest.";
 
 /// The colour of a note that is a caution rather than an error: a partial run, an unread file, a
 /// sweep point that refused.

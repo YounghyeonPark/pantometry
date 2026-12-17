@@ -1285,6 +1285,12 @@ protects nothing.
 
 ### Changed
 
+- **The verify option says what it measures** (`pantometry-app`). A checkbox beside **verify**
+  read `deep`, and `Deep` in the Run menu, with nothing on either to say what was deeper. It is
+  **measure order** on the toolbar and **Measure convergence order** in the menu, and both say on
+  hover what the command line's `--deep` does: a third run for each of verify's two sweeps, window
+  quartered and grid 4×, and each reading's measured order of convergence. The browser editor's
+  `deep` box is **measure order** too, with the same text as its title.
 - **The results panel writes a power as `m³`** (`editor-core`). Its volume, area and integral
   units were `m^3`, `m^2` and `°C m^2`, beside a form that writes `cm³` and `W/m²·K`.
   `post::measure_name` and `post::integral_unit` write superscripts now. Two of the library's
