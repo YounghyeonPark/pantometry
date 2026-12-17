@@ -571,6 +571,26 @@ fn a_run_can_be_looked_at_without_an_event_loop() {
 }
 
 #[test]
+fn the_outliner_names_things_and_not_data_structures() {
+    // **Five words a reader of the scene does not use.** The type column read `Scene`, `Group`,
+    // `List`, `Entry` and `Scalar` beside rows called `Domains`, `Parts (1)`, `z-min` and `peak`.
+    // It keeps what a row's name cannot say: the domain's kind and what the run draws.
+    let ran = dump(&[&scene(), "--ran"]);
+    for word in ["Scene", "Group", "List", "Entry", "Scalar"] {
+        assert!(
+            !ran.lines().any(|l| said(l) == Some(word)),
+            "the outliner still says {word}:\n{ran}"
+        );
+    }
+    for word in ["Field", "Readings", "Domains"] {
+        assert!(
+            ran.lines().any(|l| said(l) == Some(word)),
+            "the outliner lost {word}, which it should still show:\n{ran}"
+        );
+    }
+}
+
+#[test]
 fn the_frame_slider_is_as_long_as_the_view() {
     // **egui's default is 100 points of rail**, on a view 754 wide: the figure showed a knob, a
     // number and the word `frame` at the left, and a track in the viewport's own grey that could

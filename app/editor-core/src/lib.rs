@@ -1536,19 +1536,25 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    /// A short word for the type column, the way an outliner labels one.
+    /// A short word for the type column, or nothing where the row's own name already says it.
+    ///
+    /// **The column named the data structure, not the thing.** Scene 29's outliner read `Scene`,
+    /// `Group`, `List`, `Entry` and `Scalar` down its right edge, on seventeen of its nineteen
+    /// rows: beside `Domains`, `Parts (1)`, `z-min` and `peak`, which say what they are, in words a
+    /// reader of the scene uses and those five are not. The column is kept for what a name cannot
+    /// say — a domain's kind, and what a run draws: a field, bodies, paths or a surface.
     pub fn label(self) -> &'static str {
         match self {
-            NodeKind::Scene => "Scene",
-            NodeKind::Group => "Group",
+            NodeKind::Scene
+            | NodeKind::Group
+            | NodeKind::List
+            | NodeKind::Entry
+            | NodeKind::Reading => "",
             NodeKind::Domain => "Domain",
-            NodeKind::List => "List",
-            NodeKind::Entry => "Entry",
             NodeKind::Field => "Field",
             NodeKind::Points => "Bodies",
             NodeKind::Paths => "Paths",
             NodeKind::Surface => "Surface",
-            NodeKind::Reading => "Scalar",
         }
     }
 }

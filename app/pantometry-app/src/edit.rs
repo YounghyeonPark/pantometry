@@ -3267,9 +3267,12 @@ impl App {
                         } else {
                             ui.add_space(14.0);
                         }
-                        // The eye: a filled dot for shown, a ring for hidden, and a bar for a row
-                        // hidden by an ancestor — greyed rather than removed, so a reader can see
-                        // *that* it is hidden and where from.
+                        // **The eye, drawn as one.** It was a filled dot for shown, a bar for a row
+                        // hidden by its own toggle and a ring for one hidden by an ancestor, and
+                        // the dot on every row read as a list's bullet: nothing said it could be
+                        // clicked, or what it did. An eye open, an eye struck through, and an
+                        // empty eye greyed — so a reader can see *that* a row is hidden and
+                        // whether it was here or above.
                         let own = self.hidden.contains(&node.path);
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::hover());
@@ -3283,19 +3286,18 @@ impl App {
                         } else {
                             ui.visuals().weak_text_color()
                         };
-                        let at = rect.center();
-                        if own {
-                            ui.painter().hline(
-                                at.x - 4.0..=at.x + 4.0,
-                                at.y,
-                                egui::Stroke::new(1.5_f32, ink),
-                            );
-                        } else if shown {
-                            ui.painter().circle_filled(at, 3.5, ink);
-                        } else {
-                            ui.painter()
-                                .circle_stroke(at, 3.5, egui::Stroke::new(1.0_f32, ink));
-                        }
+                        paint_eye(
+                            ui.painter(),
+                            rect.center(),
+                            if own {
+                                Eye::Shut
+                            } else if shown {
+                                Eye::Open
+                            } else {
+                                Eye::Empty
+                            },
+                            ink,
+                        );
                         if eye
                             .on_hover_text(if own { "show" } else { "hide" })
                             .clicked()
@@ -6236,6 +6238,52 @@ fn draw_field(
 fn shade(value: f64, scale: Option<(f64, f64)>) -> egui::Color32 {
     let [r, g, b] = editor_core::value_colour(value, scale);
     egui::Color32::from_rgb(r, g, b)
+}
+
+/// Which eye an outliner row's visibility toggle shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Eye {
+    /// Drawn: an open eye.
+    Open,
+    /// Hidden by this row's own toggle: an eye struck through.
+    Shut,
+    /// Hidden because a row above it is: an eye with no pupil.
+    Empty,
+}
+
+/// An eye 12 points wide at `at`, as an outline of two arcs, for the outliner's toggle.
+///
+/// Each lid is `y = ±3.5 (1 − (x/6)²)`, a parabola: an outline that reads as an eye at seven
+/// points high, from line segments and nothing the platform's trigonometry decides.
+fn paint_eye(painter: &egui::Painter, at: egui::Pos2, eye: Eye, ink: egui::Color32) {
+    const HALF: f32 = 6.0;
+    const LID: f32 = 3.5;
+    const STEPS: usize = 8;
+    let mut outline = Vec::with_capacity(2 * STEPS);
+    for i in 0..=STEPS {
+        let x = -HALF + 2.0 * HALF * i as f32 / STEPS as f32;
+        let u = x / HALF;
+        outline.push(at + egui::vec2(x, -LID * (1.0 - u * u)));
+    }
+    for i in 1..STEPS {
+        let x = HALF - 2.0 * HALF * i as f32 / STEPS as f32;
+        let u = x / HALF;
+        outline.push(at + egui::vec2(x, LID * (1.0 - u * u)));
+    }
+    let stroke = egui::Stroke::new(1.0_f32, ink);
+    painter.add(egui::Shape::closed_line(outline, stroke));
+    match eye {
+        Eye::Open => {
+            painter.circle_filled(at, 1.8, ink);
+        }
+        Eye::Shut => {
+            painter.line_segment(
+                [at + egui::vec2(-HALF, LID), at + egui::vec2(HALF, -LID)],
+                egui::Stroke::new(1.5_f32, ink),
+            );
+        }
+        Eye::Empty => {}
+    }
 }
 
 /// The file's modified time, or `None` for a path that does not resolve to one.

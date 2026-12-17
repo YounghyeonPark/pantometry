@@ -1285,6 +1285,13 @@ protects nothing.
 
 ### Changed
 
+- **The outliner's toggle is an eye, and its type column names things** (`editor-core`,
+  `pantometry-app`). Every row began with a dot, which was the show/hide toggle and read as a
+  list's bullet; it is an eye now — open, struck through when the row is hidden, empty when a row
+  above it is. The type column said `Scene`, `Group`, `List`, `Entry` or `Scalar` on seventeen of
+  scene 29's nineteen rows, beside names like `Parts (1)` and `peak` that already say what they
+  are. `NodeKind::label` is empty for those five, and the column keeps the domain's kind and what
+  a run draws.
 - **The frame slider has a track, and the status counts the frames the scene asked for**
   (`editor-core`, `pantometry-app`, `editor-wasm`). The slider was egui's default: 100 points of
   rail in the grey of the viewport it sits on, so `docs/editor.png` showed a knob, `13` and

@@ -1,6 +1,6 @@
 size=1500x950
-texts=148
-elided=3
+texts=130
+elided=2
 cut=0
 overlap=0
 over_model=0
@@ -33,65 +33,47 @@ view=738,58 754x604
     1332    66   152  bracket peak 51.8655 °C
     1332    80   152  bracket mean 43.2410 °C
      308    84   405  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
-      54    86   195  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
-     261    88    30  Scene
+      54    86   228  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
     1312    94   172  bracket coldest 30.2982 °C
     1352   108   132  bracket absorbed 0 J
       66   110    51  Domains
-     261   111    30  Group
      308   117   397  note: bracket/parts[0]: parts/l-bracket.stl filled 4100 cells at 2 mm — volume -0.61%, 38% of it in boundary cells, 0 thin run(s), 0 triangle(s) under a cell
     1305   122   179  bracket generated 4000.00 J
       78   132    43  bracket
      261   134    30  block
       90   156    48  Parts (1)
-     267   157    24  List
-     346   176   367  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
-      94   178   159  parts/l-bracket.stl, aluminium
-     308   178    30  Scene
-     261   180    30  Entry
+     316   176   404  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
+      94   178   169  parts/l-bracket.stl, aluminium
      308   197   384  the scene itself — pick a row in the outliner to set up that part of it
       90   202    82  Dissipation (1)
-     267   203    24  List
       94   224    72  dissipation 1
-     261   226    30  Entry
      459   226   226  a designed bracket carrying a module's heat along its own shape to its bolts
      308   234    24  title
       90   248    63  Cooling (2)
-     267   249    24  List
      308   264    51  schedule
      459   264    54  multirate
       94   270    31  z-min
-     261   272    30  Entry
      308   288    66  duration (s)
      459   288    40  200.00
       94   294    34  z-max
-     261   295    30  Entry
      308   312    40  frames
      463   312    15  13
       66   316    23  Run
-     261   318    30  Group
      308   336   133  conservation tolerance
      459   336    58  1.0000e-8
       70   340    43  bracket
      261   341    30  Field
       66   362    53  Readings
-     261   364    30  Group
       78   386    43  bracket
      920   386    40  bracket
-     261   387    30  Group
     1152   390    21  max
       82   408    28  peak
-     255   410    36  Scalar
       82   432    32  mean
-     255   433    36  Scalar
       82   454    42  coldest
-     255   456    36  Scalar
       82   478    54  absorbed
-     255   479    36  Scalar
      308   492    37  Assets
      675   492    38  rescan
       82   500    60  generated
-     255   502    36  Scalar
      316   524     7  +
      339   526   126  parts/heat-sink.stl
      746   538   287  bracket: false colour — nothing here is hot enough to glow
