@@ -1285,6 +1285,11 @@ protects nothing.
 
 ### Changed
 
+- **A caution note can be read on a light theme** (`pantometry-app`). The editor's notes — a
+  part's fill, a partial run, a file it could not read, a sweep point that refused — were one
+  amber, `(230, 180, 60)`, on either theme: 1.8:1 on the light panel and 1.5:1 on the widget
+  grey, where WCAG asks 4.5:1. `caution` gives the light theme a dark amber and the dark theme the
+  old one, and a test holds both to 4.5:1 on every ground they are drawn on.
 - **The outliner's toggle is an eye, and its type column names things** (`editor-core`,
   `pantometry-app`). Every row began with a dot, which was the show/hide toggle and read as a
   list's bullet; it is an eye now — open, struck through when the row is hidden, empty when a row

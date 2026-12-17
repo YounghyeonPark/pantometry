@@ -2519,7 +2519,7 @@ impl App {
                     ui.label(
                         egui::RichText::new("solo — drawing only the selection")
                             .weak()
-                            .color(egui::Color32::from_rgb(230, 180, 60)),
+                            .color(crate::edit::caution(ui.visuals())),
                     );
                 }
                 // **Both, not one or the other.** This was `match error { Some => error, None
@@ -2717,7 +2717,7 @@ impl App {
                                     ui.label(summary.clone());
                                     for note in &self.checked.notes {
                                         ui.colored_label(
-                                            egui::Color32::from_rgb(230, 180, 60),
+                                            crate::edit::caution(ui.visuals()),
                                             format!("note: {note}"),
                                         );
                                     }
@@ -3868,7 +3868,7 @@ impl App {
                                         "{domain} {key} {}{note}",
                                         j + 1
                                     ))
-                                    .color(egui::Color32::from_rgb(230, 180, 60)),
+                                    .color(crate::edit::caution(ui.visuals())),
                                 )
                                 .wrap(),
                             );
@@ -5473,7 +5473,7 @@ impl App {
                     egui::Align2::LEFT_TOP,
                     "streaming — a prefix of the run",
                     egui::FontId::proportional(12.0),
-                    egui::Color32::from_rgb(230, 180, 60),
+                    crate::edit::caution(ui.visuals()),
                 );
             }
             let frames = view.run.frames.len();
@@ -5559,7 +5559,7 @@ impl App {
                                             ))
                                             .weak()
                                             .size(11.0)
-                                            .color(egui::Color32::from_rgb(230, 180, 60)),
+                                            .color(crate::edit::caution(ui.visuals())),
                                         );
                                     }
                                 }
@@ -6240,6 +6240,23 @@ fn shade(value: f64, scale: Option<(f64, f64)>) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
+/// The colour of a note that is a caution rather than an error: a partial run, an unread file, a
+/// sweep point that refused.
+///
+/// **It was one amber, `(230, 180, 60)`, on either theme.** On the light panel (grey 248) that is
+/// a contrast of 1.8:1, and on the widget grey it is 1.5:1, where WCAG asks 4.5:1 of body
+/// text: a note that exists to be noticed was hard to read at all. The editor follows the
+/// system's theme, and no one amber reads on both: the light theme gets a dark one, the dark
+/// theme keeps the old one, and `a_caution_reads_on_every_ground_of_both_themes` holds each to
+/// 4.5:1 on every ground it is drawn on.
+pub(crate) fn caution(visuals: &egui::Visuals) -> egui::Color32 {
+    if visuals.dark_mode {
+        egui::Color32::from_rgb(230, 180, 60)
+    } else {
+        egui::Color32::from_rgb(140, 80, 0)
+    }
+}
+
 /// Which eye an outliner row's visibility toggle shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Eye {
@@ -6357,6 +6374,55 @@ fn write_held(dir: &std::path::Path, held: &[(&str, &[u8])]) -> Result<Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG 2's contrast ratio between two opaque colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        fn lum(c: egui::Color32) -> f64 {
+            let lin = |v: u8| {
+                let s = f64::from(v) / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        }
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// **The caution colour reads on everything it is drawn on, in both themes.** The panels, the
+    /// windows, the text fields and the widget grey the viewport's strip shares — and the old
+    /// single amber is measured on the light ones, so the figure in `caution`'s comment is this
+    /// test's and not a guess.
+    #[test]
+    fn a_caution_reads_on_every_ground_of_both_themes() {
+        for v in [egui::Visuals::light(), egui::Visuals::dark()] {
+            let ink = caution(&v);
+            for (name, ground) in [
+                ("panel", v.panel_fill),
+                ("window", v.window_fill),
+                ("text field", v.extreme_bg_color),
+                ("widget", v.widgets.inactive.bg_fill),
+            ] {
+                let c = contrast(ink, ground);
+                assert!(
+                    c >= 4.5,
+                    "dark_mode {}: {ink:?} on the {name} {ground:?} is {c:.2}:1",
+                    v.dark_mode
+                );
+            }
+        }
+        let old = egui::Color32::from_rgb(230, 180, 60);
+        let light = egui::Visuals::light();
+        let on_panel = contrast(old, light.panel_fill);
+        let on_widget = contrast(old, light.widgets.inactive.bg_fill);
+        assert!(
+            (on_panel - 1.8).abs() < 0.05 && (on_widget - 1.5).abs() < 0.05,
+            "the old amber measured {on_panel:.3} and {on_widget:.3}, not the 1.8 and 1.5 quoted"
+        );
+    }
 
     /// **A stream arrives in the editor as the run it is**: its first frame replaces the run on
     /// screen, later frames append across paints, and the settled whole lands on the batch run.

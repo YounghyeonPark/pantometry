@@ -247,7 +247,7 @@ impl Sweeping {
                 ui.weak(sweep::preview(v, chosen.unit));
             }
             Err(why) => {
-                ui.colored_label(egui::Color32::from_rgb(230, 180, 60), why);
+                ui.colored_label(crate::edit::caution(ui.visuals()), why);
             }
         }
         (chosen, values)
@@ -320,7 +320,7 @@ impl Sweeping {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!("refused: {e}"))
-                                                .color(egui::Color32::from_rgb(230, 180, 60)),
+                                                .color(crate::edit::caution(ui.visuals())),
                                         )
                                         .truncate(),
                                     )

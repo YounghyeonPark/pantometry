@@ -332,7 +332,7 @@ pub fn presets(ui: &mut egui::Ui, open: &mut Option<usize>, art: &mut Art) -> Ma
                                                         "this scene's tile would not decode",
                                                     )
                                                     .size(11.0)
-                                                    .color(egui::Color32::from_rgb(230, 180, 60)),
+                                                    .color(crate::edit::caution(ui.visuals())),
                                                 ),
                                             ),
                                         };
@@ -549,7 +549,7 @@ pub fn chooser(ui: &mut egui::Ui, ticked: &mut std::collections::BTreeSet<String
                                 "these settle {span:.0e} times apart — one scene has one duration, so the \
                                  slowest of them will barely move"
                             ))
-                            .color(egui::Color32::from_rgb(230, 180, 60)),
+                            .color(crate::edit::caution(ui.visuals())),
                         );
                     }
                 }
