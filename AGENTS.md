@@ -98,18 +98,20 @@ not watts. A domain steps over an interval, so what crossed is an amount. That i
 the audit an equality rather than an approximation.
 
 ```rust
-bus.publish(HEAT, joules);   // publisher, having multiplied by its own dt
-let arrived = bus.take(HEAT); // consumer
+bus.publish(HEAT, joules);              // publisher, having multiplied by its own dt
+let arrived = bus.take_share(HEAT, dt); // consumer, with the dt it was stepped by
 ```
 
-**A domain that subcycles takes its share, not the window.** Under `Schedule::Multirate` a domain
-whose `max_stable_dt()` is shorter than the window steps several times while its publisher steps
-once, and `take` empties the channel on the first of those substeps: the rest step with nothing
-arriving. Nothing is lost, so the audit passes and the answer is wrong — a bar heated that way
-ended with its heated cell colder than its neighbours. Take `bus.take_share(HEAT, dt)` instead: each
-substep is given what is on the channel times `dt` over the time left in the window, and the last
-substep the remainder. For a flux on an interface it is `bus.take_share_on(&interface, HEAT, dt)?`,
-face by face. A domain that never subcycles gets the whole either way.
+**Take your share, not the window.** Under `Schedule::Multirate` a domain whose `max_stable_dt()`
+is shorter than the window steps several times while its publisher steps once. `take_share` gives
+each of those substeps what is on the channel times `dt` over the time left in the window, and the
+last substep the remainder. A domain that never subcycles gets the whole, so it costs nothing to
+write it this way from the start. For a flux on an interface it is
+`bus.take_share_on(&interface, HEAT, dt)?`, face by face.
+
+`bus.take(HEAT)` also exists, and it empties the channel on the first substep: the rest step with
+nothing arriving. Nothing is lost, so the audit passes and the answer is wrong — a bar heated that
+way ended with its heated cell colder than its neighbours.
 
 **A ledger says what you are holding, not what has passed through you.** Joules you published
 are gone from your books and are being reported by whoever took them. Adding them back is the

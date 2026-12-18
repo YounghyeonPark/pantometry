@@ -92,8 +92,9 @@
 //! struct Block { held: f64 }
 //! impl Domain for Block {
 //!     fn name(&self) -> &str { "block" }
-//!     fn step(&mut self, _t: Time, _dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
-//!         self.held += bus.take(quantity::ENERGY);
+//!     fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+//!         // Its share for this dt: the whole when it steps once a window, as here.
+//!         self.held += bus.take_share(quantity::ENERGY, dt);
 //!         Ok(())
 //!     }
 //!     fn ledger(&self) -> Ledger { Ledger::new().with(quantity::ENERGY, self.held) }

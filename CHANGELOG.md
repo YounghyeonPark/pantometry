@@ -1665,6 +1665,14 @@ protects nothing.
 
 ### Fixed
 
+- **`AGENTS.md` showed `bus.take(HEAT)` as the consumer's line, and the next paragraph said it was
+  wrong.** Under `Schedule::Multirate`, `take` hands the whole window's heat to a subcycled
+  domain's first substep and nothing to the rest; `take_share` is the call the library's thermal
+  domains make. The two-line idiom, the kernel's front-page example and `agents_quickstart` —
+  the file `AGENTS.md` says to read before writing a domain — all now take a share. Under the
+  `Staggered` schedule both of those programs step once a window, where a share is the whole:
+  the quickstart prints the same 24 lines byte for byte and the doctest holds the same joule.
+
 - **A file the editor was started on never went on the recent list** (`pantometry-app`). Only the
   start screen's Open, File → Open… and Save as… wrote it, so `pantometry edit scene.json` — and a
   file manager's "open with", which runs the same thing — left the start screen's list empty; on

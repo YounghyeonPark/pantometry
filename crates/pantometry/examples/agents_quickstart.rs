@@ -83,8 +83,11 @@ impl Domain for Slab {
         "slab"
     }
 
-    fn step(&mut self, _t: Time, _dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
-        let arrived = bus.take(HEAT);
+    fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+        // Its share of what is on offer: the whole here, where it steps once a window, and
+        // the right part of it when a scheduler subcycles it. `bus.take` would hand all of
+        // it to the first substep and nothing to the rest.
+        let arrived = bus.take_share(HEAT, dt);
         // The bug: every joule is taken off the bus, so nothing is left unclaimed, but only
         // nine tenths of them are booked. The transfer balances and the books do not.
         self.stored += if self.lossy { 0.9 * arrived } else { arrived };
