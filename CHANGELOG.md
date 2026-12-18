@@ -1670,6 +1670,19 @@ protects nothing.
 
 ### Fixed
 
+- **Scene 34's compartment diagram wrote the gut's `1.21e-39 mg` into the liver's
+  `CL 60.0 L/h`** (`editor-core`). A clearance label was anchored by the sign of its arrow's `x`
+  alone, so the liver's arrow, which points up, had its label run sideways back from the tip into
+  the depot's; and a disc's label was placed by direction only, knowing nothing of another label's
+  length. The clearance label now sits at the compass point nearest its arrow, and a disc's or a
+  depot's label takes the first of its points whose block meets no label already drawn, by an
+  estimate of 7 pixels a character where the window's font measures 6.6 to 6.7. Dumped after a
+  run at 30 window sizes from 700×700 to 1500×950, the diagram had strings over strings at 24 of
+  them and has them at 5, all 768 pixels tall or less; there the view is too short for the diagram
+  and for the chart under it, which overlaps itself as many as 19 times, and that is left open.
+  `a_compartment_diagram_writes_no_label_over_another` holds `overlap=0` at four of the sizes it
+  failed at.
+
 - **`AGENTS.md` showed `bus.take(HEAT)` as the consumer's line, and the next paragraph said it was
   wrong.** Under `Schedule::Multirate`, `take` hands the whole window's heat to a subcycled
   domain's first substep and nothing to the rest; `take_share` is the call the library's thermal

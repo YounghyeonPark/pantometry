@@ -70,6 +70,34 @@ fn no_scene_writes_over_its_own_model() {
     }
 }
 
+/// **A compartment diagram writes none of its labels over another.** Scene 34 has no surfaces, so
+/// `cover` is zero and it is not in the walk above. Its diagram wrote the gut's `1.21e-39 mg` into
+/// the liver's `CL 60.0 L/h` — the clearance label was anchored by the sign of its arrow's `x`
+/// alone, so an arrow pointing up had its label run sideways into the depot's — at `overlap=1` in
+/// each of these windows. Below about 800 pixels tall the view is too short for the diagram and
+/// the chart under it to hold their labels at all, and that is not claimed here.
+#[test]
+fn a_compartment_diagram_writes_no_label_over_another() {
+    let s = scene("34-");
+    for (w, h) in [
+        ("1500", "950"),
+        ("1280", "800"),
+        ("900", "950"),
+        ("700", "850"),
+    ] {
+        let d = dump(&[&s, "--ran", "--width", w, "--height", h]);
+        assert!(
+            d.lines().any(|l| l.get(22..) == Some("CL 60.0 L/h")),
+            "{w}x{h}: the diagram is not on screen, so nothing was checked:\n{d}"
+        );
+        assert_eq!(
+            header(&d, "overlap"),
+            0,
+            "{w}x{h}: a string over another (=):\n{d}"
+        );
+    }
+}
+
 /// **The ring says what it marks.** The region's maximum is circled on the model, and the circle
 /// alone was a cyan ring nothing on screen explained.
 #[test]

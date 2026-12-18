@@ -466,14 +466,15 @@ impl Body {
             ];
             let end = px(tip(o));
             arrow(&mut d, px(from), end, INK);
+            // On the line the arrow is drawn along, at whichever compass point is nearest its
+            // direction. Anchored by the sign of `x` alone, an arrow pointing up had its label run
+            // sideways back from the tip: scene 34's `CL 60.0 L/h` ran left into the gut's label.
+            let k = nearest_point(t);
+            let p = POINTS[k];
             d.texts.push(Text {
-                at: [end[0] + 6.0 * t[0].signum(), end[1] + 6.0 * t[1]],
+                at: [end[0] + 6.0 * p[0], end[1] + 6.0 * p[1]],
                 text: format!("CL {} L/h", sig(o.clearance_l_per_h)),
-                anchor: if t[0] >= 0.0 {
-                    Anchor::Left
-                } else {
-                    Anchor::Right
-                },
+                anchor: OUTWARD[k],
                 colour: INK,
             });
         }
@@ -564,60 +565,154 @@ impl Body {
     }
 }
 
+const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+/// Screen compass points, `y` down: S, N, E, W, SE, SW, NE, NW.
+const POINTS: [[f64; 2]; 8] = [
+    [0.0, 1.0],
+    [0.0, -1.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [H, H],
+    [-H, H],
+    [H, -H],
+    [-H, -H],
+];
+/// How a single line set at each of [`POINTS`] is anchored so that it reads away from the point
+/// it is set beside: below it for S, above it for N, starting at it for E, ending at it for W.
+const OUTWARD: [Anchor; 8] = [
+    Anchor::Top,
+    Anchor::Bottom,
+    Anchor::Left,
+    Anchor::Right,
+    Anchor::TopLeft,
+    Anchor::TopRight,
+    Anchor::BottomLeft,
+    Anchor::BottomRight,
+];
+
+/// The index of the compass point in [`POINTS`] nearest in angle to `v`, the first on a tie.
+fn nearest_point(v: [f64; 2]) -> usize {
+    let mut best = (f64::NEG_INFINITY, 0usize);
+    for (k, p) in POINTS.iter().enumerate() {
+        let cos = v[0] * p[0] + v[1] * p[1];
+        if cos > best.0 + 1e-9 {
+            best = (cos, k);
+        }
+    }
+    best.1
+}
+
+/// The height of a line of the diagram's text, and the most a character of it is taken to be wide,
+/// in pixels. The diagram is laid out where no font can be measured — the browser draws it as well
+/// as the window — so a label's extent is estimated; the window's font measures 6.6 to 6.7 pixels a
+/// character in the dump, and the estimate is the wider.
+const LINE: f64 = 14.0;
+const CHAR: f64 = 7.0;
+
+/// The box `[left, top, right, bottom]` a line of text is taken to cover, by [`CHAR`] and [`LINE`].
+fn extent(t: &Text) -> [f64; 4] {
+    let w = CHAR * t.text.chars().count() as f64;
+    let (x, y) = (t.at[0], t.at[1]);
+    let (left, top) = match t.anchor {
+        Anchor::Left => (x, y - 0.5 * LINE),
+        Anchor::Right => (x - w, y - 0.5 * LINE),
+        Anchor::Top => (x - 0.5 * w, y),
+        Anchor::TopLeft => (x, y),
+        Anchor::TopRight => (x - w, y),
+        Anchor::Bottom => (x - 0.5 * w, y - LINE),
+        Anchor::BottomLeft => (x, y - LINE),
+        Anchor::BottomRight => (x - w, y - LINE),
+    };
+    [left, top, left + w, top + LINE]
+}
+
+/// Whether two boxes share any area. Touching edges do not.
+fn meet(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
 /// A disc's name and value as a block of one or two lines just outside its rim, on whichever of
 /// the eight compass points is furthest in angle from every direction in `away` — straight below
 /// when nothing is in the way, since that is the first one tried.
+///
+/// **And not over a label already drawn.** The points are tried in that order, and the first whose
+/// block meets none of `d`'s texts is taken; when every one meets something, the first of those
+/// that meet the fewest. Directions
+/// keep a label off the lines and say nothing about another label's length: scene 34's gut,
+/// written away from the liver, was written into the liver's `CL 60.0 L/h`.
 fn label(d: &mut Drawing, c: [f64; 2], r: f64, away: &[[f64; 2]], name: &str, value: Option<&str>) {
-    const LINE: f64 = 14.0;
-    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
-    // Screen compass points, y down: S, N, E, W, SE, SW, NE, NW.
-    const POINTS: [[f64; 2]; 8] = [
-        [0.0, 1.0],
-        [0.0, -1.0],
-        [1.0, 0.0],
-        [-1.0, 0.0],
-        [H, H],
-        [-H, H],
-        [H, -H],
-        [-H, -H],
-    ];
     let away: Vec<[f64; 2]> = away.iter().map(|a| unit(*a)).collect();
-    let mut best = (f64::NEG_INFINITY, 0usize);
-    for (k, p) in POINTS.iter().enumerate() {
-        // The largest cosine to anything in the way; the point with the smallest wins.
-        let near = away
-            .iter()
-            .map(|a| a[0] * p[0] + a[1] * p[1])
-            .fold(-1.0_f64, f64::max);
-        if -near > best.0 + 1e-9 {
-            best = (-near, k);
+    // How far each point is from anything in the way: minus the largest cosine to it.
+    let clear: Vec<f64> = POINTS
+        .iter()
+        .map(|p| {
+            -away
+                .iter()
+                .map(|a| a[0] * p[0] + a[1] * p[1])
+                .fold(-1.0_f64, f64::max)
+        })
+        .collect();
+    // Most clear first; within 1e-9 of each other, in the order of `POINTS`.
+    let mut order: Vec<usize> = Vec::with_capacity(POINTS.len());
+    let mut left: Vec<usize> = (0..POINTS.len()).collect();
+    while !left.is_empty() {
+        let mut best = 0;
+        for i in 1..left.len() {
+            if clear[left[i]] > clear[left[best]] + 1e-9 {
+                best = i;
+            }
         }
+        order.push(left.remove(best));
     }
-    let p = POINTS[best.1];
-    let at = [c[0] + (r + 3.0) * p[0], c[1] + (r + 3.0) * p[1]];
     let lines: Vec<(&str, [u8; 3])> = std::iter::once((name, NAME))
         .chain(value.map(|v| (v, INK)))
         .collect();
-    let n = lines.len() as f64;
-    for (j, (text, colour)) in lines.into_iter().enumerate() {
-        let j = j as f64;
-        let (dy, anchor) = match best.1 {
-            0 => (j * LINE, Anchor::Top),
-            1 => ((j - n + 1.0) * LINE, Anchor::Bottom),
-            2 => ((j - 0.5 * (n - 1.0)) * LINE, Anchor::Left),
-            3 => ((j - 0.5 * (n - 1.0)) * LINE, Anchor::Right),
-            4 => (j * LINE, Anchor::TopLeft),
-            5 => (j * LINE, Anchor::TopRight),
-            6 => ((j - n + 1.0) * LINE, Anchor::BottomLeft),
-            _ => ((j - n + 1.0) * LINE, Anchor::BottomRight),
-        };
-        d.texts.push(Text {
-            at: [at[0], at[1] + dy],
-            text: text.to_string(),
-            anchor,
-            colour,
-        });
+    let block = |k: usize| -> Vec<Text> {
+        let p = POINTS[k];
+        let at = [c[0] + (r + 3.0) * p[0], c[1] + (r + 3.0) * p[1]];
+        let n = lines.len() as f64;
+        lines
+            .iter()
+            .enumerate()
+            .map(|(j, (text, colour))| {
+                let j = j as f64;
+                let dy = match k {
+                    0 | 4 | 5 => j * LINE,
+                    1 | 6 | 7 => (j - n + 1.0) * LINE,
+                    _ => (j - 0.5 * (n - 1.0)) * LINE,
+                };
+                Text {
+                    at: [at[0], at[1] + dy],
+                    text: (*text).to_string(),
+                    anchor: OUTWARD[k],
+                    colour: *colour,
+                }
+            })
+            .collect()
+    };
+    // How many of `d`'s texts the block at point `k` would meet.
+    let meets = |k: usize| -> usize {
+        block(k)
+            .iter()
+            .map(|t| {
+                let e = extent(t);
+                d.texts.iter().filter(|o| meet(e, extent(o))).count()
+            })
+            .sum()
+    };
+    // The first in `order` that meets the fewest: none, when there is room.
+    let mut k = order[0];
+    let mut fewest = meets(k);
+    for &q in &order[1..] {
+        if fewest == 0 {
+            break;
+        }
+        let m = meets(q);
+        if m < fewest {
+            (k, fewest) = (q, m);
+        }
     }
+    d.texts.extend(block(k));
 }
 
 /// Where `v` falls on the logarithmic `scale`, clamped to `0..=1`; `None` when it cannot be
