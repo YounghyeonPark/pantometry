@@ -71,6 +71,8 @@ const PAD_X: f64 = 76.0;
 const PAD_TOP: f64 = 44.0;
 const PAD_BOTTOM: f64 = 26.0;
 const BAR: f64 = 84.0;
+/// The least height a diagram is drawn in above a chart.
+const DIAGRAM_LEAST: f64 = 170.0;
 /// How many turns of the layout are tried, to find the one the rectangle holds largest.
 const TURNS: usize = 24;
 
@@ -831,7 +833,9 @@ fn sig(v: f64) -> String {
 
 /// What the viewport draws for a run with nothing to place: each compartment model as a body
 /// above, when the scene has one, and the readings against time below — or the chart alone, in a
-/// `width × height` canvas at frame `frame`. `None` when there is neither.
+/// `width × height` canvas at frame `frame`. `None` when there is neither. The chart gets its
+/// [`least_height`](chart::Chart::least_height) first, and a diagram left less than 170 pixels
+/// above it is not drawn: the chart is, under a line saying so.
 pub fn view(
     bodies: &[Body],
     run: &Run,
@@ -855,11 +859,30 @@ pub fn view(
     if drawn.is_empty() {
         return readings.map(|c| c.draw(width, height, cursor));
     }
-    let split = if readings.is_some() {
-        (0.45 * height).round()
-    } else {
-        height
+    // **The chart's least height first, and the diagram what is left.** At a fixed 45% a view
+    // 354 pixels tall gave three plots of 4 legend lines 27 pixels each, and 18 strings were
+    // written over others. When what is left is under the diagram's own least, the chart is
+    // drawn alone and says so: the diagram's numbers are in the readings, its picture is not
+    // worth a chart nobody can read.
+    let split = match &readings {
+        Some(c) => (0.45 * height)
+            .round()
+            .min((height - c.least_height()).floor()),
+        None => height,
     };
+    if let Some(c) = readings.as_ref().filter(|_| split < DIAGRAM_LEAST) {
+        // The note gets a band of its own above the chart: anywhere inside it, a view as narrow
+        // as 288 pixels put it over the first plot's unit.
+        let band = LINE + 4.0;
+        let mut d = c.draw(width, height - band, cursor).shifted(band);
+        d.texts.push(Text {
+            at: [6.0, 2.0],
+            text: "diagram: needs a taller view".to_string(),
+            anchor: Anchor::TopLeft,
+            colour: INK,
+        });
+        return Some(d);
+    }
     let mut d = Drawing::default();
     let each = width / drawn.len() as f64;
     for (i, b) in drawn.iter().enumerate() {

@@ -513,6 +513,13 @@ const TOP: f64 = 28.0;
 const BOTTOM: f64 = 34.0;
 /// Between two plots, room for the lower one's unit; the first one's is inside `TOP`.
 const GAP: f64 = 28.0;
+/// The height of a line of text, and the step from one legend line to the next.
+const LINE: f64 = 14.0;
+const LEGEND_STEP: f64 = 15.0;
+/// A legend's first line, below the top of its plot.
+const LEGEND_TOP: f64 = 4.0;
+/// A plot's unit, above the top of its plot.
+const UNIT_RISE: f64 = 20.0;
 
 /// A tick's label: a decade as `1e-3`, anything else with as many decimals as the step needs.
 fn tick_label(v: f64, step: f64, log: bool) -> String {
@@ -575,6 +582,33 @@ impl Chart {
             .collect()
     }
 
+    /// The least height this chart can be drawn in with nothing written over anything else: every
+    /// plot tall enough for its legend to end above the next plot's unit, which a view narrow
+    /// enough puts under it, and the last one for its legend to end above the time axis's labels.
+    /// Tick labels are thinned to fit any height, so they ask for no more than two of them a line
+    /// apart.
+    pub fn least_height(&self) -> f64 {
+        let n = self.axes.len();
+        let Some(last) = self.axes.last() else {
+            return TOP + BOTTOM;
+        };
+        let legend = |a: &Axis| {
+            let k = a.lines.len() as f64;
+            if k == 0.0 {
+                0.0
+            } else {
+                LEGEND_TOP + LEGEND_STEP * (k - 1.0) + LINE
+            }
+        };
+        // `plots` gives every plot the same height, so the tallest asks for all of them.
+        let above = self.axes[..n - 1]
+            .iter()
+            .map(|a| legend(a) - (GAP - UNIT_RISE))
+            .fold(0.0, f64::max);
+        let each = above.max(legend(last)).max(2.0 * LINE);
+        TOP + BOTTOM + GAP * (n - 1) as f64 + each * n as f64
+    }
+
     /// The chart as strokes and text in a `width × height` drawing, with a cursor at `cursor` —
     /// in the horizontal axis's own unit, seconds or metres — when there is one: the frame on
     /// screen.
@@ -591,6 +625,10 @@ impl Chart {
             let y = |u: f64| r[3] - u * (r[3] - r[1]);
             let ticks = axis.ticks(self.log);
             let step = step_of(&ticks);
+            // **A label only a line from the last one written.** The ticks are chosen for the
+            // axis's values and not its height, and a plot 27 pixels tall wrote five of them six
+            // pixels apart, each over the next. Every gridline is still drawn.
+            let mut written: Option<f64> = None;
             for v in &ticks {
                 let Some(u) = axis.place(*v, self.log) else {
                     continue;
@@ -600,6 +638,10 @@ impl Chart {
                     colour: GRID,
                     width: 1.0,
                 });
+                if written.is_some_and(|w| (w - y(u)).abs() < LINE) {
+                    continue;
+                }
+                written = Some(y(u));
                 d.texts.push(Text {
                     at: [r[0] - 6.0, y(u)],
                     text: tick_label(*v, step, self.log),
@@ -613,7 +655,7 @@ impl Chart {
                 width: 1.0,
             });
             d.texts.push(Text {
-                at: [r[0], r[1] - 20.0],
+                at: [r[0], r[1] - UNIT_RISE],
                 text: if self.log {
                     format!("{} (log)", axis.unit)
                 } else {
@@ -633,7 +675,7 @@ impl Chart {
                 }
                 trace(&mut d, run, colour);
                 d.texts.push(Text {
-                    at: [r[2] - 6.0, r[1] + 4.0 + 15.0 * i as f64],
+                    at: [r[2] - 6.0, r[1] + LEGEND_TOP + LEGEND_STEP * i as f64],
                     text: format!("{} {}", line.domain, line.label),
                     anchor: Anchor::TopRight,
                     colour,

@@ -316,6 +316,102 @@ fn the_slope_the_chart_draws_is_the_slowest_mode() {
     );
 }
 
+/// A text's box, `[left, top, right, bottom]`, at 7 pixels a character and 14 a line — at least
+/// what the window's font takes, which measures 6.6 to 6.7 a character.
+fn extent(t: &editor_core::chart::Text) -> [f64; 4] {
+    use editor_core::chart::Anchor::*;
+    let (w, h) = (7.0 * t.text.chars().count() as f64, 14.0);
+    let [x, y] = t.at;
+    let left = match t.anchor {
+        Left | TopLeft | BottomLeft => x,
+        Right | TopRight | BottomRight => x - w,
+        Top | Bottom => x - w / 2.0,
+    };
+    let top = match t.anchor {
+        Top | TopLeft | TopRight => y,
+        Bottom | BottomLeft | BottomRight => y - h,
+        Left | Right => y - h / 2.0,
+    };
+    [left, top, left + w, top + h]
+}
+
+/// A chart of `lines[i]` lines on axis `i`. Each is named long enough for its legend line, 196
+/// pixels, to reach back over a plot's unit in a drawing 300 wide, and short enough to stay inside
+/// the plot's 216: a legend wider than its plot crosses the tick labels at any height.
+fn stacked(lines: &[usize]) -> Chart {
+    use editor_core::chart::{Across, Line};
+    Chart {
+        log: false,
+        across: Across::Time,
+        x0: 0.0,
+        x1: 100.0,
+        axes: lines
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| Axis {
+                unit: format!("unit{i}"),
+                lo: 0.0,
+                hi: 400.0,
+                lines: (0..n)
+                    .map(|k| Line {
+                        domain: "body".to_string(),
+                        label: format!("a line of some length {k}"),
+                        points: vec![[0.0, 0.0], [100.0, 400.0]],
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// **At its least height a chart writes nothing over anything, and below it no tick label over
+/// another.** A compartment view gives its chart [`Chart::least_height`] before the diagram gets
+/// any, and drops the diagram when what is left is too little: at a fixed 45% a view 354 pixels
+/// tall gave three plots 27 pixels each, five tick labels six pixels apart and every legend run
+/// into the next plot. The layouts here put the most lines first, last and in the middle, in a
+/// view 300 pixels wide, where a legend reaches back over the next plot's unit.
+#[test]
+fn a_chart_at_its_least_height_writes_nothing_over_anything() {
+    let meets = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    for lines in [&[1, 6][..], &[6, 1], &[4, 5, 3], &[2], &[5, 5, 5, 5]] {
+        let c = stacked(lines);
+        let h = c.least_height();
+        let d = c.draw(300.0, h, None);
+        for (i, a) in d.texts.iter().enumerate() {
+            for b in &d.texts[i + 1..] {
+                assert!(
+                    !meets(extent(a), extent(b)),
+                    "{lines:?} at {h} pixels: {:?} is written over {:?}",
+                    a.text,
+                    b.text
+                );
+            }
+        }
+        // Far below it, the legends run where they must; the tick labels still keep a line apart.
+        let d = c.draw(300.0, 0.4 * h, None);
+        let ticks: Vec<_> = d
+            .texts
+            .iter()
+            .filter(|t| t.anchor == editor_core::chart::Anchor::Right)
+            .collect();
+        assert!(
+            ticks.len() >= lines.len(),
+            "{lines:?}: a label on every axis"
+        );
+        for (i, a) in ticks.iter().enumerate() {
+            for b in &ticks[i + 1..] {
+                assert!(
+                    !meets(extent(a), extent(b)),
+                    "{lines:?} at {} pixels: tick {:?} is written over {:?}",
+                    0.4 * h,
+                    a.text,
+                    b.text
+                );
+            }
+        }
+    }
+}
+
 /// **A frame's time is said in the unit the run's charts are.** The editor's slider said `t = 200.00 s`
 /// over a chart of the same run labelled in minutes; a reader comparing the two had to divide.
 #[test]

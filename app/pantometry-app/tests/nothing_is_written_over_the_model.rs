@@ -74,21 +74,47 @@ fn no_scene_writes_over_its_own_model() {
 /// `cover` is zero and it is not in the walk above. Its diagram wrote the gut's `1.21e-39 mg` into
 /// the liver's `CL 60.0 L/h` — the clearance label was anchored by the sign of its arrow's `x`
 /// alone, so an arrow pointing up had its label run sideways into the depot's — at `overlap=1` in
-/// each of these windows. Below about 800 pixels tall the view is too short for the diagram and
-/// the chart under it to hold their labels at all, and that is not claimed here.
+/// each of these windows. A view too short for the diagram and its chart is the next test's.
 #[test]
 fn a_compartment_diagram_writes_no_label_over_another() {
     let s = scene("34-");
-    for (w, h) in [
-        ("1500", "950"),
-        ("1280", "800"),
-        ("900", "950"),
-        ("700", "850"),
-    ] {
+    for (w, h) in [("1500", "950"), ("1280", "850"), ("900", "950")] {
         let d = dump(&[&s, "--ran", "--width", w, "--height", h]);
         assert!(
             d.lines().any(|l| l.get(22..) == Some("CL 60.0 L/h")),
             "{w}x{h}: the diagram is not on screen, so nothing was checked:\n{d}"
+        );
+        assert_eq!(
+            header(&d, "overlap"),
+            0,
+            "{w}x{h}: a string over another (=):\n{d}"
+        );
+    }
+}
+
+/// **A view too short for both draws the chart alone, and says so.** The diagram took the top 45%
+/// whatever was left, and at 700 pixels tall three plots of four and five legend lines got 27
+/// pixels each: tick labels six pixels apart and every legend run into the next plot, 17 or 18
+/// strings over others in each of these windows. The chart now has its least height first, its
+/// tick labels a line apart, and the diagram only what is left above that if it is enough.
+#[test]
+fn a_short_view_draws_the_chart_alone_and_says_so() {
+    let s = scene("34-");
+    for (w, h) in [
+        ("1500", "700"),
+        ("900", "700"),
+        ("1280", "768"),
+        ("900", "800"),
+    ] {
+        let d = dump(&[&s, "--ran", "--width", w, "--height", h]);
+        let said = |text: &str| d.lines().any(|l| l.get(22..) == Some(text));
+        assert!(
+            said("time / d") && said("diagram: needs a taller view"),
+            "{w}x{h}: the chart alone, with its note, is not on screen:\n{d}"
+        );
+        assert!(
+            !said("CL 60.0 L/h"),
+            "{w}x{h}: the diagram was drawn in a view this short:\n{d}"
         );
         assert_eq!(
             header(&d, "overlap"),

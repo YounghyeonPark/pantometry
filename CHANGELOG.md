@@ -1670,6 +1670,23 @@ protects nothing.
 
 ### Fixed
 
+- **A compartment view too short for its diagram and its chart wrote 17 to 20 strings over
+  others** (`editor-core`). The diagram took the top 45% whatever was left, so at 700 pixels tall
+  scene 34's three plots, of four, five and three legend lines, got 27 pixels each: five tick
+  labels six pixels apart, and every legend run into the next plot. Now a chart says its
+  `least_height` — every plot tall enough for its legend to end above the next plot's unit, and
+  the last for its legend to end above the time axis — and the view gives it that first. When what
+  is left for the diagram is under 170 pixels the chart is drawn alone, under one line, `diagram:
+  needs a taller view`; the diagram's numbers are in the results panel's readings. And a tick label
+  is written only a line from the last one, at any height, every gridline still drawn. Dumped at
+  the same 30 window sizes, all 30 now have `overlap=0`, where 13 had strings over others after
+  the entry below, two of them 850 and 900 pixels tall. The diagram is drawn in windows 850 tall
+  but for the narrowest, 700 wide, and the chart is alone from 800.
+  `a_short_view_draws_the_chart_alone_and_says_so` holds four of the sizes, and
+  `a_chart_at_its_least_height_writes_nothing_over_anything` five layouts of lines in a view 300
+  wide, and their tick labels at 40% of that height. Nine sabotages, each caught by one of the
+  two or by the diagram's test.
+
 - **Scene 34's compartment diagram wrote the gut's `1.21e-39 mg` into the liver's
   `CL 60.0 L/h`** (`editor-core`). A clearance label was anchored by the sign of its arrow's `x`
   alone, so the liver's arrow, which points up, had its label run sideways back from the tip into
@@ -1679,9 +1696,9 @@ protects nothing.
   estimate of 7 pixels a character where the window's font measures 6.6 to 6.7. Dumped after a
   run at 30 window sizes from 700×700 to 1500×950, the diagram had strings over strings at 24 of
   them and has them at 5, all 768 pixels tall or less; there the view is too short for the diagram
-  and for the chart under it, which overlaps itself as many as 19 times, and that is left open.
-  `a_compartment_diagram_writes_no_label_over_another` holds `overlap=0` at four of the sizes it
-  failed at.
+  and for the chart under it, which overlaps itself as many as 19 times. The entry above closes it.
+  `a_compartment_diagram_writes_no_label_over_another` holds `overlap=0` at three of the sizes it
+  failed at; a fourth, 700×850, draws no diagram since the entry above.
 
 - **`AGENTS.md` showed `bus.take(HEAT)` as the consumer's line, and the next paragraph said it was
   wrong.** Under `Schedule::Multirate`, `take` hands the whole window's heat to a subcycled
