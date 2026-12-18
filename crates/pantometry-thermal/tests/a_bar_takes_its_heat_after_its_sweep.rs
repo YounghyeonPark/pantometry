@@ -404,3 +404,76 @@ fn a_slug_is_the_step_without_it_with_the_rise_added() {
         "the unfed step moved no cell more than {moved} K"
     );
 }
+
+/// **What a source that stops leaves: a zigzag that flips sign every step and barely shrinks at
+/// the limit.** The sharpest shape a bar of `n` insulated cells holds is
+/// `cos((n − 1)π(i + ½)/n)`, one alternation per cell, and a forward step multiplies it by
+/// `1 − 4F·sin²((n − 1)π/2n)` exactly. For scene 05's 61 cells, at the Fourier number of 0.4978
+/// the scheduler gives it, that is −0.990: the zigzag a source leaves when it stops keeps 99% of
+/// itself a step and flips. At 1/4 it is 6.6e-4 and the zigzag is gone in a step. Scene 05's
+/// middle cell ends 1.3e-4 K under its peak of 0.14697 K from this, which is what `Bar1D`
+/// documents rather than damps.
+///
+/// Heat goes in after the sweep, so one step bringing heat shaped as that mode from a uniform bar
+/// puts the bar exactly in it on a constant; every step after, with nothing arriving, must scale
+/// every gap between neighbours by the factor. The constant keeps every face's joules positive,
+/// and a gap cancels it in one subtraction where a mean would carry a 61-term sum's rounding.
+#[test]
+fn a_zigzag_decays_by_the_closed_form_and_flips_near_the_limit() {
+    let n = 61;
+    let k = (n - 1) as f64;
+    let shape: Vec<f64> = (0..n)
+        .map(|i| (k * std::f64::consts::PI * (i as f64 + 0.5) / n as f64).cos())
+        .collect();
+    let mut factors = Vec::new();
+    for fourier in [0.4978, 0.25] {
+        let dt = Time::from_si(step_at(2.0 * fourier));
+        let mut bar = bar(n);
+        let f = bar.fourier_number(dt);
+        let want = 1.0 - 4.0 * f * (k * std::f64::consts::PI / (2.0 * n as f64)).sin().powi(2);
+        let boundary = bar.boundary().expect("it was exposed").clone();
+        let mut bus = Exchange::new();
+        // 1 mK of zigzag on 2 mK of even rise.
+        let joules: Vec<f64> = shape.iter().map(|s| CELL * 1e-3 * (2.0 + s)).collect();
+        bus.publish_on(&boundary, HEAT, &Flux::from_faces(joules))
+            .expect("one face per cell");
+        bar.step(Time::ZERO, dt, &mut bus)
+            .expect("inside the limit");
+        let mut was = gaps(&bar);
+        // And the shape is there to be scaled: the largest gap is the zigzag's, near 2 mK.
+        assert!(
+            was.iter().fold(0.0f64, |m, g| m.max(g.abs())) > 1.9e-3,
+            "the first step did not put the zigzag in: {was:?}"
+        );
+        for step in 0..8 {
+            bar.step(Time::ZERO, dt, &mut Exchange::new())
+                .expect("inside the limit");
+            let now = gaps(&bar);
+            // Every gap, not a projection: a cell that went its own way would hide in a sum. The
+            // cells sit near 300 K, where an ulp is 5.7e-14 K, and a sweep's update is three
+            // roundings a cell, so a gap carries at most about four ulps of the step and the
+            // scaled one as many again: 5e-13 K. The most measured is 9.2e-14 K, at 0.4978, and
+            // a factor wrong by 1e-9 would put a gap 2e-12 K off. 1e-12 K is twice the bound,
+            // against a zigzag of 2 mK that is 1.84 mK by the eighth step at 0.4978 — and at 1/4
+            // is 1.3e-6 K after one and under the bound by the third, which is why each gap is
+            // held absolutely rather than as a ratio.
+            for i in 0..n - 1 {
+                let off = now[i] - want * was[i];
+                assert!(
+                    off.abs() < 1e-12,
+                    "F {f}, step {step}, gap {i}: {} K where the factor {want} gives {} K",
+                    now[i],
+                    want * was[i]
+                );
+            }
+            was = now;
+        }
+        factors.push((f, want));
+    }
+    // And the two regimes the bar's documentation names: at the scheduler's 0.4978 the zigzag
+    // flips and keeps almost all of itself; at 1/4 it neither flips nor survives.
+    assert!(
+        factors[0].1 < -0.98 && factors[1].1 > 0.0 && factors[1].1 < 0.01,
+        "{factors:?}"
+    );
+}

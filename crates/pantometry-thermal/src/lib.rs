@@ -602,6 +602,22 @@ impl Domain for LumpedMass {
 ///
 /// Ends are insulated, so the total heat is conserved exactly and the audit has
 /// something sharp to check.
+///
+/// # What a source that stops leaves behind
+///
+/// **A zigzag, one alternation per cell, that flips sign every step and decays slowly near the
+/// limit.** A forward step multiplies the sharpest shape the bar holds,
+/// `cos((n − 1)π(i + ½)/n)`, by `1 − 4F·sin²((n − 1)π/2n)`, where `F` is
+/// [`Bar1D::fourier_number`]. A scheduler subcycling the bar under `Schedule::Multirate` takes
+/// the fewest substeps the limit allows, so `F` sits just under ½, and for 61 cells at 0.4978 the
+/// factor is −0.990: what a source leaves when it stops keeps 99% of itself a substep,
+/// alternating. The application's `05-beam-on-bar` scene is that bar under a beam whose reserve
+/// runs out, and its middle cell ends 1.3e-4 K under its peak of 0.14697 K from it. That is the
+/// scheme, and it stays inside the bounds a step at or under ½ keeps; it is left
+/// rather than damped, because damping it means a step at `F ≤ ¼`, twice the substeps for every
+/// bar. A caller who wants a smooth profile after an abrupt stop steps at half the stable step
+/// or less, `F ≤ ¼`, where the factor is positive — `sin²(π/2n)` at ¼, under 0.01 from 16 cells.
+/// `a_zigzag_decays_by_the_closed_form_and_flips_near_the_limit` holds the factor to each gap.
 pub struct Bar1D {
     name: String,
     substance: Substance,

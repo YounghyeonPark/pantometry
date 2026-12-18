@@ -23,6 +23,17 @@ protects nothing.
 
 ### Added
 
+- **`Bar1D` says what a source that stops leaves behind** (`pantometry-thermal`). The scheduler
+  subcycles a bar at the fewest substeps its limit allows, so its Fourier number sits just under
+  ½ — 0.4978 for the 61 cells of the application's `05-beam-on-bar` — and there the sharpest
+  shape the bar holds, one alternation per cell, is multiplied by `1 − 4F·sin²((n − 1)π/2n)`,
+  −0.990, a step: a source that stops leaves a zigzag that flips every substep and keeps 99% of
+  itself. Scene 05's middle cell ends 1.3e-4 K under its 0.14697 K peak from it. It is
+  documented rather than damped, which would take `F ≤ ¼` and twice the substeps for every bar.
+  `a_zigzag_decays_by_the_closed_form_and_flips_near_the_limit` puts the bar in that mode with
+  one step of shaped heat and holds every gap to the factor for eight steps at 0.4978 and at ¼,
+  within 1e-12 K; 9.2e-14 K is the most measured.
+
 - **The browser editor sweeps a value.** `editor_core::sweep` said the window, the CLI and the
   browser make the same calls, and the browser had no sweep. The native window's starting range,
   default value, reading of its inputs, preview, ending and empty-table sentences move into
