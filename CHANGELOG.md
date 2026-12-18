@@ -1305,8 +1305,13 @@ protects nothing.
 - **The results panel writes a power as `m³`** (`editor-core`). Its volume, area and integral
   units were `m^3`, `m^2` and `°C m^2`, beside a form that writes `cm³` and `W/m²·K`.
   `post::measure_name` and `post::integral_unit` write superscripts now. Two of the library's
-  own reading units are still `kg/m3` (the puck's concentration) and `mm3` (a block's melted
-  volume); they are in run files and reports, and are left for a change of their own.
+  own reading units were still `kg/m3` and `mm3`; the next entry is their change.
+- **The library's last two units written as code writes a power are `kg/m³` and `mm³`**
+  (`pantometry-porous`, `pantometry-thermal`). The puck's concentration field said `kg/m3` and a
+  block's `melted` reading said `mm3`, in a library whose other units already write `J/m²` and
+  `kcal/mol/Å`. **This changes output:** the unit column of a run file, a CSV and an HTML report
+  reads `mm³` for `melted`, and a script that matched the old string has to match the new one.
+  The `portafilter_flow` example's panel, the same quantity as the puck's, says `kg/m³` too.
 - **A caution note can be read on a light theme** (`pantometry-app`). The editor's notes — a
   part's fill, a partial run, a file it could not read, a sweep point that refused — were one
   amber, `(230, 180, 60)`, on either theme: 1.8:1 on the light panel and 1.5:1 on the widget

@@ -5032,7 +5032,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "magnetic [J]",
             "mean [C]",
             "mean speed [m/s]",
-            "melted [mm3]",
+            "melted [mm³]",
             "outlet temperature [C]",
             "peak [C]",
             "peak [Pa]",

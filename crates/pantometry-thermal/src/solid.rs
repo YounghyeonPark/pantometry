@@ -6858,7 +6858,7 @@ impl Domain for Solid3D {
                 &self.name,
                 "melted",
                 self.melted_volume().to_si() * 1e9,
-                "mm3",
+                "mm³",
             ));
         }
         out

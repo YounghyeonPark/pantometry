@@ -1638,7 +1638,7 @@ impl ScalarField for PuckField<'_> {
             Observable::Pressure => "Pa",
             Observable::Speed => "m/s",
             Observable::Extraction => "",
-            Observable::Concentration => "kg/m3",
+            Observable::Concentration => "kg/m³",
         }
     }
 
