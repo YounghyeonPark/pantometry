@@ -1,6 +1,6 @@
 [package]
 name = "pantometry-view"
-description = "Drawing a pantometry run: filmstrips, self-contained HTML reports, CSV and JSON"
+description = "Drawing a pantometry run: filmstrips, self-contained HTML reports, CSV and JSON, and glTF, USD and VTK for other tools"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

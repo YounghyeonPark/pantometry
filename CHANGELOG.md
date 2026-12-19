@@ -21,6 +21,32 @@ protects nothing.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-19
+
+Over a hundred and fifty commits, and the theme is a designed part in and a life out.
+`pantometry-shape` states a box, a cylinder or a ball by its dimensions, places and turns a part,
+and cuts a closed mesh by the grid cell by cell and face by face as `CutCells`;
+`pantometry-thermal`'s `CutSolid` conducts on those cuts, and on a ball, a rod and a shell every
+node is 4.4 to 44 times nearer its closed form than the staircase's. A scene asks for it with
+`"surface": "cut"`.
+
+`pantometry-elastic` stopped being only linear. A `Block` reads each element's stress and von Mises
+peak, takes a mean-dilatation formulation that does not lock, flows past yield by J2 plasticity,
+creeps by Norton's law, reads a fatigue life from the work a cycle does, deforms finitely as a
+neo-Hookean body solved by dynamic relaxation, and carries a crack whose energy release rate is
+read by crack closure and which grows by Griffith's criterion or by Paris's law. Scene 37 reads a
+solder joint's life off a power cycle, 4534 cycles; scene 38 pulls a rubber strip far; scene 39
+cracks a thick bond line from 1 mm to 5.5 mm and holds a thin one, which fatigue then grows from
+0.5 mm to 1.75 mm in 97 363 cycles.
+
+The application gained a material library whose every number carries its source, which moved the
+values scenes 21, 24, 25 and 37 report — the scene table has the current ones, and entries below
+written before it quote the old. A run exports to VTK for ParaView, as `.vti`, `.vtm` and a `.pvd`
+series. The editor sets a scene up from a model tree and a form, reads results as numbers, picks
+on the model, sweeps a value and colours a structure by its stress, and the browser editor
+picks, sweeps and colours as the window does. Throughout the thermal domains, an input that
+cannot describe a world is refused by name rather than run.
+
 ### Added
 
 - **`Bar1D` says what a source that stops leaves behind** (`pantometry-thermal`). The scheduler
@@ -15106,7 +15132,8 @@ and are not obvious from the outside:
 - A `compile_fail` doctest proving `Length + Time` does not build — the workspace's reason for
   existing, previously asserted only in prose.
 
-[Unreleased]: https://github.com/YounghyeonPark/pantometry/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/YounghyeonPark/pantometry/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/YounghyeonPark/pantometry/releases/tag/v0.25.0
 [0.24.0]: https://github.com/YounghyeonPark/pantometry/releases/tag/v0.24.0
 [0.23.0]: https://github.com/YounghyeonPark/pantometry/releases/tag/v0.23.0
 [0.22.0]: https://github.com/YounghyeonPark/pantometry/releases/tag/v0.22.0

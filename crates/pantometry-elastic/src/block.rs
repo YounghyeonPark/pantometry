@@ -2045,8 +2045,9 @@ impl Domain for Block {
         &self.name
     }
 
-    /// [`Kind::QuasiStatic`]: there is no state to roll forward and no stability limit. A static
-    /// equilibrium is the solution of an elliptic problem, not the result of marching one.
+    /// [`Kind::QuasiStatic`]: each step is an equilibrium solve, the solution of an elliptic
+    /// problem, not a march with a stability limit. A body that yields or creeps carries its
+    /// inelastic strain from step to step, and a step's `dt` is the time it creeps for.
     fn kind(&self) -> Kind {
         Kind::QuasiStatic
     }

@@ -48,7 +48,8 @@ fn two_phase_ice() -> Substance {
     }))
 }
 
-/// A paraffin melting at 28.15 °C, with `21-a-wax-thermal-buffer`'s solid and none of its liquid:
+/// A paraffin melting at 28.15 °C — the solid `21-a-wax-thermal-buffer` used before the material
+/// library — and none of its liquid:
 /// one-phase, so what is checked of it is the phase and not an operator.
 fn wax() -> Substance {
     Substance::bulk("wax", Density::from_si(814.0))

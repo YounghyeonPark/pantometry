@@ -1,6 +1,6 @@
 [package]
 name = "pantometry-thermal"
-description = "Heat as a simulation domain: lumped masses, explicit conduction, radiative and convective loss"
+description = "Heat as a simulation domain: lumped masses, networks, explicit conduction in one and three dimensions and on cut cells, radiative and convective loss"
 keywords = ["thermal", "heat", "conduction", "physics", "simulation"]
 categories = ["science", "simulation"]
 readme = "../../README.md"

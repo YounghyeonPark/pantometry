@@ -1,6 +1,6 @@
 //! pantometry: physics for simulated worlds, in one dependency.
 //!
-//! A facade over the workspace. The point is that a consumer writes `pantometry = "0.24"`
+//! A facade over the workspace. The point is that a consumer writes `pantometry = "0.25"`
 //! rather than naming nineteen crates, and that the integration tests which need two domains at
 //! once have somewhere to live. Two things are implemented here, each because it reads two crates
 //! and no domain may depend on another: [`candidate`], which reads a molecule from one domain and

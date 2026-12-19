@@ -690,7 +690,7 @@ at `(0.44757, 0.40745)` — a coordinate this code had no hand in producing.
 `editor-wasm` compiles this machinery to `wasm32-unknown-unknown` and `site/` is a page over it:
 edit, check as you type, run, scrub, verify — with **no server**, because the whole library
 builds for the browser and a backend would only be a slower copy of what is already in the tab.
-See [site/README.md](site/README.md), and `node editor-wasm/selftest.mjs` for the browser path
+See [site/README.md](../site/README.md), and `node editor-wasm/selftest.mjs` for the browser path
 exercised without a browser.
 
 One core, two shells. `editor-core` owns checking, placement geometry, running, verifying and

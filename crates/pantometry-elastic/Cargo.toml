@@ -1,6 +1,6 @@
 [package]
 name = "pantometry-elastic"
-description = "Linear elasticity as a field: stress and strain solved from a shape and its loads, not stated"
+description = "Elasticity as a field: stress and strain solved from a shape and its loads, small and finite strain, with plasticity, creep, fatigue lives and fracture"
 keywords = ["elasticity", "stress", "strain", "physics", "simulation"]
 categories = ["science", "simulation"]
 readme = "../../README.md"

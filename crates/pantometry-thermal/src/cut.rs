@@ -8,9 +8,9 @@
 //! temperature, loses to a film that may radiate, or is insulated, a source spread over chosen cells by the solid
 //! each holds, and the steady state or an explicit step. It is a [`Domain`] of its own, which
 //! steps under a schedule's conservation audit and restores, and takes no heat off the bus.
-//! [`Solid3D`](crate::Solid3D) is the domain a scene builds; whether this becomes part of it is
-//! decided by what the tests in `crates/pantometry/tests/cut_cells_against_the_staircase.rs`
-//! measure.
+//! [`Solid3D`](crate::Solid3D) is the domain a scene builds by default and this one the domain it
+//! builds under `"surface": "cut"`; whether this becomes part of `Solid3D` is decided by what the
+//! tests in `crates/pantometry/tests/cut_cells_against_the_staircase.rs` measure.
 //!
 //! Generating heat evenly, every node of a ball, a rod and a shell is 4.4 to 44 times nearer its
 //! closed form at its own point than the staircase's, and the ball's and the rod's worst node

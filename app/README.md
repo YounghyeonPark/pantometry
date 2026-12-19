@@ -76,8 +76,9 @@ cost of each is stated in `pantometry-app`'s Cargo.toml — no screen-reader tre
 bar with no title text on a Wayland compositor that will not decorate windows itself. The library's
 own twelve remain clean, and nothing in `crates/` depends on anything here.
 
-**The thirty-four scenes left the library's gate.** Their closed-form checks — scene 21's
-`8.3e-15`, scene 24's `1.1e-4`, scene 25's 8.4× relaxation — are among the strongest physics tests
+**The thirty-four scenes left the library's gate**, and the five since were born here. Their
+closed-form checks — scene 21's `2.6e-14`, scene 24's `8.4e-5`, scene 39's crack held under Rice's
+strip — are among the strongest physics tests
 in the repository, and `cargo test --locked --workspace` in the root no longer runs them. They run
 here. `CLAUDE.md` says both gates, not one, and CI has a job for each.
 

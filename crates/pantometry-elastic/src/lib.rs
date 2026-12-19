@@ -1,6 +1,7 @@
 #![deny(missing_docs)]
 
-//! Linear elasticity as a field: what a shape does under load, solved rather than stated.
+//! Solid mechanics as a field: what a shape does under load, solved rather than stated — linear
+//! by default, and plastic, creeping, finitely strained or cracked when asked.
 //!
 //! `pantometry-mechanics` moves bodies that do not change shape. This is the other half — a body that
 //! does, and does not move:

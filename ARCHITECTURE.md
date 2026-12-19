@@ -128,9 +128,9 @@ library guessing, and refusing to guess is the property the rest of this documen
 does not repair, refine or simplify a mesh; it reads what was exported, measures it, and says
 whether the answer is trustworthy.
 
-What is still missing is named honestly in *What is not built* below: a grid has no **void**, so the
-cells a part does not occupy are some other substance rather than nothing, and two parts voxelised
-separately have no way to touch.
+The two gaps that blocked a real assembly — a grid with no **void**, so the cells a part does not
+occupy were some other substance rather than nothing, and two parts voxelised separately with no
+way to **touch** — are closed; *What is missing, in the order it blocks things* below says how.
 
 ---
 
@@ -141,21 +141,21 @@ separately have no way to touch.
 | `pantometry-units` | Dimensional analysis. SI quantities and vectors whose dimension lives in the type, so `Length + Time` does not compile |
 | `pantometry-core` | The kernel: conservation audits, fixed-step integrators, fields, shared boundaries, multi-domain scheduling, deterministic sampling, parallel ensembles for Monte Carlo, closed-form rigid motion |
 | `pantometry-optics` | Light: spectral radiometry, surface optics, dispersion, ray geometry, diffraction |
-| `pantometry-thermal` | Heat: lumped masses, conduction in one dimension and in three, networks of bodies joined by conductances, radiative and convective loss |
+| `pantometry-thermal` | Heat: lumped masses, conduction in one dimension and in three, on whole cells and on cut cells, networks of bodies joined by conductances, radiative and convective loss |
 | `pantometry-mechanics` | Motion under force: N-body, Barnes-Hut, penalty contact, rigid rotation |
 | `pantometry-acoustic` | Sound: the wave equation on a staggered grid in one, two and three dimensions, impedance boundaries |
 | `pantometry-molecular` | Matter atom by atom: Lennard-Jones fluids in periodic boxes, cell lists, a Langevin bath, radial distributions |
 | `pantometry-electrical` | Electricity: resistive dissipation into the heat channel, conductors whose resistance moves with temperature, and a **field** formulation where `I²R` is solved out of a shape rather than stated |
 | `pantometry-fluid` | Incompressible Navier–Stokes by projection on a staggered grid. Poiseuille and Couette come out exact against the *discrete* profile, whose gap to the continuum is a closed form and not a tolerance; Taylor–Green checks the nonlinear term against `e^{−2νk²t}`; and momentum in a periodic box drifts by `1e-15` |
 | `pantometry-em` | Maxwell's equations on a Yee grid, where `∇·B = 0` is an **identity of the update** rather than a tolerance: inject a divergence and 500 steps later it is unchanged to nine digits. Cavity resonances at second order, the leapfrog's energy swing against its own closed form, an absorbing boundary that leaves 0.149% of a pulse behind where a conductor leaves all of it, and a waveguide whose dispersion relation comes out of one march |
-| `pantometry-elastic` | What a shape does under load: `∇·σ = 0` solved on trilinear elements, so a stiffness is a property of a geometry. Four moduli come out exactly — `E`, the constrained `M`, the bulk `K` and the shear `G` — and Clapeyron's `2U = Σf·u` says the discretisation is self-consistent |
+| `pantometry-elastic` | What a shape does under load: `∇·σ = 0` solved on trilinear elements, so a stiffness is a property of a geometry. Four moduli come out exactly — `E`, the constrained `M`, the bulk `K` and the shear `G` — and Clapeyron's `2U = Σf·u` says the discretisation is self-consistent. Past that, J2 plasticity and Norton creep in a body, energy-based fatigue lives, compressible neo-Hookean finite strain by dynamic relaxation, and linear-elastic fracture by crack closure, grown by Griffith or by Paris |
 | `pantometry-porous` | Flow through a packed bed: Darcy's law solved as a field, the heat the liquid carries, and the dissolution that rides on both. An espresso puck, and also a filter, a catalyst bed and an aquifer |
 | `pantometry-quantum` | A wavefunction in a well: the time-dependent Schrödinger equation, marched with the same staggered leapfrog family the acoustic domain uses — real part on integer steps, imaginary on halves — so **probability is conserved as an identity of the update**, the way `∇·B` is on the Yee grid. Eigenvalues against the discrete operator's own closed form, Gaussian spreading and Ehrenfest's theorem at second order |
 | `pantometry-protein` | How a protein's fold moves: one node per alpha carbon, one spring per pair inside a cutoff, and the Hessian's eigenvectors are the collective motions. Rigid motions annihilated to `1.5e-17` of the matrix; a straight chain reproduces `4γ sin²(jπ/2N)`; a ligand cannot make a residue more mobile, by a theorem about the Schur complement rather than by observation. Checked against two measurements: deposited B-factors, where one line of geometry does as well, and the open-to-closed motion of adenylate kinase, where the softest mode scores **0.799** against a chance level of `0.039` |
 | `pantometry-forcefield` | A small molecule, atom by atom: one wwPDB Chemical Component Dictionary entry read strictly, every atom typed for the Universal Force Field from its element, bond orders and aromatic flags, and Table I of Rappé et al. (1992) in SI. Checked against the entry's own formula, valence, the hybridisation a chemist reads off the structure, and the tetrahedral, trigonal and linear angles the table's θ₀ must be. All six of UFF's energy terms — bond stretch, angle bend, torsion, inversion, van der Waals, electrostatics — with analytic forces, checked against closed forms and against finite differences; an L-BFGS minimiser checked against minima known exactly and against the paper's own relaxed barriers and structures, and the molecule is drawn, with its bonds, relaxing one minimiser step per frame. Beyond the scene: QEq charges, generalized Born (OBC II) water, BAOAB and velocity-Verlet dynamics, Ewald and smooth PME in a periodic box, rigid TIP3P held by SETTLE and bonds to hydrogen by SHAKE, and alchemical free energies by TI and BAR, each checked against closed forms. The binding and partition free energies they produce are measured once, recorded in the changelog, and asserted by nothing |
 | `pantometry-shape` | Designed geometry as input: an STL read and measured, and rasterised into the cells a domain fills — with a report of what the cells could **not** hold, because a rib finer than the grid does not fail, it disappears. A box, a cylinder or a ball stated by its dimensions, placed and turned, rasterised the same way. Depends on `pantometry-units` and `pantometry-core` and nothing else |
 | `pantometry-scene` | Where things are and what a run looks like: placement, capture, and the shapes a view can draw. Names no domain |
-| `pantometry-view` | Drawing that: a filmstrip, a self-contained HTML report, CSV, JSON, and **glTF** so Blender, three.js and USD tools can open a result — as shaded surfaces, not a point cloud. The view is chosen by the shape of the data, never by the name of a domain. No dependencies |
+| `pantometry-view` | Drawing that: a filmstrip, a self-contained HTML report, CSV, JSON, **glTF** and **USD** so Blender, three.js and USD tools can open a result — as shaded surfaces, not a point cloud — and **VTK** so ParaView can read the field itself. The view is chosen by the shape of the data, never by the name of a domain. No dependencies |
 | `pantometry` | A facade over the other nineteen, the two modules that need two crates to exist (`candidate`, a molecule judged on absorption, binding and distribution; `cut`, a designed part cut by `pantometry-shape` handed to `pantometry-thermal`'s cut-cell conduction), and where the cross-domain integration tests live — including the three that hold two domains against each other: a Yee grid against Fresnel's algebra, a field's decay in a conductor against a lumped resistance that has no frequency in it, and a diffraction pattern against the scalar theory it converges on |
 | `bindings/python` | Python bindings, in their own cargo workspace and on PyPI as `pantometry`. SI floats at the boundary and the conservation audit as a catchable exception — the dimensional types are compile-time and cannot cross |
 | `app/pantometry-gpu` | `Solid3D`'s stencil as a compute shader — **33–67× on a 64³ grid** and a wash at 16³, measured one grid per process by a test that prints the adapter it ran on. Single precision against the domain's double, so the CPU is the reference and the difference is measured. A scene says `"device": "gpu"` and the binary honours it |
@@ -397,10 +397,10 @@ The physics layer is fourteen crates deep and dimensionally uneven. This is the 
 | `pantometry-molecular` | **3D** — atoms in a periodic box | done |
 | `pantometry-optics` | **3D rays**; no volumetric field | rays done, fields missing |
 | `pantometry-acoustic` | **3D** `Hall`; **2D** `Room`; **1D** `Tube` | done |
-| `pantometry-thermal` | **3D** `Solid3D`; **1D** `Bar1D`; `ThermalNetwork` is a graph with no space | conduction done |
+| `pantometry-thermal` | **3D** `Solid3D` and `CutSolid`; **1D** `Bar1D`; `ThermalNetwork` is a graph with no space | conduction done |
 | `pantometry-electrical` | **3D** `Conductor`; `Winding` is a lumped `I²R` | done |
 | `pantometry-porous` | **3D** — Darcy flow, advected heat and dissolution in a packed bed | done |
-| `pantometry-elastic` | **3D** — linear elasticity on trilinear elements, statics and waves | done |
+| `pantometry-elastic` | **3D** — elasticity on trilinear elements, small and finite strain, plasticity, creep and fracture, statics and waves | done |
 | `pantometry-em` | **3D** — Maxwell on a Yee grid, conducting walls | done |
 | `pantometry-fluid` | **3D** — incompressible Navier–Stokes by projection | done |
 | `pantometry-quantum` | **1D** `Well` — a wavefunction between walls | arrived one-dimensional, as every wave here did; higher dimensions are cells and cost, not new physics |

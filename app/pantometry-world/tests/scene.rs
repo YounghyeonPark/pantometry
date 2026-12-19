@@ -2615,8 +2615,9 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 );
                 // **Machine precision, for the reason `20` states.** Inside the plateau every joule
                 // the heater pays goes to melting and none to warming, so the discrete slope *is*
-                // `P/rho L` and the scheme has no discretisation error here at all. Measured 8.3e-15.
-                // A tolerance of 1e-4 would have been eleven orders too loose and would have passed a
+                // `P/rho L` and the scheme has no discretisation error here at all. Measured 2.6e-14
+                // on the material library's octadecane, 8.3e-15 on the paraffin before it.
+                // A tolerance of 1e-4 would have been ten orders too loose and would have passed a
                 // density read from the wrong column.
                 assert!(
                     (slope / closed - 1.0).abs() < 1e-12,

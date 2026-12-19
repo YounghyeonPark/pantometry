@@ -1,6 +1,6 @@
 //! pantometry-thermal: heat, as a domain built on the `pantometry-core` kernel.
 //!
-//! Four domains, spanning three dimensionalities and one graph. The first two sit either side of
+//! Five domains, spanning three dimensionalities and one graph. The first two sit either side of
 //! the line that matters to a scheduler:
 //!
 //! - [`LumpedMass`] has one temperature and no internal structure. Its stability
@@ -28,6 +28,13 @@
 //!   needs: heat spreading *sideways* out of a spot is the whole job of a spreader plate and a
 //!   fin, and a one-dimensional model has nowhere for it to go but along. It pays `dx²/6α`,
 //!   a third of [`Bar1D`]'s limit, because the explicit limit tightens with every axis.
+//!
+//! And the fifth draws the surface [`Solid3D`] rounds to whole cells:
+//!
+//! - [`CutSolid`] conducts on cut cells — each cell's solid share, each face's open share and
+//!   the surface through it — and on a ball, a rod and a shell every node is 4.4 to 44 times
+//!   nearer its closed form than the staircase's. A scene builds it under `"surface": "cut"`.
+//!   It takes no heat off the bus: its source is spread over chosen cells by the solid each holds.
 //!
 //! # Where the heat comes from
 //!

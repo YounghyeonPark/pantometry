@@ -92,11 +92,11 @@ source, and for `app/deny.toml` the union over the three targets it lists.
 ```sh
 for d in . bindings/python app; do (cd $d && cargo metadata --locked --format-version 1 \
   | python -c "import json,sys; print(sum(p['source'] is not None for p in json.load(sys.stdin)['packages']))"); done
-                                                     # 12, 19, 381 at 0.24.0
+                                                     # 12, 19, 381 at 0.24.0 and at 0.25.0
 cd app && for t in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc wasm32-unknown-unknown; do
   cargo metadata --locked --format-version 1 --filter-platform $t \
   | python -c "import json,sys; [print(p['id']) for p in json.load(sys.stdin)['packages'] if p['source']]"
-done | sort -u | wc -l                               # 277 at 0.24.0: what app/deny.toml gates
+done | sort -u | wc -l                               # 277 at 0.24.0 and 0.25.0: what app/deny.toml gates
 ```
 
 And the two **numerators** in `scenes/README.md`, which nothing guards and which were wrong by three
@@ -114,12 +114,12 @@ for f in pantometry-world/scenes/*.json; do
   then echo refused
   else echo "FAILED $n"
   fi
-done | sort | uniq -c            # 25 export, 9 refused, 0 otherwise, at 0.24.0
+done | sort | uniq -c            # 30 export, 9 refused, 0 otherwise, at 0.25.0
 
 for f in pantometry-world/scenes/*.json; do
   cargo run --locked -q --release --bin pantometry -- run "$f" /tmp/one.svg 2>&1 \
     | grep -q "not drawn" && echo undrawable
-done | wc -l                     # 14 at 0.24.0 have a domain the filmstrip cannot draw
+done | wc -l                     # 14 at 0.25.0 have a domain the filmstrip cannot draw
 ```
 
 The second number was already right. The first was not, which is the argument for counting both
@@ -428,7 +428,7 @@ said so only as a red *Failed* on its own web page — nothing in the release, t
 One line: `license: MIT OR Apache-2.0`. That is a valid SPDX **expression** and `Cargo.toml` is right
 to use it; CFF's schema takes an identifier or a **list** of them and an expression matches neither.
 
-`app/pantometry-world/tests/citation_is_valid.rs` now checks that and the other fields a deposition is
+`crates/pantometry/tests/citation_is_valid.rs` now checks that and the other fields a deposition is
 built from, so the next one fails in the gate instead of on a web page. Before a release, also check
 the page itself: **zenodo.org → GitHub → the repository** lists every release Zenodo has seen and what
 it did with each.
