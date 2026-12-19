@@ -120,17 +120,16 @@ fn every_template_parses_as_the_domain_it_claims_to_be() {
 /// the block it `follows` — and both keys are required, so no template for them can be complete
 /// on its own. Whatever name is written here is one the receiving scene probably does not have.
 ///
-/// **The two are caught at different times, which is measured here rather than assumed.**
-/// `structure`'s dangling `follows` is refused by `World::build`. `beam`'s dangling `onto` is
-/// **not**: it builds, and the kernel's conservation audit stops the run at `t = 0` with
-/// *"published but not consumed"*, naming the absent domain. Nothing is silent either way, which
-/// is what matters — but the second message is about a face and a relative change of `1.0`, where
-/// the first is about a name, so the two are not equally easy to act on.
+/// **Both are refused by `World::build`, by name.** They were caught at different times:
+/// `beam`'s dangling `onto` used to build, and the kernel's conservation audit stopped the run at
+/// `t = 0` with *"published but not consumed"*, about a face and a relative change of `1.0`, where
+/// `structure`'s was a sentence about a name. `tests/references.rs` found it as the one name the
+/// builder never looked up, and the build now refuses it naming what the scene exposes.
 ///
 /// This pins the set, so a third reference arriving unnoticed is a test failure rather than a
 /// surprise in the editor's menu.
 #[test]
-fn every_template_builds_except_the_one_that_cannot() {
+fn every_template_builds_except_the_two_that_cannot() {
     let mut refused_at_build = Vec::new();
     for Template {
         kind, json: text, ..
@@ -148,24 +147,27 @@ fn every_template_builds_except_the_one_that_cannot() {
         // test happens to be run from the package root is a template that does not build.
         match World::build_with(scene, &parts()) {
             Ok(_) => {}
-            Err(why) if why.contains("follows") => refused_at_build.push(kind),
+            Err(why) if why.contains("follows") || why.contains("which no bar exposes") => {
+                refused_at_build.push(kind)
+            }
             Err(why) => panic!("{kind}: the template does not build: {why}"),
         }
     }
     assert_eq!(
         refused_at_build,
-        vec!["structure"],
+        vec!["beam", "structure"],
         "the set of templates the build refuses has changed"
     );
 }
 
-/// **A beam aimed at nothing is refused, by the audit rather than by the build.**
+/// **A beam aimed at nothing is refused by the build, saying what the scene exposes.**
 ///
 /// The other half of the sentence above, checked rather than described. It matters for the
-/// editor: adding a `beam` from the menu produces a scene that *checks clean* and then fails the
-/// moment it is run, so the inspector shows no error and the Run button does.
+/// editor: adding a `beam` from the menu used to produce a scene that *checked clean* and then
+/// failed the moment it was run, so the inspector showed no error and the Run button did. Now the
+/// inspector says it, and the form's `onto` menu offers what would satisfy it.
 #[test]
-fn a_beam_aimed_at_a_domain_that_is_not_there_is_stopped_at_the_first_step() {
+fn a_beam_aimed_at_a_boundary_that_is_not_there_is_refused_by_the_build() {
     let beam = TEMPLATES
         .iter()
         .find(|t| t.kind == "beam")
@@ -179,12 +181,26 @@ fn a_beam_aimed_at_a_domain_that_is_not_there_is_stopped_at_the_first_step() {
     {beam} ] }}"#
     );
     let scene: Scene = serde_json::from_str(&json).expect("the scene parses");
-    let mut world = World::build_with(scene, &OnDisk).expect("and it builds, which is the point");
-    let why = world
-        .run()
-        .expect_err("a beam publishing into nowhere cannot conserve");
+    let Err(why) = World::build_with(scene, &OnDisk) else {
+        panic!("a beam landing on a boundary nothing exposes built");
+    };
     assert!(
-        why.to_string().contains("not consumed"),
-        "the audit should say the energy went nowhere: {why}"
+        why.contains("which no bar exposes; no bar in this scene exposes one"),
+        "the build should say nothing is exposed: {why}"
+    );
+
+    // With a bar that does expose a boundary, the refusal names it — the word the beam wanted.
+    let exposing = json.replace(
+        r#""initial_c": 20.0 }"#,
+        r#""initial_c": 20.0, "exposes": { "name": "face", "face_area_mm2": 0.5 } }"#,
+    );
+    assert_ne!(exposing, json, "the bar's line was found");
+    let scene: Scene = serde_json::from_str(&exposing).expect("the scene parses");
+    let Err(why) = World::build_with(scene, &OnDisk) else {
+        panic!("a beam landing on a boundary nothing exposes built");
+    };
+    assert!(
+        why.contains("this scene exposes \"face\""),
+        "the build should name what is exposed: {why}"
     );
 }

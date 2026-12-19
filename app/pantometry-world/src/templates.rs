@@ -301,8 +301,8 @@ pub const TEMPLATES: [Template; 22] = [
 /// satisfied by pointing at another domain's *name*: a beam's `faces` has to equal the bar's
 /// `cells` and its `onto` has to match the bar's `exposes`, which is three fields agreeing. Wiring
 /// that here would be guessing. Left alone, the format says exactly what is missing — `build`
-/// refuses `structure`, and the conservation audit stops `beam` at the first step naming the
-/// domain that is not there — which is a better sentence than any this could invent.
+/// refuses both, naming the block or the boundary that is not there and what the scene does have —
+/// which is a better sentence than any this could invent.
 pub fn scene(kinds: &[&str]) -> String {
     let chosen: Vec<&Template> = TEMPLATES
         .iter()

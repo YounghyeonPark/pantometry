@@ -70,6 +70,24 @@ scene still parses with are offered. So a cooled face offers the six faces, a ho
 of the same enum, and one that would make the keys beside it unknown. A `material` keeps the
 catalogue plus whatever the scene declared. Nothing in the editor lists a set of words.
 
+**A name that points elsewhere is a menu of what is there.** A link's `from`, a dose's `into`, a
+winding's `tracks`, a structure's `follows`, a beam's `onto`, a probe's `in`: each parses whatever
+it says, so serde has no set to offer, and each is only right if the scene defines it. The format
+says which strings those are and what each may name — `pantometry_world::Scene::references` — and
+the form offers them in the order the scene defines them: the network's nodes, the body's
+compartments and not its depots, the blocks whose grid is the structure's own. A name that is
+wrong is shown as it is and offered the right ones. A lamp's `finish`, a channel's `fluid` and a
+cavity's `medium` are in the same list, as the format's catalogues.
+
+What is offered is what *resolving the name* decides, no more. A link from a node to itself is
+offered and refused when the scene is checked, because that refusal is about the pair and not the
+name. Over the shipped scenes the menus hold **39** references; of the other names they offer, 25
+build and 32 are refused for a reason that is not the name, and none is refused as a name the scene
+does not define — `pantometry-world/tests/references.rs` measures all three against the builder.
+That test is what found the beam: its `onto` was the one name the build never looked up, and a beam
+pointed at nothing built and was stopped at its first step by the audit as `nowhere/energy face 14
+destroyed at bus`. The build now refuses it, naming what the scene exposes.
+
 **An entry is added, copied and taken out.** A list's row has `+ <list>`, which adds the starting
 entry the format keeps for it — `pantometry_world::templates::ENTRIES`, one for each of the
 twenty lists of objects the format has — and a domain's row offers the lists it does not hold
@@ -89,8 +107,8 @@ where it is held, and a region is made of something the domain is not.
 
 **When a menu is a text box.** A scene that fails to parse at an earlier byte has its refusal
 about that byte, so the menus below it are text boxes until the file is fixed, with the error at
-the top of the form. A named fluid or medium, `"water"` or `"vacuum"`, is free text, because the
-format reads any string there and resolves the name at build.
+the top of the form. The names above need the scene to parse as well — they are read from its
+definitions — so they are text boxes in the same case, for the same reason.
 
 `kind` and `name` are the two keys no form offers, both because they identify rather than describe
 — the format refuses unknown fields when a `kind` changes, and five other keys refer to a domain by
@@ -768,8 +786,9 @@ scene back into another would offer a text belonging to no path.
 The forms are structured editing *over* the text, not instead of it: a rename, a reference
 followed from one domain to another, a key no form offers — those are the Source tab's, and
 `deny_unknown_fields` plus the version check are still what stand between a typo and a silently
-different scene. A string that names another entry — a link's `from`, a dose's `into` — is free
-text, not a menu of the names the scene has; that is the next thing this wants. No shadows, no ambient
+different scene. A name is a menu of what the scene defines, but renaming the thing it names does
+not follow it: rename a node and every link to it is wrong, offered the right names one at a time.
+No shadows, no ambient
 occlusion and no anti-aliasing beyond whatever the context gives: the lighting is a key, a fill and
 an ambient, which is the least that shows a shape. No file dialogs. Undo covers the editor's own
 edits and leaves typing to the text box, which is the division described above rather than a gap.

@@ -417,7 +417,7 @@ pub(crate) fn collect(
             pointer: pointer.to_string(),
             value: Value::Text {
                 now: s.clone(),
-                choices: choices.for_key(last_key(label)),
+                choices: choices.for_value(pointer, last_key(label)),
             },
             unit: "",
         }),
@@ -445,6 +445,10 @@ fn last_key(label: &str) -> &str {
 /// [`crate::MATERIALS`] is already re-exported for a shell's menus.
 pub(crate) struct Choices {
     materials: Vec<String>,
+    /// Every string that names something else in the scene, by pointer, with what it may name —
+    /// [`pantometry_world::Scene::references`]. Empty when the text is not a scene: the names come
+    /// from the scene's own definitions, and a text that does not parse has none to offer.
+    references: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Choices {
@@ -457,14 +461,28 @@ impl Choices {
         }
         materials.sort();
         materials.dedup();
-        Choices { materials }
+        let references = serde_json::from_value::<pantometry_world::Scene>(root.clone())
+            .map(|scene| {
+                scene
+                    .references()
+                    .into_iter()
+                    .map(|r| (r.pointer, r.names))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Choices {
+            materials,
+            references,
+        }
     }
 
-    fn for_key(&self, key: &str) -> Vec<String> {
+    /// The menu for the string at `pointer`, whose key is `key`: the material catalogue, or the
+    /// names a reference may be, or nothing — free text.
+    fn for_value(&self, pointer: &str, key: &str) -> Vec<String> {
         if key == "material" {
             self.materials.clone()
         } else {
-            Vec::new()
+            self.references.get(pointer).cloned().unwrap_or_default()
         }
     }
 }
@@ -706,9 +724,11 @@ fn span_of(b: &[u8], start: usize, segments: &[String]) -> Option<Range<usize>> 
 ///
 /// `beam` states what it shines `onto` and `structure` states the block it `follows`. Both are
 /// required and neither can be guessed, so the template carries a placeholder and the scene has
-/// to be told where to point it. `structure`'s is refused by the build, which the inspector shows
-/// immediately; `beam`'s builds and is stopped by the conservation audit at the first step, which
-/// only appears when the scene is run. Both are pinned by tests in `pantometry-world`.
+/// to be told where to point it. Both are refused by the build, which the inspector shows
+/// immediately, and the form offers the names that would satisfy each as a menu — see
+/// [`pantometry_world::Scene::references`]. `beam`'s used to build and be stopped by the
+/// conservation audit at the first step, which only appeared when the scene was run. Both are
+/// pinned by tests in `pantometry-world`.
 pub fn add_domain(text: &str, kind: &str) -> Result<String, String> {
     let template = pantometry_world::templates::TEMPLATES
         .iter()

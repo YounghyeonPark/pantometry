@@ -80,10 +80,14 @@ fn beside() -> pantometry_world::Beside {
 
 /// **A scene made of one kind parses, and builds unless the format will not let it stand alone.**
 ///
-/// `structure` names the block it `follows` and is refused by the build; `beam` names what it
-/// shines `onto`, builds, and is stopped by the conservation audit at the first step. Both are
-/// left as the templates write them — see [`templates::scene`] — so this pins that the set of
-/// kinds a new scene cannot open cleanly is exactly those two.
+/// `structure` names the block it `follows` and `beam` names the boundary it shines `onto`, and
+/// the build refuses both by that name. Both are left as the templates write them — see
+/// [`templates::scene`] — so this pins that the set of kinds a new scene cannot open cleanly is
+/// exactly those two.
+///
+/// `beam` used to build and be stopped by the conservation audit at its first step, as
+/// `nowhere/energy face 14 destroyed at bus`; `tests/references.rs` found that it was the one
+/// name the builder never looked up.
 #[test]
 fn a_new_scene_of_one_kind_builds_or_names_what_it_needs() {
     let mut refused = Vec::new();
@@ -103,7 +107,9 @@ fn a_new_scene_of_one_kind_builds_or_names_what_it_needs() {
         // test that finds it only when run from the package root is a test about the shell.
         match World::build_with(scene, &beside()) {
             Ok(_) => {}
-            Err(why) if why.contains("follows") => refused.push(t.kind),
+            Err(why) if why.contains("follows") || why.contains("which no bar exposes") => {
+                refused.push(t.kind)
+            }
             Err(why) => panic!(
                 "{}: a new scene of one does not build: {why}\n{text}",
                 t.kind
@@ -112,7 +118,7 @@ fn a_new_scene_of_one_kind_builds_or_names_what_it_needs() {
     }
     assert_eq!(
         refused,
-        vec!["structure"],
+        vec!["beam", "structure"],
         "the set of kinds a new scene cannot open has changed"
     );
 }

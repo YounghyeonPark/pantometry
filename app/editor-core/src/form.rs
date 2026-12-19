@@ -32,6 +32,14 @@
 //! what keeps a tag like a room's `"as": "mode"` from offering `pulse`, a word that would make the
 //! keys beside it unknown. A key whose every string parses is free text, and `material` keeps the
 //! catalogue the inspector always offered.
+//!
+//! # A name that points elsewhere is a menu of what is there
+//!
+//! A link's `from`, a dose's `into`, a structure's `follows` parse whatever they say, so the probe
+//! above cannot find their set: it is not the format's, it is the scene's. The format says which
+//! strings are names and what each may name — [`pantometry_world::Scene::references`], held there
+//! against the builder's own refusals — and those get a menu of the names, in the order the scene
+//! defines them. A name that is wrong is still shown, and offered the right ones.
 
 use crate::edit::{
     self, collect, escape, value_span, Choices, Editable, Value, IDENTITY, STRUCTURAL,

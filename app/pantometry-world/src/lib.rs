@@ -39,6 +39,7 @@ pub mod heater;
 pub mod library;
 pub mod light;
 pub mod presets;
+pub mod references;
 pub mod templates;
 pub mod verify;
 
@@ -46,6 +47,7 @@ use beam::Beam;
 use heater::Heater;
 pub use library::{from_library, library_entry, LibraryEntry, LIBRARY};
 use light::Light;
+pub use references::Reference;
 
 /// What to simulate, in a form that can be written down rather than compiled in.
 ///
@@ -2194,6 +2196,16 @@ impl Parts for Uploaded {
 /// through copper, still warms through the catalogue's poorest insulator, and moves only by what
 /// radiation carries across nothing.
 pub const VOID: &str = "void";
+
+/// The surfaces a `light` may name as its `finish`. One so far.
+pub const FINISHES: [&str; 1] = ["aluminium"];
+
+/// The fluids a `channel` may name rather than state its density and viscosity outright.
+pub const FLUIDS: [&str; 2] = ["water", "air"];
+
+/// The media a `cavity` may name rather than state its permittivity, permeability and
+/// conductivity outright.
+pub const MEDIA: [&str; 1] = ["vacuum"];
 
 /// The materials a scene may name without declaring them: [`Substance::CATALOGUE`] and then
 /// [`LIBRARY`], verbatim and in that order.
@@ -6731,6 +6743,43 @@ impl World {
                 return Err(format!(
                     "{name}: {net_name:?} has no node {node_name:?}; it has {}",
                     known.join(", ")
+                ));
+            }
+        }
+
+        // A beam landing on a boundary no bar exposes used to build, and its first step was
+        // stopped by the audit as `nowhere/energy face 14 destroyed at bus` — right to stop, and
+        // naming the beam's own word as if it were a place. Refused here, where the message can
+        // say what the scene does expose.
+        for spec in &scene.domains {
+            let DomainSpec::Beam { name, onto, .. } = spec else {
+                continue;
+            };
+            let exposed: Vec<&str> = scene
+                .domains
+                .iter()
+                .filter_map(|d| match d {
+                    DomainSpec::Bar {
+                        exposes: Some(b), ..
+                    } => Some(b.name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !exposed.contains(&onto.as_str()) {
+                let can = if exposed.is_empty() {
+                    "no bar in this scene exposes one".to_string()
+                } else {
+                    format!(
+                        "this scene exposes {}",
+                        exposed
+                            .iter()
+                            .map(|e| format!("{e:?}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                return Err(format!(
+                    "{name}: lands onto {onto:?}, which no bar exposes; {can}"
                 ));
             }
         }

@@ -345,6 +345,56 @@ fn a_menu_offers_the_formats_own_words() {
     );
 }
 
+/// **A string that names something else in the scene is a menu of what the scene has.**
+///
+/// The sets below are read from the scenes' own definitions — the network's three nodes, the
+/// body's five compartments, the bar's one boundary — not from `Scene::references`, which
+/// `pantometry-world`'s `tests/references.rs` holds against the builder. What this checks is that
+/// the form puts them where the reference is, including on one element of a pair.
+#[test]
+fn a_name_that_points_elsewhere_is_a_menu_of_what_is_there() {
+    let nodes = ["winding", "stator", "housing"];
+    let motor = one("11-motor-thermal-network.json");
+    assert_eq!(choices(&motor, "/domains/motor/links/0", "from"), nodes);
+    assert_eq!(choices(&motor, "/domains/motor/links/1", "to"), nodes);
+    assert_eq!(choices(&motor, "/domains/motor", "absorbing"), nodes);
+
+    let coil = one("13-winding-that-heats-itself.json");
+    assert_eq!(
+        choices(&coil, "/domains/coil", "tracks"),
+        ["motor/winding", "motor/stator", "motor/housing"]
+    );
+
+    let body = one("34-a-tablet-that-meets-the-liver-first.json");
+    // Four compartments; `gut` is a depot, a route a dose is taken through, and is offered where a
+    // dose names a depot and nowhere a compartment is named.
+    let compartments = ["blood", "liver", "lean tissue", "fat"];
+    assert_eq!(
+        choices(&body, "/domains/body/perfusions/0", "blood"),
+        compartments
+    );
+    assert_eq!(
+        choices(&body, "/domains/body/depots/0", "into"),
+        compartments
+    );
+    assert_eq!(choices(&body, "/domains/body/oral/0", "depot"), ["gut"]);
+    let subject = one("32-a-dose-distributing-and-leaving.json");
+    assert_eq!(
+        choices(&subject, "/domains/subject/links/0", "between[1]"),
+        ["plasma", "tissue"]
+    );
+
+    let beam = one("05-beam-on-bar.json");
+    assert_eq!(choices(&beam, "/domains/beam", "onto"), ["face"]);
+    let solder = one("25-what-140-kelvin-does-to-the-solder.json");
+    assert_eq!(choices(&solder, "/domains/stress", "follows"), ["module"]);
+
+    // **A name that is wrong is offered the right ones**, which is the case the menu is for.
+    let typo = motor.replacen("\"from\": \"winding\"", "\"from\": \"windign\"", 1);
+    assert_ne!(typo, motor, "the scene's first link is from the winding");
+    assert_eq!(choices(&typo, "/domains/motor/links/0", "from"), nodes);
+}
+
 /// **A form is in the file's order**, with an array's elements on one line.
 #[test]
 fn a_form_reads_in_the_files_order() {
