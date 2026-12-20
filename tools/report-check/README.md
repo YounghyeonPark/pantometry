@@ -68,4 +68,10 @@ nothing checks that the pixels are the right colour, because there are no pixels
 a view that draws nothing, a view that throws, a missing label, an axis in the wrong units and a
 frame that takes too long — and it does not catch a heatmap drawn upside down.
 
+The 3D camera is the one exception, because it is arithmetic rather than pixels. `checkCamera`
+lifts the page's own `basis` and `project` out of the script and calls them at 42 cameras: the
+picture must be right-handed, `+z` must run up the page, and azimuth 0 must look from `-y`. Until
+it did, the bodies view drew every scene as its mirror image with `y` up and the volume view drew
+`y` up the right way round, in the same page, and every assertion above passed.
+
 For that, open the file.

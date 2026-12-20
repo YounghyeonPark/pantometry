@@ -34,6 +34,76 @@ function lightness(r, g, b) {
   return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : 24389 / 27 * y;
 }
 
+// --- which way is up ---------------------------------------------------------------------------
+// The report's camera, run: its own `basis` and `project`, lifted out of the page and called with a
+// camera this harness sets. z is up and the picture is right-handed, the application's
+// `viewer_core::Camera` convention. The bodies view drew the mirror image with y up and the volume
+// view drew y up the right way round, and nothing here could see either, because the stub counts
+// calls and has no pixels to be upside down in.
+//
+// Everything is read through `project`, by a central difference at the framed centre: how far the
+// page moves right, up and toward the eye per unit along each world axis. There the projection's
+// gradient is exactly the rotation times `fo`, the focal scale at the pivot (the depth row is
+// scaled by `fo` here to match), so the determinant of that matrix is `fo^3` for a right-handed
+// picture and `-fo^3` for a mirror. The difference's
+// error is O(h^2) on a rational function with unit-scale derivatives: 1e-8 at h = 1e-4, held here
+// to 1e-6.
+function checkCamera(r) {
+  const scripts = [...r.html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+  const code = scripts[scripts.length - 1];
+  const grab = (name) => {
+    const m = code.match(new RegExp('\\nfunction ' + name + '\\([^)]*\\)\\{[\\s\\S]*?\\n\\}\\n'));
+    return m ? m[0] : null;
+  };
+  const b = grab('basis'), p = grab('project');
+  if (!ok(b && p, 'the page has the camera\'s basis and projection to run',
+          'basis ' + !!b + ', project ' + !!p)) return;
+  const cam = { az: 0, el: 0, dist: 2.5 };
+  const lib = new Function('cam', b + p + 'return { basis: basis, project: project };')(cam);
+  const W = 400, s = { c: [0, 0, 0], span: 1 }, fo = (W * 0.6) / cam.dist, h = 1e-4;
+  // Rows: right, up, toward the eye. Columns: world x, y, z. The page's y runs down and `d` grows
+  // away from the eye, so both are negated.
+  const gradient = () => [0, 1, 2].map((k) => {
+    const at = (t) => { const q = [0, 0, 0]; q[k] = t; return lib.project(q, s, W, W); };
+    const a = at(h), z = at(-h);
+    return [(a.x - z.x) / (2 * h), -(a.y - z.y) / (2 * h), -(a.d - z.d) / (2 * h) * fo];
+  });
+  const det = (g) => g[0][0] * (g[1][1] * g[2][2] - g[2][1] * g[1][2])
+                   - g[1][0] * (g[0][1] * g[2][2] - g[2][1] * g[0][2])
+                   + g[2][0] * (g[0][1] * g[1][2] - g[1][1] * g[0][2]);
+  const half = Math.PI / 2;
+  let worst = 0, sideways = 0, notUp = null;
+  for (const az of [0, 0.7, -0.62, 1.9, Math.PI, -2.4]) {
+    for (const el of [-half, -0.9, -0.4, 0, 0.4, 1.2, half]) {
+      cam.az = az; cam.el = el;
+      const g = gradient();
+      worst = Math.max(worst, Math.abs(det(g) / (fo * fo * fo) - 1));
+      // +z: never to the side, and up the page whenever the eye is off the poles.
+      sideways = Math.max(sideways, Math.abs(g[2][0]) / fo);
+      if (Math.abs(el) < half && !(g[2][1] > 0) && notUp === null) notUp = [az, el, g[2][1]];
+      // The volume view reads `basis` directly: right x up must point at the eye, -fwd.
+      const B = lib.basis(), x = B.right, u = B.up;
+      const c = [x[1] * u[2] - x[2] * u[1], x[2] * u[0] - x[0] * u[2], x[0] * u[1] - x[1] * u[0]];
+      worst = Math.max(worst, ...c.map((v, i) => Math.abs(v + B.fwd[i])));
+    }
+  }
+  ok(worst < 1e-6, 'the picture is right-handed at 42 cameras, both poles among them',
+     'worst departure ' + worst.toExponential(2));
+  ok(sideways < 1e-6, 'and +z never runs across the page', 'it did by ' + sideways.toExponential(2));
+  ok(notUp === null, 'and runs up it whenever the eye is off the poles', JSON.stringify(notUp));
+
+  // The names: azimuth 0 and elevation 0 look from -y with x to the right; a positive elevation is
+  // above, so the top of the scene is nearer the eye.
+  cam.az = 0; cam.el = 0;
+  let g = gradient();
+  ok(Math.abs(g[0][0] / fo - 1) < 1e-6 && Math.abs(g[1][2] / fo + 1) < 1e-6,
+     'azimuth 0, elevation 0 has x to the right and the eye at -y',
+     'x right ' + (g[0][0] / fo) + ', y toward the eye ' + (g[1][2] / fo));
+  cam.el = 0.4;
+  g = gradient();
+  ok(g[2][2] > 0, 'a positive elevation looks from above', '+z toward the eye by ' + g[2][2]);
+}
+
 function checkReport(path) {
   current = path;
   console.log('\n=== ' + path);
@@ -45,6 +115,7 @@ function checkReport(path) {
     console.log('  FAIL  the viewer did not run: ' + e.message);
     return;
   }
+  checkCamera(r);
 
   // --- the colour table that reached the page -------------------------------------------------
   const maps = JSON.parse(r.byId.maps.textContent);

@@ -845,10 +845,9 @@ pub struct Camera {
 impl Default for Camera {
     /// Three-quarter view from slightly above, front and left: the eye along `(−0.59, −0.70, 0.39)`.
     ///
-    /// The same two numbers the HTML report opens at, so a reader moving between the two is not
-    /// re-orienting — once the report draws them through this rotation. Its own copy, in
-    /// `pantometry-view`, is still the mirror image with `y` up, and puts the eye below; that is
-    /// the library's to change, and is changed after this.
+    /// The same two numbers the HTML report opens at, through the same rotation, so a reader
+    /// moving between the two is not re-orienting. The report's copy is JavaScript in
+    /// `pantometry-view`, and `tools/report-check` runs it and holds it to this convention.
     fn default() -> Camera {
         Camera {
             azimuth: 0.7,

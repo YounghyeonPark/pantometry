@@ -21,6 +21,16 @@ protects nothing.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pantometry-view`'s HTML report drew bodies, solids and paths as their mirror image with `y`
+  up**, while its volume view in the same page drew `y` up the right way round — two copies of the
+  camera that disagreed with each other and with every scene, whose `z` is up. Both read one
+  `basis` now: `z` up and right-handed, azimuth 0 looking from `-y`, a positive elevation above,
+  the rotation the application's camera moved to in the same week. `tools/report-check` runs it
+  at 42 cameras. The examples' SVG camera had the same mirror, and `docs/bench-3d.svg` is redrawn
+  from `(-0.4, 1.2)`, because the bench's light arrives along `+z` and can only run up the page.
+
 ## [0.25.0] — 2026-12-19
 
 Over a hundred and fifty commits, and the theme is a designed part in and a life out.

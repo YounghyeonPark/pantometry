@@ -925,8 +925,9 @@ fn layout_svg(
 
     // Looked at from above and to one side, far enough that the perspective is a hint of depth
     // rather than a distortion: at three scene-widths the near and far ends of the bench differ
-    // in scale by about a third.
-    let view = View3::framing(every(), -0.62, 0.42, 3.0);
+    // in scale by about a third. The light arrives along +z, which is up, so it can only ever run
+    // up the page; 1.2 rad of elevation shortens that leg to a third and opens the doublet's face.
+    let view = View3::framing(every(), -0.4, 1.2, 3.0);
     let (x, y) = view.page_bounds(vw / vh);
     let mut plot = Plot::new(w, h, x, y).viewport(vx, vy, vw, vh);
 

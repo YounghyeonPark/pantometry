@@ -113,9 +113,14 @@ impl View3 {
     pub fn project(&self, p: [f64; 3]) -> (f64, f64, f64) {
         let n = [0, 1, 2].map(|a| (p[a] - self.centre[a]) / self.span);
         let (ca, sa) = (self.azimuth.cos(), self.azimuth.sin());
-        let (x1, z1) = (n[0] * ca - n[2] * sa, n[0] * sa + n[2] * ca);
         let (ce, se) = (self.elevation.cos(), self.elevation.sin());
-        let (y1, z2) = (n[1] * ce - z1 * se, n[1] * se + z1 * ce);
+        // Right, up the page and into it: z is up and the picture is right-handed, the rotation
+        // the report's viewer and the application's camera use. Azimuth 0 and elevation 0 look
+        // from -y. The rows were (ca, 0, -sa), (-sa se, ce, -ca se), (sa ce, se, ca ce) -- y up,
+        // and right x up pointing *away* from the eye, so every picture was a mirror image.
+        let x1 = n[0] * ca - n[1] * sa;
+        let y1 = se * (n[0] * sa + n[1] * ca) + n[2] * ce;
+        let z2 = ce * (n[0] * sa + n[1] * ca) - n[2] * se;
         // A point level with the eye has no place on the page at all. Clamping is what the
         // report's viewer does, and it keeps a line that reaches the eye plane from flying off
         // to infinity and taking the framing with it.

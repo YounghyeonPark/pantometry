@@ -899,10 +899,9 @@ function drawVolume(v, f){
   var e = p.e, sx = e[3]-e[0], sy = e[4]-e[1], sz = e[5]-e[2];
   if(!(sx > 0 && sy > 0 && sz > 0)){ sx = p.nx; sy = p.ny; sz = p.nz; }
   var m = Math.max(sx, sy, sz), ex = [sx/m, sy/m, sz/m];
-  var ca=Math.cos(cam.az), sa=Math.sin(cam.az), ce=Math.cos(cam.el), se=Math.sin(cam.el);
-  /* Camera basis: right, up, forward. The same angles the bodies view uses, so dragging one
+  /* Camera basis: right, up, forward -- the bodies view's own, from `basis`, so dragging one
      rotates the other and a reader is never looking at two different orientations. */
-  var fwd=[-sa*ce, -se, -ca*ce], right=[ca, 0, -sa], up=[-sa*se, ce, -ca*se];
+  var B=basis(), fwd=B.fwd, right=B.right, up=B.up;
   var eye=[-fwd[0]*cam.dist, -fwd[1]*cam.dist, -fwd[2]*cam.dist];
 
   var img=x.createImageData(VW, VH), d=img.data, aspect=VW/VH, k=0, lit=0;
@@ -1071,12 +1070,20 @@ function drawLayout(v, f){
 }
 
 /* ---- 3D: bodies, depth sorted -------------------------------------------------------------- */
+/* The camera's rows: right, up the screen, and into it. **z is up and the picture is
+   right-handed**, the same rotation as the application's `viewer_core::Camera`: azimuth 0 and
+   elevation 0 look from -y, and a positive elevation is above. Both 3D paths read it from here.
+   They used to carry a copy each, and the two disagreed: the bodies view put y up and drew the
+   mirror image, the volume view put y up and was right-handed, so one report showed a scene
+   from two sides at once. */
+function basis(){
+  var ca=Math.cos(cam.az), sa=Math.sin(cam.az), ce=Math.cos(cam.el), se=Math.sin(cam.el);
+  return {right:[ca, -sa, 0], up:[se*sa, se*ca, ce], fwd:[ce*sa, ce*ca, -se]};
+}
 function project(pt, s, w, h){
   var X=(pt[0]-s.c[0])/s.span, Y=(pt[1]-s.c[1])/s.span, Z=(pt[2]-s.c[2])/s.span;
-  var ca=Math.cos(cam.az), sa=Math.sin(cam.az);
-  var x1=X*ca-Z*sa, z1=X*sa+Z*ca;
-  var ce=Math.cos(cam.el), se=Math.sin(cam.el);
-  var y1=Y*ce-z1*se, z2=Y*se+z1*ce;
+  var B=basis(), r=B.right, u=B.up, f=B.fwd;
+  var x1=r[0]*X+r[1]*Y+r[2]*Z, y1=u[0]*X+u[1]*Y+u[2]*Z, z2=f[0]*X+f[1]*Y+f[2]*Z;
   var d=z2+cam.dist; if(d<0.05)d=0.05;
   var fo=(Math.min(w,h)*0.60)/d;
   return {x:w/2+x1*fo, y:h/2-y1*fo, d:d, s:fo/Math.min(w,h)};
@@ -1406,7 +1413,9 @@ views.filter(function(v){
   v.c.addEventListener("pointermove",function(e){
     if(!drag)return;
     cam.az+=(e.clientX-drag.x)*0.008;
-    cam.el=Math.max(-1.5,Math.min(1.5,cam.el+(e.clientY-drag.y)*0.006));
+    /* Up is built from the angles rather than crossed with a fixed axis, so straight down
+       and straight up are views like any other. */
+    cam.el=Math.max(-Math.PI/2,Math.min(Math.PI/2,cam.el+(e.clientY-drag.y)*0.006));
     drag={x:e.clientX,y:e.clientY}; mark("camera"); render();
   });
   function stop(){
