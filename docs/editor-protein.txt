@@ -1,5 +1,5 @@
 size=1500x950
-texts=114
+texts=117
 elided=2
 cut=0
 overlap=0
@@ -63,6 +63,9 @@ view=738,58 754x604
       82   340    74  temperature
       82   362    68  rigid modes
       82   386    98  mode separation
+     775   452     7  z
+     751   475     7  y
+     802   476     7  x
      308   492    37  Assets
      675   492    38  rescan
      316   524     7  +
@@ -77,7 +80,7 @@ view=738,58 754x604
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     786   578    24  1 nm
+     783   578    24  1 nm
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +

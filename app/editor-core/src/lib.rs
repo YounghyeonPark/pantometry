@@ -1432,8 +1432,9 @@ pub fn bar_value(u: f64, scale: Option<(f64, f64)>) -> f64 {
 /// apart on screen.
 ///
 /// That separation is proportional to how far off the view axis a point is, not to how far away
-/// it is. On a 6x6x6 field of splats it ordered **6,026 of 23,220 pairs backwards — 26%** — so a
-/// quarter of a translucent volume composited in the wrong order, and worst at the centre of the
+/// it is. On a 6x6x6 field of splats it ordered **6,026 of 23,220 pairs backwards — 26%** — at the
+/// camera the app opened on then, and 13% at today's, which puts `z` up the screen rather than
+/// mostly into it. Either way a large share of a translucent volume composited in the wrong order, and worst at the centre of the
 /// screen, which is where the object is. The browser shell sorted by the real depth and was
 /// right; the native one kept its own copy and was not. This is that copy, written once.
 ///

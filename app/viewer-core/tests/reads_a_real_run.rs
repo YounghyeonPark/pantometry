@@ -171,25 +171,29 @@ fn the_projection_behaves_like_one() {
     let o = camera.project([0.0, 0.0, 0.0], &framing, 1.0);
     assert!(o.x.abs() < 1e-12 && o.y.abs() < 1e-12, "{o:?}");
 
-    // Symmetric about it.
-    let up = camera.project([0.0, 0.4, 0.0], &framing, 1.0);
-    let down = camera.project([0.0, -0.4, 0.0], &framing, 1.0);
+    // Symmetric about it. This is the front view, so `z` is up the screen and `y` into it; the
+    // check used `y` for up, which was the camera's convention until it turned out to be the
+    // wrong one, and then the pair it compared both landed on zero and agreed about nothing.
+    let up = camera.project([0.0, 0.0, 0.4], &framing, 1.0);
+    let down = camera.project([0.0, 0.0, -0.4], &framing, 1.0);
+    assert!(up.y > 0.05, "{up:?}");
     assert!((up.y + down.y).abs() < 1e-12, "{up:?} {down:?}");
 
     // Nearer is bigger, which is what perspective is.
-    let near = camera.project([0.0, 0.4, -1.0], &framing, 1.0);
-    let far = camera.project([0.0, 0.4, 1.0], &framing, 1.0);
+    let near = camera.project([0.0, -1.0, 0.4], &framing, 1.0);
+    let far = camera.project([0.0, 1.0, 0.4], &framing, 1.0);
     assert!(near.y > far.y, "near {near:?} far {far:?}");
     assert!(near.depth < far.depth);
 
     // Aspect squeezes x and leaves y, so a wide window does not stretch the subject.
-    let wide = camera.project([0.4, 0.4, 0.0], &framing, 2.0);
-    let square = camera.project([0.4, 0.4, 0.0], &framing, 1.0);
+    let wide = camera.project([0.4, 0.0, 0.4], &framing, 2.0);
+    let square = camera.project([0.4, 0.0, 0.4], &framing, 1.0);
+    assert!(square.x > 0.05, "{square:?}");
     assert!((wide.x * 2.0 - square.x).abs() < 1e-12);
     assert!((wide.y - square.y).abs() < 1e-12);
 
     // A point behind the eye is clamped rather than turned into a huge coordinate.
-    let behind = camera.project([0.0, 0.0, 100.0], &framing, 1.0);
+    let behind = camera.project([0.0, -100.0, 0.0], &framing, 1.0);
     assert!(behind.depth >= 0.05, "{behind:?}");
     assert!(behind.x.is_finite() && behind.y.is_finite());
     assert!(
@@ -278,11 +282,13 @@ fn the_camera_cannot_be_driven_off_the_end() {
     for _ in 0..200 {
         c.turn(0.1, 0.1);
     }
-    assert!(c.elevation <= 1.5, "{c:?}");
+    // Straight up is a view like any other now, and is as far as it goes.
+    let pole = std::f64::consts::FRAC_PI_2;
+    assert!(c.elevation == pole, "{c:?}");
     for _ in 0..200 {
         c.turn(0.0, -0.1);
     }
-    assert!(c.elevation >= -1.5, "{c:?}");
+    assert!(c.elevation == -pole, "{c:?}");
 
     for _ in 0..200 {
         c.zoom(1.2);

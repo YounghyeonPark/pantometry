@@ -5,7 +5,8 @@
 //! ```
 //!
 //! Drag to rotate, scroll to zoom, space to play, left and right to scrub, F to frame each panel in
-//! turn. `--frame-panel NAME` opens framed on one panel, in the window or a snapshot.
+//! turn, 1 to 7 to look from the front, back, left, right, top, bottom or isometrically.
+//! `--frame-panel NAME` opens framed on one panel, in the window or a snapshot.
 //!
 //! ```text
 //! cargo run --release -- run.json --snapshot out.ppm
@@ -181,7 +182,7 @@ pub fn run(args: &[String]) -> i32 {
         run.frames.len()
     );
     println!(
-        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn, C to colour it by its other fields"
+        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn, C to colour it by its other fields, 1-7 to look from the front, back, left, right, top, bottom or isometrically"
     );
 
     // **Which box the camera frames: the whole run, or one panel.** A run of several scales is
@@ -819,6 +820,38 @@ impl App {
             write(&mut lines, &scale_label(nice), sx, sy - row - GAP);
         }
 
+        // **Which way the axes point**, above the scale bar: `x` red, `y` green, `z` blue, from
+        // the camera's own rotation so it cannot disagree with the picture. Back to front.
+        let axes = self.camera.axes();
+        let mut order = [0usize, 1, 2];
+        order.sort_by(|&a, &b| axes[a][2].total_cmp(&axes[b][2]));
+        let (cx, cy, reach) = (-0.94f32 + 0.1 / aspect as f32, -0.52f32, 0.1f32);
+        let colours = [
+            [0.75f32, 0.07, 0.05],
+            [0.08, 0.52, 0.08],
+            [0.06, 0.22, 0.79],
+        ];
+        for i in order {
+            let (dx, dy) = (
+                axes[i][0] as f32 * reach / aspect as f32,
+                axes[i][1] as f32 * reach,
+            );
+            for (x, y) in [(cx, cy), (cx + dx, cy + dy)] {
+                lines.push(Vertex {
+                    position: [x, y, NEAR],
+                    colour: colours[i],
+                });
+            }
+            let label = ["X", "Y", "Z"][i];
+            let half = crate::glyphs::width(label) * em / aspect as f32 * 0.5;
+            write(
+                &mut lines,
+                label,
+                cx + dx * 1.3 - half,
+                cy + dy * 1.3 - row * 0.5,
+            );
+        }
+
         // The time, top left, because a frame index is not one.
         let t = self.run.frames.get(self.frame).map_or(0.0, |f| f.t);
         write(
@@ -1351,6 +1384,28 @@ impl ApplicationHandler for App {
                         }
                         None => println!("  {} has no other field to colour it by", self.panel),
                     },
+                    // The standard views, on the digits in the editor's View-menu order.
+                    PhysicalKey::Code(
+                        code @ (KeyCode::Digit1
+                        | KeyCode::Digit2
+                        | KeyCode::Digit3
+                        | KeyCode::Digit4
+                        | KeyCode::Digit5
+                        | KeyCode::Digit6
+                        | KeyCode::Digit7),
+                    ) => {
+                        let view = viewer_core::StandardView::ALL[match code {
+                            KeyCode::Digit1 => 0,
+                            KeyCode::Digit2 => 1,
+                            KeyCode::Digit3 => 2,
+                            KeyCode::Digit4 => 3,
+                            KeyCode::Digit5 => 4,
+                            KeyCode::Digit6 => 5,
+                            _ => 6,
+                        }];
+                        self.camera.look(view);
+                        println!("  looking from the {}", view.name().to_lowercase());
+                    }
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => {}
                 }

@@ -87,33 +87,38 @@ fn the_splat_order_is_the_camera_s_depth_and_the_old_proxy_was_not() {
         .map(|p| old_proxy(&cam, &frame, aspect, *p))
         .collect();
     let (wrong, total) = disagreements(&truth, &proxy);
-    // 6,026 of 23,220 — 25.9% — at `Camera::default()`. A *lower* bound rather than the exact
-    // count, so a change to the default view does not fail this: the point is that the proxy was
-    // badly wrong, and if it ever measures as correct this test has stopped measuring anything.
+    // 3,041 of 23,220 — 13.1% — at `Camera::default()`. It was 6,026, 25.9%, until the camera
+    // stopped drawing a mirror image with `y` up: the proxy steps along world `z`, which was then
+    // mostly into the screen and is now up it, so the same arithmetic is wrong less often at the
+    // view the app opens on. The bound was 20% and a lower bound for exactly this reason, and a
+    // change to the default view failed it anyway; it is 10% now, which 13.1% clears and a
+    // correct ordering — 0% — does not come near. The point is that the proxy was badly wrong,
+    // and if it ever measures as correct this test has stopped measuring anything.
     assert!(
-        wrong * 100 / total >= 20,
+        wrong * 100 / total >= 10,
         "the proxy disagreed on only {wrong} of {total} pairs; if it has become correct this \
          test has stopped measuring anything"
     );
 
-    // The failure is worst where the object is. A point near the view axis has almost no screen
-    // motion to measure, so its recovered depth is enormous and it paints first whatever its
-    // real depth: two points on the axis at different depths are ordered by the proxy's noise.
-    let near_axis = [0.0, 0.0, -0.45];
-    let far_axis = [0.0, 0.0, 0.45];
+    // **What this checked next was a property of the old camera, and is not asserted.** It put
+    // two points at `z = ∓0.45`, called them near and far on the view axis, and held that the
+    // proxy collapsed on both. Under a camera that drew `z` mostly into the screen that was a
+    // picture of the failure: a step along `z` there barely moves on screen. Under one that draws
+    // `z` up the screen the two points are not on the view axis, the nearer one is `z = +0.45`,
+    // and a step along `z` moves as far as a step along anything else — the check failed on its
+    // own premise, `2.675` then `2.325`. The 13.1% above is the measurement of the proxy at the
+    // view the app opens on; what it got wrong at the old one is in `far_to_near`'s history.
+    let ray = cam.ray(0.0, 0.0, &frame, aspect);
+    let on_axis = |t: f64| {
+        let c = frame.centre;
+        let d = ray.direction;
+        [c[0] + t * d[0], c[1] + t * d[1], c[2] + t * d[2]]
+    };
     let (dn, df) = (
-        cam.project(near_axis, &frame, aspect).depth,
-        cam.project(far_axis, &frame, aspect).depth,
-    );
-    let (pn, pf) = (
-        old_proxy(&cam, &frame, aspect, near_axis),
-        old_proxy(&cam, &frame, aspect, far_axis),
+        cam.project(on_axis(-0.45), &frame, aspect).depth,
+        cam.project(on_axis(0.45), &frame, aspect).depth,
     );
     assert!(dn < df, "the second point is further: {dn} then {df}");
-    assert!(
-        pn > 1e3 && pf > 1e3,
-        "both axis points should have collapsed under the proxy: {pn}, {pf}"
-    );
 }
 
 /// A `NaN` depth does not take the paint loop down with it.

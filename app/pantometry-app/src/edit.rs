@@ -310,6 +310,13 @@ pub struct Dump {
     /// Sweep this, `NAME=5,10,20`, in the sweep window, run before the frame is built — the
     /// window's own sweep, synchronously, as `ran` is the run button's.
     pub sweep: Option<String>,
+    /// Look from this azimuth and elevation, in radians, before the first frame — so before the
+    /// view is fitted, as a scene opened and then turned would be after Fit view.
+    ///
+    /// For a test that needs a face the opening view does not show: the module's cooled face is
+    /// its bottom, and the view every scene opens on is from above since the camera stopped
+    /// drawing a mirror image with `y` up.
+    pub camera: Option<(f64, f64)>,
 }
 
 /// One frame of the editor's interface, as text: every string it drew and where.
@@ -357,10 +364,18 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         select,
         results,
         sweep,
+        camera,
     } = asked;
     // The same two doors the window opens by, so what this reports is what a person would see.
     let mut app = App::launch(path);
     app.dumping = true;
+    if let Some((azimuth, elevation)) = camera {
+        app.camera.azimuth = azimuth;
+        // Clamped only by the width of an `f32`: the flag reads one, and `π/2` as an `f32` is
+        // 4e-8 past the `f64` one, which would turn the view upside down by that much.
+        app.camera.elevation =
+            elevation.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+    }
     // And the third, which a window reaches by clicking New project. Without it the chooser is
     // the one screen this hook cannot see, which is the position the whole editor was in.
     if let Some(ticked) = choosing {
@@ -2253,6 +2268,20 @@ impl App {
                         self.frame_selection();
                         ui.close();
                     }
+                    // **Where the eye is, by name.** A drag reaches any of these only by luck, and
+                    // a front or a top view is the one a drawing is read in. The keys are the
+                    // digits in this order, because a numeric keypad is not on every keyboard.
+                    ui.separator();
+                    ui.label("Look from");
+                    for (i, view) in viewer_core::StandardView::ALL.into_iter().enumerate() {
+                        if ui
+                            .add(egui::Button::new(view.name()).shortcut_text(format!("{}", i + 1)))
+                            .clicked()
+                        {
+                            self.look(view);
+                            ui.close();
+                        }
+                    }
                 });
                 // Adding and removing a domain, which used to mean typing an object into the
                 // text pane from memory. The list is `pantometry-world`'s, so a twentieth domain
@@ -2494,6 +2523,24 @@ impl App {
                     None
                 }
             });
+            // The standard views, on the digits in the View menu's order.
+            let view = ctx.input(|i| {
+                const KEYS: [egui::Key; 7] = [
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                    egui::Key::Num7,
+                ];
+                KEYS.iter()
+                    .position(|k| i.key_pressed(*k))
+                    .map(|n| viewer_core::StandardView::ALL[n])
+            });
+            if let Some(view) = view {
+                self.look(view);
+            }
             if let Some(g) = wanted {
                 if self.gizmo != g {
                     self.gizmo = g;
@@ -3051,6 +3098,15 @@ impl App {
             // Kept held: the scene still has its files, and says why the disk does not.
             Err(e) => self.status = format!("{}; {e}", self.status),
         }
+    }
+
+    /// Look from a standard direction, keeping the framing and the zoom — what a drag keeps.
+    ///
+    /// Not refitted, because a refit is to the whole world and would throw away a framing held on
+    /// the selection; Fit view is one key away when a view leaves the subject too big or small.
+    fn look(&mut self, view: viewer_core::StandardView) {
+        self.camera.look(view);
+        self.status = format!("looking from the {}", view.name().to_lowercase());
     }
 
     /// Put the camera on the selection's box, if it has one.
@@ -5944,6 +6000,15 @@ impl App {
             }
         }
 
+        // Which way the axes point, in the stage's bottom-left corner and over the model, so the
+        // model cannot hide the one thing that says which way it is facing. Under the readouts.
+        axis_triad(
+            &painter,
+            egui::pos2(rect.left() + 40.0, rect.bottom() - 40.0),
+            &self.camera,
+            ui.visuals().weak_text_color(),
+        );
+
         // And what the cursor is over, if anything. A click on it selects.
         //
         // **Not while a handle is held.** A drag that ends on empty space reads as a click to
@@ -6210,6 +6275,42 @@ fn scale_bar(
         egui::FontId::monospace(10.0),
         colour,
     );
+}
+
+/// Which way the world's axes point: `x` red, `y` green, `z` blue, the order every CAD tool uses.
+///
+/// Drawn from [`viewer_core::Camera::axes`], which is the picture's own rotation, so the triad
+/// cannot disagree with the model about which way is up. Back to front, so an axis pointing at the
+/// eye is drawn over the other two; an axis pointing straight at the eye or away has no length on
+/// the screen and keeps its letter at the centre, which is what it would look like.
+fn axis_triad(
+    painter: &egui::Painter,
+    centre: egui::Pos2,
+    camera: &viewer_core::Camera,
+    ink: egui::Color32,
+) {
+    const LENGTH: f32 = 28.0;
+    let colours = [
+        egui::Color32::from_rgb(220, 70, 60),
+        egui::Color32::from_rgb(80, 190, 80),
+        egui::Color32::from_rgb(70, 130, 230),
+    ];
+    let axes = camera.axes();
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| axes[a][2].total_cmp(&axes[b][2]));
+    painter.circle_filled(centre, 2.0, ink);
+    for i in order {
+        let tip = centre + egui::vec2(axes[i][0] as f32, -(axes[i][1] as f32)) * LENGTH;
+        painter.line_segment([centre, tip], egui::Stroke::new(2.0_f32, colours[i]));
+        let label = centre + egui::vec2(axes[i][0] as f32, -(axes[i][1] as f32)) * (LENGTH + 8.0);
+        painter.text(
+            label,
+            egui::Align2::CENTER_CENTER,
+            ["x", "y", "z"][i],
+            egui::FontId::monospace(11.0),
+            colours[i],
+        );
+    }
 }
 
 /// A length in metres, on the unit an engineer would say it in.

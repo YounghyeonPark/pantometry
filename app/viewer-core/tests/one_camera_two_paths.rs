@@ -25,7 +25,16 @@ fn apply(m: &[f32; 16], p: [f32; 3]) -> [f64; 4] {
 /// A spread of cameras and framings, so agreement is not an accident of one arrangement.
 fn cases() -> Vec<(Camera, Framing, f64)> {
     let mut out = Vec::new();
-    for (az, el) in [(0.0, 0.0), (0.7, 0.4), (-2.1, -1.3), (3.0, 1.49)] {
+    // The last two are straight down and straight up, which the elevation can now reach.
+    let poles = std::f64::consts::FRAC_PI_2;
+    for (az, el) in [
+        (0.0, 0.0),
+        (0.7, 0.4),
+        (-2.1, -1.3),
+        (3.0, 1.49),
+        (0.3, poles),
+        (-1.1, -poles),
+    ] {
         for distance in [1.2, 2.5, 9.0] {
             for scale in [0.5, 1.0, 4.0] {
                 for (centre, span) in [

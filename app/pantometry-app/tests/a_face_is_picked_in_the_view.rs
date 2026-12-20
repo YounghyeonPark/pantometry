@@ -169,9 +169,20 @@ fn cell_of(what: &str) -> (String, [usize; 2]) {
 /// name is clicked in turn with the module's cooled face selected; the file then says that face
 /// and the area 1.44 cm², and the scene still builds. Clicking the face it already has says so and
 /// writes nothing.
+///
+/// **From below**, because the cooled face is the module's bottom. The view every scene opens on
+/// showed it while the camera drew a mirror image with `y` up, which in a scene whose `z` is up
+/// put the eye under the model; it is above now, and this test's branch for the face the entry
+/// already has stopped being reachable from the opening view. The same azimuth, the elevation
+/// reflected.
 #[test]
 fn a_click_on_a_named_face_writes_that_face() {
-    let picking = ["--select", "/domains/module/cooling/0"];
+    let picking = [
+        "--select",
+        "/domains/module/cooling/0",
+        "--camera",
+        "0.7,-0.4",
+    ];
     let d = dump(&picking);
     let names = face_names(&d);
     assert!(

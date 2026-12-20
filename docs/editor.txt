@@ -1,5 +1,5 @@
 size=1500x950
-texts=130
+texts=133
 elided=2
 cut=0
 overlap=0
@@ -59,17 +59,20 @@ view=738,58 754x604
      308   312    40  frames
      463   312    15  13
       66   316    23  Run
+    1196   334    21  max
      308   336   133  conservation tolerance
      459   336    58  1.0000e-8
       70   340    43  bracket
      261   341    30  Field
       66   362    53  Readings
       78   386    43  bracket
-     920   386    40  bracket
-    1152   390    21  max
       82   408    28  peak
       82   432    32  mean
+     775   452     7  z
       82   454    42  coldest
+     992   470    40  bracket
+     751   475     7  y
+     802   476     7  x
       82   478    54  absorbed
      308   492    37  Assets
      675   492    38  rescan
@@ -87,7 +90,7 @@ view=738,58 754x604
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     793   578    30  20 mm
+     801   578    30  20 mm
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +

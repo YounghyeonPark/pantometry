@@ -465,7 +465,8 @@ ok('and a name outside it is refused',
     'stress regions 3/cells']), JSON.stringify(checked.places));
 
   const COOLING = '/domains/module/cooling/0';
-  const cam = { azimuth: 0.7, elevation: 0.4, distance: 2.5, scale: 1, aspect: 1.6 };
+  // From below: z is up, so the cooled face z-min faces only an eye under the module.
+  const cam = { azimuth: 0.7, elevation: -0.4, distance: 2.5, scale: 1, aspect: 1.6 };
   const painted = call(w.pantometry_draw, JSON.stringify({ ...cam, fit: true, aim: COOLING }));
   Object.assign(cam, painted.camera);
   const aim = painted.aim || {};

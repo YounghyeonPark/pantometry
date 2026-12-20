@@ -177,6 +177,14 @@ The viewport draws every placed extent as a wireframe, live from the text before
 frames — and **Verify** runs the battery from `pantometry-world verify` and shows the report the
 CLI prints, with the findings count in the window title. Drag to rotate, scroll to zoom.
 
+**`z` is up, and the picture is right-handed.** **View → Look from** has the front, back, left,
+right, top, bottom and isometric views, on the keys 1 to 7, and a triad in the viewport's corner
+draws `x` red, `y` green and `z` blue from the camera's own rotation. The camera drew a mirror
+image with `y` up until the triad was written. A scene's gravity pulls along `−z`, so at the angles
+every scene opens on, a falling ball moved up the screen. `which_way_is_up` holds the
+projection, and `the_view_looks_from_where_it_is_told` holds the menu and the triad through
+`--ui-dump`.
+
 **View → Frame selection** (and **frame this** in the inspector) re-frames the viewport on the
 selection: its box becomes the framing every projection, handle, label, probe, shaded mesh and the
 scale bar share, so nothing moves relative to anything else and what is far from it goes off

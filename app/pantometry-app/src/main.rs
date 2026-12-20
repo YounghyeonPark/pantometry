@@ -137,7 +137,7 @@ const DUMP_USAGE: &str = concat!(
     "usage: pantometry --ui-dump [scene.json] [--width W] [--height H] [--new [kind,kind]]",
     " [--open AREA] [--custom] [--click X,Y]... [--drag X0,Y0,X1,Y1]... [--ran] [--iso]",
     " [--solo] [--run-after-clicks] [--source] [--select PATH] [--results TAB]",
-    " [--shift-drag X0,Y0,X1,Y1]... [--hover X,Y] [--sweep NAME=VALUES]"
+    " [--shift-drag X0,Y0,X1,Y1]... [--hover X,Y] [--sweep NAME=VALUES] [--camera AZ,EL]"
 );
 
 /// **`--ui-dump`'s arguments, every one accounted for.**
@@ -176,6 +176,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
         select: None,
         results: None,
         sweep: None,
+        camera: None,
     };
     // A flag that sets one value is refused the second time, rather than one of the two winning.
     let mut once: Vec<&str> = Vec::new();
@@ -185,7 +186,14 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
         let said = rest.get(i + 1).map(String::as_str);
         if matches!(
             a,
-            "--width" | "--height" | "--open" | "--new" | "--select" | "--results" | "--sweep"
+            "--width"
+                | "--height"
+                | "--open"
+                | "--new"
+                | "--select"
+                | "--results"
+                | "--sweep"
+                | "--camera"
         ) {
             if once.contains(&a) {
                 return Err(format!("{a} was given twice"));
@@ -356,6 +364,28 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
                     None => {
                         return Err(format!(
                             "--sweep takes NAME=5,10,20; got {}",
+                            said.unwrap_or("nothing")
+                        ))
+                    }
+                }
+                took = 2;
+            }
+            // **The camera's two angles, in radians**: azimuth, then an elevation no further than
+            // straight up or down, which is as far as a drag can take it. One outside that is
+            // refused rather than clamped, because a clamped view is a view nobody asked for.
+            "--camera" => {
+                match said.and_then(numbers).as_deref() {
+                    Some(&[az, el])
+                        if az.is_finite()
+                            && (-std::f32::consts::FRAC_PI_2..=std::f32::consts::FRAC_PI_2)
+                                .contains(&el) =>
+                    {
+                        asked.camera = Some((f64::from(az), f64::from(el)))
+                    }
+                    _ => {
+                        return Err(format!(
+                            "--camera takes azimuth,elevation in radians, the elevation within \
+                             a right angle of level; got {}",
                             said.unwrap_or("nothing")
                         ))
                     }

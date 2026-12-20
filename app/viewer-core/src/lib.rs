@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 use serde::Deserialize;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Where a panel's own coordinates sit in the world.
 ///
@@ -811,11 +812,27 @@ impl Run {
 }
 
 /// Where the eye is, in orbit around what it is looking at.
+///
+/// # Which way is up
+///
+/// **`+z`, and the picture is right-handed.** A scene's gravity pulls along `−z` and its turns are
+/// right-handed, so a camera has to put `z` up the screen and show `x`, `y`, `z` as a right-handed
+/// set. This one used to do neither: it put `y` up and `z` into the screen, so `right × up` pointed
+/// *away* from the eye and every picture was a mirror image, and at the angles every scene opens on
+/// a ball falling along `−z` moved **up** the screen — the screen's up direction had a `z`
+/// component of `−0.30`. `the_picture_is_right_handed_with_z_up` holds both now.
+///
+/// The eye sits at `(−cos e sin a, −cos e cos a, sin e)` from the pivot, `a` the azimuth and `e`
+/// the elevation: azimuth zero and elevation zero is the front view, from `−y` with `x` to the
+/// right, and a positive elevation is above. Every [`StandardView`] is one pair of angles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    /// Azimuth, radians.
+    /// Azimuth, radians. Growing it moves the eye towards `−x`, so a drag to the right turns the
+    /// subject to the right.
     pub azimuth: f64,
-    /// Elevation, radians, clamped to just under a right angle so the up vector never degenerates.
+    /// Elevation, radians, at most a right angle either way: straight down and straight up are
+    /// views like any other, because the up direction is built from the angles and not from a
+    /// cross product with a fixed world axis that would vanish there.
     pub elevation: f64,
     /// Distance, in units of the framed box's longest side. This is how strong the perspective
     /// is; it is **not** the knob for how big the subject looks — see [`Camera::fit`].
@@ -826,8 +843,12 @@ pub struct Camera {
 }
 
 impl Default for Camera {
-    /// Three-quarter view from slightly above — the same angles the HTML report opens at, so a
-    /// reader moving between the two is not re-orienting.
+    /// Three-quarter view from slightly above, front and left: the eye along `(−0.59, −0.70, 0.39)`.
+    ///
+    /// The same two numbers the HTML report opens at, so a reader moving between the two is not
+    /// re-orienting — once the report draws them through this rotation. Its own copy, in
+    /// `pantometry-view`, is still the mirror image with `y` up, and puts the eye below; that is
+    /// the library's to change, and is changed after this.
     fn default() -> Camera {
         Camera {
             azimuth: 0.7,
@@ -839,10 +860,29 @@ impl Default for Camera {
 }
 
 impl Camera {
-    /// Turn by a drag, in radians. Elevation is clamped; azimuth wraps.
+    /// Turn by a drag, in radians. Elevation is clamped to straight up and straight down;
+    /// azimuth wraps.
     pub fn turn(&mut self, d_az: f64, d_el: f64) {
         self.azimuth += d_az;
-        self.elevation = (self.elevation + d_el).clamp(-1.5, 1.5);
+        self.elevation = (self.elevation + d_el).clamp(-FRAC_PI_2, FRAC_PI_2);
+    }
+
+    /// Look from one of the standard directions, keeping the distance and the focal length.
+    pub fn look(&mut self, view: StandardView) {
+        let (azimuth, elevation) = view.angles();
+        self.azimuth = azimuth;
+        self.elevation = elevation;
+    }
+
+    /// Where each world axis points on the screen, for an axis triad: `x`, `y`, `z` in turn, each
+    /// as `[right, up, towards the eye]`, a unit vector.
+    ///
+    /// Without perspective, because a triad says which way the axes go and not where anything is;
+    /// drawn with perspective it would lean differently in each corner of the window. The third
+    /// component orders the three: the axis pointing furthest towards the eye is drawn last.
+    pub fn axes(&self) -> [[f64; 3]; 3] {
+        let r = self.rotation();
+        [0, 1, 2].map(|i| [r[0][i], r[1][i], -r[2][i]])
     }
 
     /// Zoom by a scroll. Bounded, so a viewer cannot be scrolled inside the subject or into
@@ -892,13 +932,18 @@ impl Camera {
     /// **Written once** because two things need it: [`Camera::project`], which a 2D painter uses a
     /// point at a time, and [`Camera::matrix`], which a GPU uses for every vertex at once. A camera
     /// with two ideas of which way is up puts the labels somewhere the geometry is not.
+    ///
+    /// The rows are the screen's right, its up, and the direction from the eye into the screen,
+    /// and `right × up` is the direction *towards* the eye, which is what makes the picture
+    /// right-handed. Up has a `cos e` along `z`, so it is `+z` whenever the eye is not straight
+    /// above or below, and there it is the horizontal direction the eye was facing.
     fn rotation(&self) -> [[f64; 3]; 3] {
         let (ca, sa) = (self.azimuth.cos(), self.azimuth.sin());
         let (ce, se) = (self.elevation.cos(), self.elevation.sin());
         [
-            [ca, 0.0, -sa],
-            [-sa * se, ce, -ca * se],
-            [sa * ce, se, ca * ce],
+            [ca, -sa, 0.0],
+            [se * sa, se * ca, ce],
+            [ce * sa, ce * ca, -se],
         ]
     }
 
@@ -1085,6 +1130,71 @@ impl Camera {
         }
         let per = (b.x - a.x) / probe;
         (per.is_finite() && per > 0.0).then_some(per)
+    }
+}
+
+/// The seven directions a CAD tool offers to look from, as [`Camera::look`] takes them.
+///
+/// Named for where the **eye** is, the way a drawing's views are: the front view is from `−y`
+/// with `x` to the right and `z` up, the top view from `+z` with `x` to the right and `y` up, and
+/// the isometric view from `(1, −1, 1)`, front, right and above at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardView {
+    /// From `−y`: `x` right, `z` up.
+    Front,
+    /// From `+y`: `−x` right, `z` up.
+    Back,
+    /// From `−x`: `−y` right, `z` up.
+    Left,
+    /// From `+x`: `y` right, `z` up.
+    Right,
+    /// From `+z`: `x` right, `y` up.
+    Top,
+    /// From `−z`: `x` right, `−y` up.
+    Bottom,
+    /// From `(1, −1, 1)`: the three axes drawn at equal length.
+    Isometric,
+}
+
+impl StandardView {
+    /// All seven, in the order a toolbar would show them.
+    pub const ALL: [StandardView; 7] = [
+        StandardView::Front,
+        StandardView::Back,
+        StandardView::Left,
+        StandardView::Right,
+        StandardView::Top,
+        StandardView::Bottom,
+        StandardView::Isometric,
+    ];
+
+    /// A short name for a button.
+    pub fn name(self) -> &'static str {
+        match self {
+            StandardView::Front => "Front",
+            StandardView::Back => "Back",
+            StandardView::Left => "Left",
+            StandardView::Right => "Right",
+            StandardView::Top => "Top",
+            StandardView::Bottom => "Bottom",
+            StandardView::Isometric => "Iso",
+        }
+    }
+
+    /// Azimuth and elevation, in radians.
+    ///
+    /// The isometric elevation is `atan(1/√2)`, the angle a cube's diagonal makes with its base,
+    /// written as `asin(1/√3)`: the eye is along `(1, −1, 1)`, whose `z` share is `1/√3`.
+    pub fn angles(self) -> (f64, f64) {
+        match self {
+            StandardView::Front => (0.0, 0.0),
+            StandardView::Back => (PI, 0.0),
+            StandardView::Left => (FRAC_PI_2, 0.0),
+            StandardView::Right => (-FRAC_PI_2, 0.0),
+            StandardView::Top => (0.0, FRAC_PI_2),
+            StandardView::Bottom => (0.0, -FRAC_PI_2),
+            StandardView::Isometric => (-FRAC_PI_4, (1.0 / 3.0f64.sqrt()).asin()),
+        }
     }
 }
 
