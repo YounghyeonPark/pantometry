@@ -137,7 +137,8 @@ const DUMP_USAGE: &str = concat!(
     "usage: pantometry --ui-dump [scene.json] [--width W] [--height H] [--new [kind,kind]]",
     " [--open AREA] [--custom] [--click X,Y]... [--drag X0,Y0,X1,Y1]... [--ran] [--iso]",
     " [--solo] [--run-after-clicks] [--source] [--select PATH] [--results TAB]",
-    " [--shift-drag X0,Y0,X1,Y1]... [--hover X,Y] [--sweep NAME=VALUES] [--camera AZ,EL]"
+    " [--shift-drag X0,Y0,X1,Y1]... [--hover X,Y] [--sweep NAME=VALUES] [--camera AZ,EL]",
+    " [--section [-]AXIS,MM]"
 );
 
 /// **`--ui-dump`'s arguments, every one accounted for.**
@@ -177,6 +178,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
         results: None,
         sweep: None,
         camera: None,
+        section: None,
     };
     // A flag that sets one value is refused the second time, rather than one of the two winning.
     let mut once: Vec<&str> = Vec::new();
@@ -194,6 +196,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
                 | "--results"
                 | "--sweep"
                 | "--camera"
+                | "--section"
         ) {
             if once.contains(&a) {
                 return Err(format!("{a} was given twice"));
@@ -390,6 +393,18 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
                         ))
                     }
                 }
+                took = 2;
+            }
+            // **A section plane**: `z,6` cuts away what is above `z = 6 mm`, `-z,6` what is below.
+            // Refused when it does not read, because an uncut picture is what a typo would draw.
+            "--section" => {
+                let Some(s) = said.and_then(edit::section_from) else {
+                    let got = said.unwrap_or("nothing");
+                    return Err(format!(
+                        "--section takes an axis and millimetres, such as z,6 or -x,2.5; got {got}"
+                    ));
+                };
+                asked.section = Some(s);
                 took = 2;
             }
             _ if i == 0 && !a.starts_with('-') => asked.path = Some(a.to_string()),

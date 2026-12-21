@@ -185,6 +185,15 @@ every scene opens on, a falling ball moved up the screen. `which_way_is_up` hold
 projection, and `the_view_looks_from_where_it_is_told` holds the menu and the triad through
 `--ui-dump`.
 
+**View → Section** cuts away one side of a plane normal to `x`, `y` or `z`, through the middle of
+the scene. The slider on the strip under the stage moves it, in millimetres, and the strip says
+which side is gone. The shaded pass cuts per fragment. A field's cut face is filled with the field
+by `editor_core::field_cap`, because a field is drawn as the boundary of its cells and a section
+through that alone shows the inside of an empty box. `a_section_shows_the_field` holds the cut face
+against cross-sections, including `a·b/cos θ` through a turned box, and `a_section_cuts_the_picture`
+counts the cell faces `--ui-dump` reads. `pantometry edit scene.json --run --section z,4.5` opens
+the window already cut. A click on the model can still pick a face that is cut away.
+
 **View → Frame selection** (and **frame this** in the inspector) re-frames the viewport on the
 selection: its box becomes the framing every projection, handle, label, probe, shaded mesh and the
 scale bar share, so nothing moves relative to anything else and what is far from it goes off

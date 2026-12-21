@@ -1297,6 +1297,192 @@ pub fn field_shell(
     out
 }
 
+/// The face a section plane cuts through a field, coloured by the field: what a cut shows.
+///
+/// [`field_shell`] draws the boundary of the cells that hold a value, so a section through it
+/// shows the inside of an empty box — the shell's far walls, and nothing of the field the walls
+/// enclose. This is the field on the plane, so the hot spot at the middle of a block is where the
+/// cut is looked at.
+///
+/// **The cells are [`field_shell`]'s.** Each sample owns the box `field_surface` draws for it:
+/// its place in the sampled box, half a spacing either side, clipped to that box. Every one the
+/// plane passes through contributes its exact cross-section — a polygon of three to six corners,
+/// found from where the plane crosses the box's twelve edges — in that sample's colour. So the cut
+/// face meets the shell's walls where they are, and a box that is placed or turned is cut through
+/// its own cells, because the plane is crossed in the cube the cells are laid out in.
+///
+/// A cell the plane only touches on its removed side is not drawn, and one it touches on its kept
+/// face is, so a plane on the boundary between two layers draws that boundary once. The polygons
+/// are moved a millionth of the box toward the kept side, because a face exactly on the plane is
+/// on it only to the shader's `f32` and would be half discarded.
+///
+/// No stride: a cut through `n³` samples has `n²` cells on it, which is the budget the shell's
+/// stride was invented to keep a whole surface inside.
+pub fn field_cap(
+    corners: &[[f64; 3]; 8],
+    counts: (usize, usize, usize),
+    lattice: viewer_core::Lattice,
+    values: &[f64],
+    unit: &str,
+    scale: Option<(f64, f64)>,
+    section: &viewer_core::Section,
+) -> Shelled {
+    let colouring = Colouring::of(unit, values, scale);
+    let mut out = Shelled {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        colours: Vec::new(),
+        source: Vec::new(),
+        indices: Vec::new(),
+        stride: 1,
+        note: colouring.note(1),
+        physical: colouring.physical(),
+        signed: colouring.signed(),
+    };
+    let (nx, ny, nz) = counts;
+    if nx == 0 || ny == 0 || nz == 0 || values.len() < nx * ny * nz {
+        return out;
+    }
+    // Where the samples sit in the unit cube, as `field_shell` hands it to `field_surface`.
+    let sampled = pantometry::view::mesh::sampled_box(
+        counts,
+        [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        match lattice {
+            viewer_core::Lattice::Nodal => pantometry::scene::Lattice::Nodal,
+            viewer_core::Lattice::Centred => pantometry::scene::Lattice::Centred,
+        },
+    );
+    let n = [nx, ny, nz];
+    // One sample's box along one axis, `field_surface`'s arithmetic: its place, half a spacing
+    // either side, clipped to the sampled box; a single sample gets a sliver about the middle.
+    let cell = |a: usize, i: usize| -> (f64, f64) {
+        let (lo, hi) = (sampled[a], sampled[a + 3]);
+        if n[a] > 1 {
+            let size = hi - lo;
+            let at = lo + size * i as f64 / (n[a] - 1) as f64;
+            let half = 0.5 * size / (n[a] - 1) as f64;
+            ((at - half).max(lo.min(hi)), (at + half).min(lo.max(hi)))
+        } else {
+            (lo + 0.5 * (hi - lo) - 1e-3, lo + 0.5 * (hi - lo) + 1e-3)
+        }
+    };
+
+    // The box: corner 0 and the three edge vectors, as `field_shell` reads them.
+    let o = corners[0];
+    let edge = |c: [f64; 3]| [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+    let e = [edge(corners[1]), edge(corners[2]), edge(corners[4])];
+    let world = |u: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|k| o[k] + e[0][k] * u[0] + e[1][k] * u[1] + e[2][k] * u[2])
+    };
+    // Signed distance past the plane, positive on the side that is removed. Affine in the cube's
+    // coordinates, so a cell's nearest and furthest corners are found one axis at a time.
+    let a = section.axis.min(2);
+    let sign = if section.above { 1.0 } else { -1.0 };
+    let d0 = sign * (o[a] - section.at);
+    let g = [sign * e[0][a], sign * e[1][a], sign * e[2][a]];
+    let past = |u: [f64; 3]| d0 + g[0] * u[0] + g[1] * u[1] + g[2] * u[2];
+    let diagonal = (0..3)
+        .map(|k| {
+            let s = e[0][k] + e[1][k] + e[2][k];
+            s * s
+        })
+        .sum::<f64>()
+        .sqrt();
+    let nudge = 1e-6 * diagonal;
+    let mut normal = [0.0f32; 3];
+    normal[a] = sign as f32;
+    // The two world axes the plane spans, for ordering a polygon's corners around its middle.
+    let (p, q) = ((a + 1) % 3, (a + 2) % 3);
+
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let index = i + nx * (j + ny * k);
+                let value = values[index];
+                if !value.is_finite() {
+                    continue;
+                }
+                let span = [cell(0, i), cell(1, j), cell(2, k)];
+                let (mut lo, mut hi) = (d0, d0);
+                for axis in 0..3 {
+                    let (x, y) = (g[axis] * span[axis].0, g[axis] * span[axis].1);
+                    lo += x.min(y);
+                    hi += x.max(y);
+                }
+                // Through it, or on its kept face — see above.
+                if !(lo < 0.0 && hi >= 0.0) {
+                    continue;
+                }
+                let corner = |bits: usize| -> [f64; 3] {
+                    std::array::from_fn(|axis| {
+                        if bits >> axis & 1 == 1 {
+                            span[axis].1
+                        } else {
+                            span[axis].0
+                        }
+                    })
+                };
+                let mut ring: Vec<[f64; 3]> = Vec::with_capacity(6);
+                for from in 0..8usize {
+                    for axis in 0..3 {
+                        let to = from | 1 << axis;
+                        if to == from {
+                            continue;
+                        }
+                        let (u, w) = (corner(from), corner(to));
+                        let (du, dw) = (past(u), past(w));
+                        // A corner on the plane is a corner of the polygon, once; an edge that
+                        // crosses it contributes where it crosses.
+                        let hit = if du == 0.0 {
+                            Some(u)
+                        } else if dw == 0.0 {
+                            Some(w)
+                        } else if (du < 0.0) != (dw < 0.0) {
+                            let t = du / (du - dw);
+                            Some(std::array::from_fn(|c| u[c] + t * (w[c] - u[c])))
+                        } else {
+                            None
+                        };
+                        if let Some(h) = hit {
+                            let at = world(h);
+                            if !ring
+                                .iter()
+                                .any(|r| (0..3).all(|c| (r[c] - at[c]).abs() <= 1e-12 * diagonal))
+                            {
+                                ring.push(at);
+                            }
+                        }
+                    }
+                }
+                if ring.len() < 3 {
+                    continue;
+                }
+                let mid: [f64; 3] = std::array::from_fn(|c| {
+                    ring.iter().map(|r| r[c]).sum::<f64>() / ring.len() as f64
+                });
+                ring.sort_by(|x, y| {
+                    let ax = (x[q] - mid[q]).atan2(x[p] - mid[p]);
+                    let ay = (y[q] - mid[q]).atan2(y[p] - mid[p]);
+                    ax.total_cmp(&ay)
+                });
+                let first = out.positions.len() as u32;
+                let colour = colouring.linear(value);
+                for mut r in ring.iter().copied() {
+                    r[a] -= sign * nudge;
+                    out.positions.push(r);
+                    out.normals.push(normal);
+                    out.colours.push(colour);
+                    out.source.push(index as u32);
+                }
+                for t in 1..ring.len() as u32 - 1 {
+                    out.indices.extend([first, first + t, first + t + 1]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The most surface vertices one field offers the cursor.
 ///
 /// A readout has to walk its candidates, and a 128 cubed boundary is 200 000 faces and 800 000

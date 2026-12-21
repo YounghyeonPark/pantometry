@@ -84,6 +84,7 @@ fn open(passed: &[String]) -> eframe::Result {
     let mut run_at_once = false;
     let mut tab = None;
     let mut select: Option<String> = None;
+    let mut section: Option<viewer_core::Section> = None;
     let mut args = passed.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -123,10 +124,26 @@ fn open(passed: &[String]) -> eframe::Result {
                     std::process::exit(2);
                 }
             },
+            "--section" if section.is_some() => {
+                eprintln!("pantometry edit: --section was given twice");
+                std::process::exit(2);
+            }
+            // Opens cut, which is how the shaded pass's cut is looked at without a hand on the
+            // menu: with `PANTOMETRY_VIEWPORT_SHOT`, the pixels the pass wrote.
+            "--section" => match args.next().and_then(|w| section_from(w)) {
+                Some(s) => section = Some(s),
+                None => {
+                    eprintln!(
+                        "pantometry edit: --section takes an axis and millimetres, such as z,6 or -x,2.5"
+                    );
+                    std::process::exit(2);
+                }
+            },
             other if other.starts_with('-') => {
                 eprintln!("pantometry edit: unknown option {other}");
                 eprintln!(
-                    "usage: pantometry edit [scene.json] [--run] [--results TAB] [--select PATH]"
+                    "usage: pantometry edit [scene.json] [--run] [--results TAB] [--select PATH] \
+                     [--section [-]AXIS,MM]"
                 );
                 std::process::exit(2);
             }
@@ -158,6 +175,7 @@ fn open(passed: &[String]) -> eframe::Result {
             let mut app = App::for_window(path, crate::start::list_file().as_deref());
             app.run_at_once = run_at_once;
             app.results.tab = tab;
+            app.section = section;
             // A path the tree does not have is the settings pane saying so, on screen.
             if select.is_some() {
                 app.selected = select;
@@ -317,6 +335,26 @@ pub struct Dump {
     /// its bottom, and the view every scene opens on is from above since the camera stopped
     /// drawing a mirror image with `y` up.
     pub camera: Option<(f64, f64)>,
+    /// Cut the picture by this section plane — see [`section_from`] for how it is written.
+    pub section: Option<viewer_core::Section>,
+}
+
+/// A section plane as a flag writes it: `z,6` cuts away everything above `z = 6 mm`, and `-z,6`
+/// everything below it. Millimetres because a scene states its sizes in them; `None` for anything
+/// else, so a flag can refuse it by name rather than draw an uncut picture.
+pub fn section_from(word: &str) -> Option<viewer_core::Section> {
+    let (side, at) = word.split_once(',')?;
+    let (above, name) = match side.strip_prefix('-') {
+        Some(name) => (false, name),
+        None => (true, side.strip_prefix('+').unwrap_or(side)),
+    };
+    let axis = ["x", "y", "z"].iter().position(|n| *n == name)?;
+    let mm: f64 = at.trim().parse().ok().filter(|v: &f64| v.is_finite())?;
+    Some(viewer_core::Section {
+        axis,
+        at: mm * 1e-3,
+        above,
+    })
 }
 
 /// One frame of the editor's interface, as text: every string it drew and where.
@@ -365,6 +403,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         results,
         sweep,
         camera,
+        section,
     } = asked;
     // The same two doors the window opens by, so what this reports is what a person would see.
     let mut app = App::launch(path);
@@ -376,6 +415,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         app.camera.elevation =
             elevation.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
     }
+    app.section = section;
     // And the third, which a window reaches by clicking New project. Without it the chooser is
     // the one screen this hook cannot see, which is the position the whole editor was in.
     if let Some(ticked) = choosing {
@@ -1259,6 +1299,11 @@ struct App {
     /// thing, and `ARCHITECTURE.md` names it as the condition.
     iso: Option<f64>,
 
+    /// The section plane, if the picture is cut: View → Section, and the slider on the strip
+    /// under the stage. The shaded pass cuts per fragment; the flat painter, the probe and the
+    /// dump's `cover` leave out what is past it, so what is cut away is not offered to the pointer.
+    section: Option<viewer_core::Section>,
+
     /// Whether the outliner and the inspector are on screen at all.
     /// Whether the start screen is up instead of a scene.
     ///
@@ -1385,6 +1430,7 @@ impl App {
             grabbed: None,
             drawing: None,
             iso: None,
+            section: None,
             framing_hold: None,
             start: false,
             recent: Vec::new(),
@@ -2247,6 +2293,28 @@ impl App {
                         // Opens at the middle of whatever the run's scale is, because a level
                         // outside the range draws nothing and an empty viewport reads as broken.
                         self.iso = on.then(|| self.iso_default()).flatten();
+                    }
+                    // **A section, to see inside.** Turned on and pointed here, for the reason the
+                    // isosurface is: where it sits is a continuous value, and that slider is on the
+                    // strip under the stage, where the cut can be watched as it moves.
+                    let mut cut = self.section.is_some();
+                    if ui.checkbox(&mut cut, "Section").changed() {
+                        self.section = cut.then(|| self.section_through_middle(2, true));
+                    }
+                    if let Some(s) = self.section {
+                        ui.horizontal(|ui| {
+                            ui.label("normal to");
+                            for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+                                if ui.selectable_label(s.axis == axis, name).clicked() {
+                                    self.section = Some(self.section_through_middle(axis, s.above));
+                                }
+                            }
+                        });
+                        let mut flip = !s.above;
+                        let word = format!("Keep the +{} side", ["x", "y", "z"][s.axis]);
+                        if ui.checkbox(&mut flip, word).changed() {
+                            self.section = Some(viewer_core::Section { above: !flip, ..s });
+                        }
                     }
                     ui.separator();
                     if ui.button("Show everything").clicked() {
@@ -3552,6 +3620,26 @@ impl App {
         Some(0.5 * (lo + hi))
     }
 
+    /// What the section slider spans along `axis`, in metres: the whole scene's extent, the run's
+    /// panels included, so every place the model is can be cut through. A scene with nothing in
+    /// it spans a metre about the origin, which is what [`App::world`]'s callers fall back to.
+    fn section_range(&self, axis: usize) -> (f64, f64) {
+        let w = self.world().unwrap_or([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
+        let a = axis.min(2);
+        (w[a], w[a + 3])
+    }
+
+    /// A section normal to `axis` through the middle of the scene: turned on at either end it
+    /// would cut away everything or nothing, and both of those read as a control that did not work.
+    fn section_through_middle(&self, axis: usize, above: bool) -> viewer_core::Section {
+        let (lo, hi) = self.section_range(axis);
+        viewer_core::Section {
+            axis: axis.min(2),
+            at: 0.5 * (lo + hi),
+            above,
+        }
+    }
+
     /// The selected row's domain, if the selection is one.
     fn selected_domain(&self) -> Option<String> {
         self.selected
@@ -4341,6 +4429,17 @@ impl App {
             }
             None => 0u8.hash(&mut h),
         }
+        // The section's cut face is geometry, for the same reason. The cut itself is not — the
+        // shader discards past the plane every paint — but the face it leaves is built here.
+        match self.section {
+            Some(s) => {
+                1u8.hash(&mut h);
+                s.axis.hash(&mut h);
+                s.at.to_bits().hash(&mut h);
+                s.above.hash(&mut h);
+            }
+            None => 0u8.hash(&mut h),
+        }
         if let Some(view) = &self.run {
             view.frame.hash(&mut h);
             view.run.frames.len().hash(&mut h);
@@ -4548,6 +4647,57 @@ impl App {
                         );
                     }
                     solid.indices.extend(shell.indices.iter().map(|i| base + i));
+
+                    // **The cut face, filled with the field.** The shell is the boundary, so a
+                    // section through it alone shows the inside of an empty box; this is what the
+                    // plane passes through, and the readout offers its cells, because they are
+                    // now what is on screen.
+                    if let Some(section) = &self.section {
+                        let cap = editor_core::field_cap(
+                            &b.corners,
+                            (*nx, *ny, *nz),
+                            *lattice,
+                            values,
+                            unit,
+                            scale,
+                            section,
+                        );
+                        let base = solid.vertices();
+                        for i in 0..cap.positions.len() {
+                            solid.push(
+                                framing.local(cap.positions[i]),
+                                cap.normals[i],
+                                cap.colours[i],
+                            );
+                        }
+                        solid.indices.extend(cap.indices.iter().map(|i| base + i));
+                        let mut from = 0;
+                        while from < cap.source.len() {
+                            let c = cap.source[from];
+                            let to =
+                                from + cap.source[from..].iter().take_while(|s| **s == c).count();
+                            let n = (to - from) as f64;
+                            let at: [f64; 3] = std::array::from_fn(|k| {
+                                cap.positions[from..to].iter().map(|p| p[k]).sum::<f64>() / n
+                            });
+                            let c = c as usize;
+                            let (i, j, k) = (
+                                c % (*nx).max(1),
+                                c / (*nx).max(1) % (*ny).max(1),
+                                c / (nx * ny).max(1),
+                            );
+                            let v = values.get(c).copied().unwrap_or(f64::NAN);
+                            probes.push(Probed {
+                                at,
+                                path: path.clone(),
+                                label: format!(
+                                    "{name} [{i},{j},{k}]   {} {unit}",
+                                    editor_core::magnitude(v)
+                                ),
+                            });
+                            from = to;
+                        }
+                    }
 
                     notes.push((name.clone(), shell.note));
                     // The readout offers the **surface's** vertices, because that is what is on
@@ -4814,7 +4964,8 @@ impl App {
         // the scale bar `bottom - 33 .. bottom - 14`, so one band is 26 points.
         const BAND: f32 = 26.0;
         let rows = usize::from(self.run.as_ref().is_some_and(|v| v.run.frames.len() > 1)) * 2
-            + usize::from(self.iso.is_some()) * 3;
+            + usize::from(self.iso.is_some()) * 3
+            + usize::from(self.section.is_some() && self.run.is_some()) * 2;
         let reserved = if rows == 0 {
             0.0
         } else {
@@ -5173,6 +5324,12 @@ impl App {
         // point behind the eye projects to an enormous coordinate that a box edge is drawn from
         // and a label is clamped back onto the screen from. See `Camera::sees`.
         let seen = |p: [f64; 3]| self.camera.sees(&self.camera.project(p, &framing, aspect));
+        // **And on the side of the section that is kept**, for what is model: a body, a splat, a
+        // path, the probe's targets and the dump's `cover`. Not for what is *about* the model — a
+        // domain's name, the results panel's plane, the faces an entry points at — which would
+        // vanish with the half they are on and leave a reader not knowing what was cut.
+        let section = self.section;
+        let kept = |p: [f64; 3]| seen(p) && section.is_none_or(|s| s.keeps(p));
 
         // **The shaded pass.** Everything with a surface goes to the GPU with a depth buffer;
         // everything that is a *number* — labels, the colour bar, the readout — stays on egui on
@@ -5195,6 +5352,7 @@ impl App {
                 self.built = Some(key);
             }
             let clip = self.camera.matrix(aspect);
+            let plane = section.map_or(viewer_core::Section::NONE, |s| s.local(&framing));
             let gpu = self.gpu.clone();
             if std::env::var_os("PANTOMETRY_VIEWPORT").is_some() {
                 eprintln!("viewport: adding a callback for rect {rect:?}");
@@ -5211,6 +5369,7 @@ impl App {
                             shared.paint(
                                 glow_painter.gl(),
                                 &clip,
+                                plane,
                                 [px.left_px, px.from_bottom_px, px.width_px, px.height_px],
                             );
                         }
@@ -5261,7 +5420,7 @@ impl App {
                 };
                 for k in 0..indices.len() / 3 {
                     let ps = [0, 1, 2].map(|c| world(indices[3 * k + c] as usize));
-                    if ps.iter().all(|p| seen(*p)) {
+                    if ps.iter().all(|p| kept(*p)) {
                         self.cover.push(ps.map(to_screen));
                     }
                 }
@@ -5376,7 +5535,7 @@ impl App {
             };
             if !self.shaded {
                 for (a, b) in editor_core::EDGES {
-                    if !seen(placed.corners[a]) || !seen(placed.corners[b]) {
+                    if !kept(placed.corners[a]) || !kept(placed.corners[b]) {
                         continue;
                     }
                     painter.line_segment(
@@ -5604,7 +5763,9 @@ impl App {
         // needs them while it holds the run mutably.
         let (iso_lo, iso_hi) = self.iso_range();
         let iso_frame = self.frame_range();
+        let section_span = self.section.map(|s| self.section_range(s.axis));
         let iso = &mut self.iso;
+        let section = &mut self.section;
         if let Some(view) = &mut self.run {
             if view.partial {
                 painter.text(
@@ -5616,7 +5777,7 @@ impl App {
                 );
             }
             let frames = view.run.frames.len();
-            if frames > 1 || iso.is_some() {
+            if frames > 1 || iso.is_some() || section.is_some() {
                 // **One strip, because two `bottom_up` scopes on the same rect draw on top of
                 // each other.** The frame slider was here first; the isosurface level joined it
                 // when it left the View menu, and it stacks above rather than over.
@@ -5718,6 +5879,25 @@ impl App {
                             ui.add(egui::Slider::new(level, iso_lo..=iso_hi));
                             ui.label("isosurface level");
                         }
+                        // **Where the cut is, in millimetres**, which is what a scene states its
+                        // sizes in; the plane itself is kept in metres. The name above the slider
+                        // says which side is gone, because a cut model and a model with a part
+                        // missing look the same.
+                        if let (Some(s), Some((lo, hi))) = (section.as_mut(), section_span) {
+                            let mut mm = s.at * 1e3;
+                            if ui
+                                // The unit as the slider's word, as `frame` is the frame
+                                // slider's: as a suffix egui lays it out as a second string
+                                // touching the number, and `--ui-dump` counted the pair.
+                                .add(egui::Slider::new(&mut mm, lo * 1e3..=hi * 1e3).text("mm"))
+                                .changed()
+                            {
+                                s.at = mm * 1e-3;
+                            }
+                            let name = ["x", "y", "z"][s.axis.min(2)];
+                            let sign = if s.above { "+" } else { "−" };
+                            ui.label(format!("section in {name}, the {sign}{name} side cut away"));
+                        }
                     });
                 });
             }
@@ -5768,7 +5948,7 @@ impl App {
                         for i in editor_core::far_to_near(&depths) {
                             // Neither drawn nor offered to the probe: a body the GPU clipped is
                             // not under the cursor, wherever its direction happens to project.
-                            if !seen(pts[i]) {
+                            if !kept(pts[i]) {
                                 continue;
                             }
                             let at = to_screen(pts[i]);
@@ -5800,7 +5980,7 @@ impl App {
                             let placed = panel.placed_vertices();
                             for w in lo..hi.saturating_sub(1) {
                                 let (a, b) = (placed[w], placed[w + 1]);
-                                if !seen(a) || !seen(b) {
+                                if !kept(a) || !kept(b) {
                                     continue;
                                 }
                                 painter.line_segment(
@@ -5821,7 +6001,7 @@ impl App {
                                 let value = values.get(t[0]).copied().unwrap_or(0.0);
                                 for k in 0..3 {
                                     let (a, b) = (placed[t[k]], placed[t[(k + 1) % 3]]);
-                                    if !seen(a) || !seen(b) {
+                                    if !kept(a) || !kept(b) {
                                         continue;
                                     }
                                     painter.line_segment(
@@ -5870,7 +6050,7 @@ impl App {
                             draw_field(
                                 &painter,
                                 &project,
-                                &seen,
+                                &kept,
                                 b,
                                 (*nx, *ny, *nz),
                                 values,
@@ -5935,7 +6115,7 @@ impl App {
             // The shaded view's readout, from the cache rather than from a fresh mesh.
             if self.shaded {
                 for t in &self.shaded_probes {
-                    if !seen(t.at) {
+                    if !kept(t.at) {
                         continue;
                     }
                     let (at, depth) = project(t.at);

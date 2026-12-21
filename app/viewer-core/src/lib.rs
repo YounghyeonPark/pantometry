@@ -1197,6 +1197,59 @@ impl StandardView {
     }
 }
 
+/// A section plane: everything on one side of an axis-aligned plane is left out of the picture, so
+/// what is inside shows.
+///
+/// **Axis-aligned, in world metres.** The plane is `x`, `y` or `z` = [`Section::at`], and it does
+/// not move when the view is refitted or framed on a selection: a cut at `z = 6 mm` is a statement
+/// about the model, and one that slid with the framing would cut a different part every time the
+/// picture was fitted. [`Section::above`] says which side goes: `true` removes everything past the
+/// plane in `+axis`, so looking down on a model cut in `z` shows its inside.
+///
+/// Nothing is capped. A closed boundary cut open shows its inside faces, which the shaded pass
+/// lights from both sides so a face seen from behind reads as turned away rather than as a hole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Section {
+    /// `0`, `1` or `2`: the plane is normal to `x`, `y` or `z`.
+    pub axis: usize,
+    /// Where the plane is along that axis, in world metres.
+    pub at: f64,
+    /// Which side is removed: `true` the side toward `+axis`, `false` the side toward `−axis`.
+    pub above: bool,
+}
+
+impl Section {
+    /// The plane in [`Section::local`]'s form that removes nothing: `0·p > 1` is never true.
+    pub const NONE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+    /// Whether a world point is on the side that is kept. A point exactly on the plane is kept,
+    /// and a point with a NaN coordinate is not, because it is on no side.
+    pub fn keeps(&self, p: [f64; 3]) -> bool {
+        let s = p[self.axis.min(2)] - self.at;
+        if self.above {
+            s <= 0.0
+        } else {
+            s >= 0.0
+        }
+    }
+
+    /// The plane in a framing's own units, for a shader that has framing-local positions: a
+    /// position `p` is removed where `dot(n, p) > w`, for `[n.x, n.y, n.z, w]`.
+    ///
+    /// The offset is taken from the centre in `f64` and only the result narrows, for the reason
+    /// [`Framing::local`] does: a plane 200 mm from the origin through a 9 mm block keeps its
+    /// place to `f32`'s precision of the block, not of the 200 mm.
+    pub fn local(&self, frame: &Framing) -> [f32; 4] {
+        let axis = self.axis.min(2);
+        let w = (self.at - frame.centre[axis]) / frame.span.max(1e-12);
+        let sign: f64 = if self.above { 1.0 } else { -1.0 };
+        let mut plane = [0.0f32; 4];
+        plane[axis] = sign as f32;
+        plane[3] = (sign * w) as f32;
+        plane
+    }
+}
+
 /// A line of sight, from [`Camera::ray`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ray {

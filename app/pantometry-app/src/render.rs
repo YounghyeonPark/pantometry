@@ -59,9 +59,16 @@ pub struct Shared {
 impl Shared {
     /// Upload anything pending and draw both passes.
     ///
-    /// `clip` is column-major from [`viewer_core::Camera::matrix`], and `pixels` is the callback's
-    /// own viewport, which the depth clear is scissored to.
-    pub fn paint(&mut self, gl: &glow::Context, clip: &[f32; 16], pixels: [i32; 4]) {
+    /// `clip` is column-major from [`viewer_core::Camera::matrix`], `plane` is the section from
+    /// [`viewer_core::Section::local`] or [`viewer_core::Section::NONE`], and `pixels` is the
+    /// callback's own viewport, which the depth clear is scissored to.
+    pub fn paint(
+        &mut self,
+        gl: &glow::Context,
+        clip: &[f32; 16],
+        plane: [f32; 4],
+        pixels: [i32; 4],
+    ) {
         if self.error.is_some() {
             return;
         }
@@ -113,7 +120,7 @@ impl Shared {
             .into_iter()
             .flatten()
         {
-            mesh.draw(gl, clip);
+            mesh.draw(gl, clip, plane);
         }
         self.drawn = (
             self.solid.as_ref().map_or(0, |m| m.count as usize / 3),
@@ -272,8 +279,12 @@ uniform mat4 u_clip;
 
 out vec3 v_normal;
 out vec3 v_colour;
+out vec3 v_local;
 
 void main() {
+    // Framing-local, for the section plane: the plane is stated in the same units, so the test is
+    // one dot product and no matrix stands between where a vertex is and which side it is on.
+    v_local = a_position;
     // The normal is rotated by the same matrix's linear part. A framing is one uniform scale on all
     // three axes -- `Framing` keeps a single span precisely so that a cube is drawn as a cube -- so
     // the inverse transpose is that matrix up to a factor, and normalising absorbs the factor.
@@ -290,12 +301,21 @@ void main() {
 const SHADER_FRAGMENT: &str = r#"#version 330 core
 in vec3 v_normal;
 in vec3 v_colour;
+in vec3 v_local;
 
 uniform int u_lit;
+// The section plane, `viewer_core::Section::local`: a fragment where dot(n, p) > w is not drawn.
+// (0, 0, 0, 1) when there is none, which removes nothing.
+uniform vec4 u_plane;
 
 out vec4 f_colour;
 
 void main() {
+    // Per fragment rather than per triangle, so the cut is a straight edge through a face and not
+    // the staircase of whole triangles a CPU filter would leave.
+    if (dot(u_plane.xyz, v_local) > u_plane.w) {
+        discard;
+    }
     vec3 shade = vec3(1.0);
     if (u_lit != 0) {
         // Two-sided. A voxel boundary is closed and outward-facing, but a slice through one is not,
@@ -410,7 +430,7 @@ impl Mesh {
     }
 
     /// Draw it. Depth state is the caller's, because both passes share one buffer.
-    fn draw(&self, gl: &glow::Context, clip: &[f32; 16]) {
+    fn draw(&self, gl: &glow::Context, clip: &[f32; 16], plane: [f32; 4]) {
         if self.count == 0 {
             return;
         }
@@ -418,6 +438,9 @@ impl Mesh {
             gl.use_program(Some(self.program));
             if let Some(u) = gl.get_uniform_location(self.program, "u_clip") {
                 gl.uniform_matrix_4_f32_slice(Some(&u), false, clip);
+            }
+            if let Some(u) = gl.get_uniform_location(self.program, "u_plane") {
+                gl.uniform_4_f32_slice(Some(&u), &plane);
             }
             if let Some(u) = gl.get_uniform_location(self.program, "u_lit") {
                 gl.uniform_1_i32(Some(&u), i32::from(!self.lines));
