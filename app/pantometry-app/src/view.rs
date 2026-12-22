@@ -335,10 +335,10 @@ pub fn run(args: &[String]) -> i32 {
                         write_image(&out, pw, ph, &pixels);
                     }
                     // **Compared against the corner pixel, not against a constant.** The target is
-                    // sRGB, so the clear colour is stored far brighter than the linear number the
-                    // pass was given — 56,66,77 rather than 10,14,19. A fixed threshold called every
-                    // pixel in the image a line and reported 100%, which is exactly the kind of
-                    // "measurement" a renderer check exists to avoid.
+                    // sRGB, so the clear colour is stored brighter than the linear number the pass
+                    // was given. A fixed threshold called every pixel in the image a line and
+                    // reported 100%, which is exactly the kind of "measurement" a renderer check
+                    // exists to avoid.
                     let background = [pixels[0], pixels[1], pixels[2]];
                     // `as_chunks` rather than `chunks_exact`: each pixel is a `[u8; 4]` by type, which
                     // is what it is. This workspace has no MSRV to keep it off — see the note beside
@@ -821,7 +821,6 @@ impl App {
         };
 
         // **The colour bar**, bottom right, in the same steps the editor uses.
-        let scale = Some((lo, hi));
         if shading {
             // Clear of the bottom edge: a label whose descender is off the canvas is a label
             // a reader distrusts, and the first attempt put both rows there.
@@ -829,21 +828,10 @@ impl App {
             let steps = 96;
             for i in 0..steps {
                 let u = i as f64 / (steps - 1) as f64;
-                let [r, g, b] = editor_core::value_colour(editor_core::bar_value(u, scale), scale);
+                let value = editor_core::bar_value(u, Some((lo, hi)));
                 let x0 = bx0 + (bx1 - bx0) * i as f32 / steps as f32;
                 let x1 = bx0 + (bx1 - bx0) * (i + 1) as f32 / steps as f32;
-                quad(
-                    &mut tris,
-                    x0,
-                    by0,
-                    x1,
-                    by1,
-                    [
-                        (r as f32 / 255.0).powf(2.2),
-                        (g as f32 / 255.0).powf(2.2),
-                        (b as f32 / 255.0).powf(2.2),
-                    ],
-                );
+                quad(&mut tris, x0, by0, x1, by1, bar_colour(value, (lo, hi)));
             }
             let unit = panel.unit();
             // **Both ends, at a size that fits between them.** They went in at the legend's own
@@ -1173,7 +1161,6 @@ impl App {
         if let viewer_core::Panel::Surface { values, .. } = panel {
             let placed = panel.placed_surface_points();
             let faces = panel.surface_faces();
-            let (lo, hi) = span;
             let mut normals = vec![[0.0f64; 3]; placed.len()];
             for t in &faces {
                 let (a, b, c) = (placed[t[0]], placed[t[1]], placed[t[2]]);
@@ -1214,8 +1201,8 @@ impl App {
                     let lit = (unit_n[0] * key[0] + unit_n[1] * key[1] + unit_n[2] * key[2])
                         .abs()
                         .mul_add(0.65, 0.35);
-                    let v = values.get(i).copied().unwrap_or(lo);
-                    let base = ramp(((v - lo) / (hi - lo).max(1e-30)).clamp(0.0, 1.0));
+                    let v = values.get(i).copied().unwrap_or(span.0);
+                    let base = bar_colour(v, span);
                     tris.push(Vertex {
                         position: [c.x as f32, c.y as f32, c.depth as f32],
                         colour: [base[0] * lit, base[1] * lit, base[2] * lit],
@@ -1313,7 +1300,7 @@ impl App {
                 if !self.camera.sees(&s.from) || !self.camera.sees(&s.to) {
                     continue;
                 }
-                let colour = ramp(s.shade);
+                let colour = bar_colour(span.0 + s.shade * (span.1 - span.0), span);
                 out.push(Vertex {
                     position: [s.from.x as f32, s.from.y as f32, s.from.depth as f32],
                     colour,
@@ -1913,11 +1900,17 @@ fn write_image(path: &str, width: u32, height: u32, rgba: &[u8]) {
     }
 }
 
-/// The clear colour, shared by the window and the snapshot so the two agree.
+/// The clear colour, shared by the window and the snapshot so the two agree: `10,14,19` on the
+/// screen.
+///
+/// In linear light, because the target is sRGB and encodes what it is given. This was
+/// `0.039, 0.055, 0.075`, which is `10,14,19` divided by 255 and came out `56,66,77`: lightness 27,
+/// inside a colour scale that runs from 18 to 92, so a line of about that value was not there to
+/// see. It is 4 now, under all of it.
 const BACKGROUND: wgpu::Color = wgpu::Color {
-    r: 0.039,
-    g: 0.055,
-    b: 0.075,
+    r: 0.003_035,
+    g: 0.004_391,
+    b: 0.006_512,
     a: 1.0,
 };
 
@@ -2154,27 +2147,16 @@ impl BufferInit for wgpu::Device {
     }
 }
 
-/// The same ramp the HTML report uses, so the two views of one run agree about colour.
-fn ramp(t: f64) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    let stops = [
-        [24.0, 52.0, 110.0],
-        [61.0, 139.0, 255.0],
-        [255.0, 194.0, 71.0],
-        [255.0, 82.0, 33.0],
-    ];
-    let (a, b, u) = if t < 0.34 {
-        (stops[0], stops[1], t / 0.34)
-    } else if t < 0.67 {
-        (stops[1], stops[2], (t - 0.34) / 0.33)
-    } else {
-        (stops[2], stops[3], (t - 0.67) / 0.33)
-    };
-    [
-        ((a[0] + (b[0] - a[0]) * u) / 255.0) as f32,
-        ((a[1] + (b[1] - a[1]) * u) / 255.0) as f32,
-        ((a[2] + (b[2] - a[2]) * u) / 255.0) as f32,
-    ]
+/// The colour of a value on a scale, in linear light: what the colour bar, a surface and a line all
+/// take, so that a colour can be read back off the bar.
+///
+/// Surfaces and lines had a blue-to-orange ramp of their own here, the one the HTML report used
+/// before `pantometry::view::ramp`. The bar and the fields moved to that and these did not, so the
+/// bar under a ray named colours no ray had.
+///
+/// No unit is passed, which is what makes this the bar's scale and never Planck's.
+fn bar_colour(value: f64, span: (f64, f64)) -> [f32; 3] {
+    editor_core::Colouring::of("", &[], Some(span)).linear(value)
 }
 
 const SHADER: &str = r#"
@@ -2241,6 +2223,119 @@ mod tests {
              {} vertices differ",
             alone.len()
         );
+    }
+
+    /// **No value is the colour of the background.**
+    ///
+    /// Ten is about ten times the smallest difference a person sees side by side, and a line is one
+    /// pixel wide. The nearest is the bottom of the scale with a floor.
+    #[test]
+    fn no_value_is_the_colour_of_the_background() {
+        use pantometry::view::ramp::{difference, lightness};
+        // What the target stores for the linear number it is given.
+        let encoded = |c: f64| {
+            let s = if c <= 0.003_130_8 {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (s * 255.0).round() as u8
+        };
+        let b = super::BACKGROUND;
+        let empty = [encoded(b.r), encoded(b.g), encoded(b.b)];
+        assert_eq!(empty, [10, 14, 19]);
+        for span in [(0.0, 1.0), (-1.0, 1.0)] {
+            for i in 0..=255 {
+                let v = editor_core::bar_value(i as f64 / 255.0, Some(span));
+                let c = editor_core::value_colour(v, Some(span));
+                assert!(
+                    difference(c, empty) > 10.0 && lightness(c) > lightness(empty),
+                    "{v} on {span:?} is {c:?}, {:.1} from the background",
+                    difference(c, empty)
+                );
+            }
+        }
+    }
+
+    /// **A line and a surface are the colour the bar gives their value.**
+    ///
+    /// The bar is 96 steps and step `i` is a value, so a run whose lines and corners hold those
+    /// values has to come out in the bar's own colours, in order. On a scale with a floor and on
+    /// one that swings about zero, which the bar spans from `-reach` and not from the lowest value.
+    #[test]
+    fn a_line_and_a_surface_are_the_colour_the_bar_gives_their_value() {
+        const STEPS: usize = 96;
+        for (lo, hi) in [(300.0, 400.0), (-2.0, 2.0)] {
+            let held: Vec<f64> = (0..STEPS)
+                .map(|i| editor_core::bar_value(i as f64 / (STEPS - 1) as f64, Some((lo, hi))))
+                .collect();
+            let (mut starts, mut vertices, mut triangles) = (vec![], vec![], vec![]);
+            for i in 0..STEPS {
+                let x = i as f64 * 0.01;
+                starts.push(2 * i);
+                vertices.extend([x, 0.0, 0.0, x, 0.0, 1.0]);
+                if i + 2 < STEPS {
+                    triangles.extend([i, i + 1, i + 2]);
+                }
+            }
+            // A flat strip, so every corner has one normal and one share of the light.
+            let strip: Vec<f64> = (0..STEPS)
+                .flat_map(|i| [i as f64 * 0.01, 0.0, (i % 2) as f64])
+                .collect();
+            let run = |panel: String| {
+                let json = format!(
+                    r#"{{"format": 3, "title": "t", "frames": [{{"t": 0, "readings": [],
+                        "panels": [{panel}]}}]}}"#
+                );
+                let run = viewer_core::Run::from_json(&json).expect("the run parses");
+                let app = super::App::new(run, "p".to_string());
+                let drawn = app.panel_vertices(&app.run.frames[0].panels[0], 1.5);
+                (app.legend(1.5).0, drawn)
+            };
+            let bounds = "[0, -1, 0, 1, 1, 1]";
+            let (bar, (_, lines)) = run(format!(
+                r#"{{"name": "p", "unit": "n", "kind": "paths", "bounds": {bounds},
+                    "starts": {starts:?}, "vertices": {vertices:?}, "values": {held:?}}}"#
+            ));
+            // The bar is drawn first, and each of its steps is two triangles.
+            let bar: Vec<[f32; 3]> = bar.chunks(6).take(STEPS).map(|q| q[0].colour).collect();
+            assert_eq!((bar.len(), lines.len()), (STEPS, 2 * STEPS));
+            // Lines are sorted by depth, so each is found by its place across the picture.
+            let mut across: Vec<_> = lines.chunks(2).collect();
+            across.sort_by(|a, b| a[0].position[0].total_cmp(&b[0].position[0]));
+            if across[0][0].colour != bar[0] {
+                across.reverse();
+            }
+            let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+            for (i, line) in across.iter().enumerate() {
+                assert!(
+                    near(line[0].colour, bar[i]),
+                    "a line at {} is {:?} and the bar there is {:?}",
+                    held[i],
+                    line[0].colour,
+                    bar[i]
+                );
+            }
+            let (_, (faces, _)) = run(format!(
+                r#"{{"name": "p", "unit": "n", "kind": "surface", "bounds": {bounds},
+                    "positions": {strip:?}, "triangles": {triangles:?}, "values": {held:?}}}"#
+            ));
+            assert_eq!(faces.len(), triangles.len());
+            let light = faces[0].colour[2] / bar[triangles[0]][2];
+            assert!(
+                light > 0.3 && light <= 1.0,
+                "a face takes {light} of the light"
+            );
+            for (v, &i) in faces.iter().zip(&triangles) {
+                assert!(
+                    near(v.colour, bar[i].map(|c| c * light)),
+                    "a corner at {} is {:?} and the bar there is {:?}, times {light}",
+                    held[i],
+                    v.colour,
+                    bar[i]
+                );
+            }
+        }
     }
 
     /// **A colour bar's two ends do not run through each other, at any width they need.**

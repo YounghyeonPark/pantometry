@@ -144,14 +144,14 @@ the **same** camera, the same `viewer-core` segments and the same pipeline the w
 optical bench it reports
 
 ```text
-60325 of 792000 pixels carry a line (7.62%), in 313 shades
+60325 of 792000 pixels carry a line (7.62%), in 315 shades
 ```
 
 **This said `1046 ... in 3 shades`, and "three shades is the check worth having — one per field
 angle".** That was a true reading of a renderer that drew every line in the flat colour of its
 value, and it has not been that renderer for some time: a line is shaded by depth now, so a field
 angle is a family of shades rather than one. Then the viewer took four samples a pixel, and a
-smoothed edge is a blend of what is on each side of it: about 100 shades became 313. The committed
+smoothed edge is a blend of what is on each side of it: about 100 shades became 315. The committed
 fixture in `tests/runs/`, which is what the line above is, has not changed since it was trimmed, so
 the drift is the renderer rather than the run. Nothing asserts either number.
 
@@ -160,8 +160,10 @@ value-to-colour mapping that has collapsed, and a snapshot in none is an empty v
 number above is one machine's adapter; the shape of the check is what to keep.
 
 The lit count is measured against **the corner pixel**, not a constant. The target is sRGB, so the
-clear colour is stored far brighter than the linear number the pass was given — 56,66,77 rather
-than 10,14,19 — and a fixed threshold called every pixel in the image a line and reported 100%.
+clear colour is stored brighter than the linear number the pass was given, and a fixed threshold
+called every pixel in the image a line and reported 100%. It was stored as 56,66,77 where 10,14,19 was
+meant, which is as light as a value low on the colour scale and hid a line of that value; it is
+10,14,19 now.
 
 ## What is not here
 

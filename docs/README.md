@@ -92,7 +92,7 @@ them, and the rule those two lines exist for — a `git add -A` that put a 302 K
 927 KB frame dump into history — is untouched. The three SVGs are 17, 53 and 41 KB, the bench still is
 53 KB, and the editor's pair is 340 and 312.
 
-**The animation is 2.4 MB and that is the largest thing in this repository by a wide margin**, so
+**The animation is 2.2 MB and that is the largest thing in this repository by a wide margin**, so
 it is worth saying what it buys and what it would take to shrink it. It is forty-eight frames of
 1100x720, and `image`'s GIF encoder writes each one whole: it does not difference against the
 frame before, which on a run that is mostly unchanging background is where the bytes are. Assembled
