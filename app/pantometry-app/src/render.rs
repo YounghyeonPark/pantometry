@@ -46,6 +46,11 @@ pub struct Shared {
     /// editor — and should be **told which of those happened**, in the viewport, rather than shown
     /// an empty rectangle that looks exactly like a scene with nothing in it.
     pub error: Option<String>,
+    /// Where the pass draws before egui sees it. See [`Samples`].
+    samples: Option<Samples>,
+    /// The driver would not make one, and has been asked: the pass draws straight over egui, with
+    /// a stepped edge, rather than asking again on every paint.
+    unsampled: bool,
     /// How many triangles and lines the last paint actually drew, and how many paints there have
     /// been.
     ///
@@ -61,10 +66,12 @@ impl Shared {
     ///
     /// `clip` is column-major from [`viewer_core::Camera::matrix`], `plane` is the section from
     /// [`viewer_core::Section::local`] or [`viewer_core::Section::NONE`], and `pixels` is the
-    /// callback's own viewport, which the depth clear is scissored to.
+    /// callback's own viewport, which the depth clear is scissored to. `onto` is the framebuffer
+    /// egui is painting, which is bound again before this returns.
     pub fn paint(
         &mut self,
         gl: &glow::Context,
+        onto: Option<glow::Framebuffer>,
         clip: &[f32; 16],
         plane: [f32; 4],
         pixels: [i32; 4],
@@ -98,14 +105,55 @@ impl Shared {
             }
         }
 
+        let size = [pixels[2].max(1), pixels[3].max(1)];
+        if !self.unsampled && self.samples.as_ref().is_none_or(|s| s.size != size) {
+            if let Some(old) = self.samples.take() {
+                old.destroy(gl);
+            }
+            match Samples::new(gl, size) {
+                Ok(s) => self.samples = Some(s),
+                Err(why) => {
+                    eprintln!("viewport: {why} -- drawn without smoothing");
+                    self.unsampled = true;
+                }
+            }
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, onto);
+            }
+            // Without its own depth buffer the pass needs the window's, and a window may have
+            // none. Drawn anyway, the far side of a solid comes out over the near one and nothing
+            // says so.
+            if self.unsampled && !has_depth(gl, onto) {
+                let why = "the window has no depth buffer".to_string();
+                eprintln!("viewport: {why}");
+                self.error = Some(why);
+                return;
+            }
+        }
+
         // **The depth buffer is the whole point, and egui does not want one.** egui paints in order
         // with depth testing off, so it has to be turned on here and turned back off, or every
         // widget painted after this frame fails its test against geometry it knows nothing about.
-        // Only the depth is cleared, and only inside this rect: the colour here is whatever egui
-        // has already painted underneath, and `glClear` obeys the scissor rather than the viewport.
+        // Drawn straight over egui, only the depth is cleared, and only inside this rect: the
+        // colour there is whatever egui has already painted underneath, and `glClear` obeys the
+        // scissor rather than the viewport. The samples are cleared whole, and to nothing, so that
+        // what is laid over egui is what this pass drew.
         unsafe {
             gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(pixels[0], pixels[1], pixels[2], pixels[3]);
+            if let Some(samples) = &self.samples {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(samples.many));
+                gl.viewport(0, 0, size[0], size[1]);
+                gl.scissor(0, 0, size[0], size[1]);
+                gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            } else {
+                gl.scissor(pixels[0], pixels[1], pixels[2], pixels[3]);
+            }
+            // Nothing here is see-through, and a face that came out of the blend mixed with the
+            // face behind it would be.
+            gl.disable(glow::BLEND);
+            // The section, cut by the rasteriser: see the vertex shader.
+            gl.enable(glow::CLIP_DISTANCE0);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LESS);
             gl.depth_mask(true);
@@ -122,6 +170,14 @@ impl Shared {
         {
             mesh.draw(gl, clip, plane);
         }
+        unsafe {
+            gl.disable(glow::CLIP_DISTANCE0);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+        }
+        if let Some(samples) = &self.samples {
+            samples.lay_over(gl, onto, pixels);
+        }
         self.drawn = (
             self.solid.as_ref().map_or(0, |m| m.count as usize / 3),
             self.lines.as_ref().map_or(0, |m| m.count as usize / 2),
@@ -133,8 +189,12 @@ impl Shared {
         // no logger in this binary for `egui_glow`'s own warnings to reach.
         if std::env::var_os("PANTOMETRY_VIEWPORT").is_some() {
             eprintln!(
-                "viewport: {} triangles, {} lines, paint {}, scissor {:?}",
-                self.drawn.0, self.drawn.1, self.drawn.2, pixels
+                "viewport: {} triangles, {} lines, paint {}, scissor {:?}, {} samples a pixel",
+                self.drawn.0,
+                self.drawn.1,
+                self.drawn.2,
+                pixels,
+                self.samples.as_ref().map_or(1, |s| s.count)
             );
         }
         if let Some(path) = std::env::var_os("PANTOMETRY_VIEWPORT_SHOT") {
@@ -142,11 +202,6 @@ impl Shared {
                 Ok(lit) => eprintln!("viewport: wrote {path:?}, {lit} pixels not background"),
                 Err(why) => eprintln!("viewport: no snapshot: {why}"),
             }
-        }
-
-        unsafe {
-            gl.disable(glow::DEPTH_TEST);
-            gl.depth_mask(false);
         }
     }
 
@@ -209,6 +264,210 @@ impl Shared {
             .flatten()
         {
             mesh.destroy(gl);
+        }
+        if let Some(samples) = &self.samples {
+            samples.destroy(gl);
+        }
+    }
+}
+
+/// Four samples a pixel and a depth buffer of the pass's own.
+///
+/// One sample decides a pixel by its centre, so an edge steps by a whole pixel at a time.
+///
+/// **Not the window's `multisampling` option**, which is one line and does this for the whole
+/// window. eframe takes the first pixel format that matches and panics when there is none, so on a
+/// driver without a multisampled one the editor would not have opened at all. Here the same driver
+/// loses the smoothing and keeps the editor.
+///
+/// **The depth buffer is the larger half.** The pass turned the depth test on against the window's,
+/// and eframe asks for zero bits of one unless told otherwise. On the machine this was found on the
+/// window had none, the test passed everything, and the last triangle drawn was the one seen: the
+/// back edges of a box over its front, a protein's bonds over its atoms.
+struct Samples {
+    /// The framebuffer with several samples a pixel, which is what the meshes are drawn into.
+    many: glow::Framebuffer,
+    colour: glow::Renderbuffer,
+    depth: glow::Renderbuffer,
+    /// Those averaged, one a pixel, in a texture that can be laid over egui.
+    one: glow::Framebuffer,
+    average: glow::Texture,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    size: [i32; 2],
+    count: i32,
+}
+
+/// Whether the framebuffer bound for drawing, which is `onto`, has a depth buffer.
+fn has_depth(gl: &glow::Context, onto: Option<glow::Framebuffer>) -> bool {
+    // The window's own attachments have names of their own.
+    let depth = if onto.is_some() {
+        glow::DEPTH_ATTACHMENT
+    } else {
+        glow::DEPTH
+    };
+    let kind = unsafe {
+        gl.get_framebuffer_attachment_parameter_i32(
+            glow::DRAW_FRAMEBUFFER,
+            depth,
+            glow::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+        )
+    };
+    kind != glow::NONE as i32
+}
+
+/// One triangle that covers the screen, from the vertex number alone.
+const LAY_VERTEX: &str = r#"#version 330 core
+void main() {
+    vec2 at = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+/// The average as it is. A pixel a quarter covered comes out of it a quarter opaque with its colour
+/// already multiplied by that, which is what egui's own blend expects.
+const LAY_FRAGMENT: &str = r#"#version 330 core
+uniform sampler2D u_average;
+uniform ivec2 u_corner;
+out vec4 f_colour;
+void main() {
+    f_colour = texelFetch(u_average, ivec2(gl_FragCoord.xy) - u_corner, 0);
+}
+"#;
+
+impl Samples {
+    /// Allocate for a viewport of `size` pixels, or say why not. Leaves its own framebuffer bound.
+    fn new(gl: &glow::Context, size: [i32; 2]) -> Result<Samples, String> {
+        let program = link(gl, LAY_VERTEX, LAY_FRAGMENT)?;
+        unsafe {
+            let count = gl.get_parameter_i32(glow::MAX_SAMPLES).clamp(1, 4);
+            let samples = Samples {
+                many: gl.create_framebuffer()?,
+                colour: gl.create_renderbuffer()?,
+                depth: gl.create_renderbuffer()?,
+                one: gl.create_framebuffer()?,
+                average: gl.create_texture()?,
+                program,
+                vao: gl.create_vertex_array()?,
+                size,
+                count,
+            };
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(samples.many));
+            for (buffer, format, attachment) in [
+                (samples.colour, glow::RGBA8, glow::COLOR_ATTACHMENT0),
+                (
+                    samples.depth,
+                    glow::DEPTH_COMPONENT24,
+                    glow::DEPTH_ATTACHMENT,
+                ),
+            ] {
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(buffer));
+                gl.renderbuffer_storage_multisample(
+                    glow::RENDERBUFFER,
+                    count,
+                    format,
+                    size[0],
+                    size[1],
+                );
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    attachment,
+                    glow::RENDERBUFFER,
+                    Some(buffer),
+                );
+            }
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            let many = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(samples.one));
+            gl.bind_texture(glow::TEXTURE_2D, Some(samples.average));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                size[0],
+                size[1],
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            // Read by `texelFetch`, but a texture whose filter wants mipmaps it does not have is
+            // incomplete and reads as black.
+            for filter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, filter, glow::NEAREST as i32);
+            }
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(samples.average),
+                0,
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let one = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+
+            if many != glow::FRAMEBUFFER_COMPLETE || one != glow::FRAMEBUFFER_COMPLETE {
+                samples.destroy(gl);
+                return Err(format!(
+                    "no framebuffer of {count} samples a pixel ({many:#x}, {one:#x})"
+                ));
+            }
+            Ok(samples)
+        }
+    }
+
+    /// Average the samples and lay them over what egui has painted, inside `pixels` and nowhere else.
+    fn lay_over(&self, gl: &glow::Context, onto: Option<glow::Framebuffer>, pixels: [i32; 4]) {
+        let [w, h] = self.size;
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.many));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.one));
+            gl.blit_framebuffer(
+                0,
+                0,
+                w,
+                h,
+                0,
+                0,
+                w,
+                h,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, onto);
+            gl.viewport(pixels[0], pixels[1], pixels[2], pixels[3]);
+            gl.scissor(pixels[0], pixels[1], pixels[2], pixels[3]);
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.use_program(Some(self.program));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.average));
+            if let Some(u) = gl.get_uniform_location(self.program, "u_average") {
+                gl.uniform_1_i32(Some(&u), 0);
+            }
+            if let Some(u) = gl.get_uniform_location(self.program, "u_corner") {
+                gl.uniform_2_i32(Some(&u), pixels[0], pixels[1]);
+            }
+            gl.bind_vertex_array(Some(self.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_vertex_array(None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
+
+    fn destroy(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.many);
+            gl.delete_framebuffer(self.one);
+            gl.delete_renderbuffer(self.colour);
+            gl.delete_renderbuffer(self.depth);
+            gl.delete_texture(self.average);
+            gl.delete_program(self.program);
+            gl.delete_vertex_array(self.vao);
         }
     }
 }
@@ -276,15 +535,20 @@ layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_colour;
 
 uniform mat4 u_clip;
+// The section plane, `viewer_core::Section::local`: what is where dot(n, p) > w is not drawn.
+// (0, 0, 0, 1) when there is none, which removes nothing.
+uniform vec4 u_plane;
 
 out vec3 v_normal;
 out vec3 v_colour;
-out vec3 v_local;
 
 void main() {
-    // Framing-local, for the section plane: the plane is stated in the same units, so the test is
-    // one dot product and no matrix stands between where a vertex is and which side it is on.
-    v_local = a_position;
+    // The plane is stated in the units the positions are in, so the test is one dot product and no
+    // matrix stands between where a vertex is and which side it is on. The rasteriser cuts each
+    // triangle on it, so the cut is a straight edge through a face, not the staircase of whole
+    // triangles a CPU filter would leave -- and an edge like any other, smoothed like any other. A
+    // `discard` in the fragment shader takes a pixel or leaves it, whatever its samples say.
+    gl_ClipDistance[0] = u_plane.w - dot(u_plane.xyz, a_position);
     // The normal is rotated by the same matrix's linear part. A framing is one uniform scale on all
     // three axes -- `Framing` keeps a single span precisely so that a cube is drawn as a cube -- so
     // the inverse transpose is that matrix up to a factor, and normalising absorbs the factor.
@@ -301,21 +565,12 @@ void main() {
 const SHADER_FRAGMENT: &str = r#"#version 330 core
 in vec3 v_normal;
 in vec3 v_colour;
-in vec3 v_local;
 
 uniform int u_lit;
-// The section plane, `viewer_core::Section::local`: a fragment where dot(n, p) > w is not drawn.
-// (0, 0, 0, 1) when there is none, which removes nothing.
-uniform vec4 u_plane;
 
 out vec4 f_colour;
 
 void main() {
-    // Per fragment rather than per triangle, so the cut is a straight edge through a face and not
-    // the staircase of whole triangles a CPU filter would leave.
-    if (dot(u_plane.xyz, v_local) > u_plane.w) {
-        discard;
-    }
     vec3 shade = vec3(1.0);
     if (u_lit != 0) {
         // Two-sided. A voxel boundary is closed and outward-facing, but a slice through one is not,
@@ -338,44 +593,51 @@ void main() {
 }
 "#;
 
+/// Compile and link one program, or say why not.
+fn link(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl
+            .create_program()
+            .map_err(|e| format!("no shader program: {e}"))?;
+        let mut shaders = Vec::new();
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, vertex),
+            (glow::FRAGMENT_SHADER, fragment),
+        ] {
+            let s = gl
+                .create_shader(kind)
+                .map_err(|e| format!("no shader: {e}"))?;
+            gl.shader_source(s, source);
+            gl.compile_shader(s);
+            if !gl.get_shader_compile_status(s) {
+                return Err(format!(
+                    "the viewport shader did not compile: {}",
+                    gl.get_shader_info_log(s)
+                ));
+            }
+            gl.attach_shader(program, s);
+            shaders.push(s);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            return Err(format!(
+                "the viewport shader did not link: {}",
+                gl.get_program_info_log(program)
+            ));
+        }
+        for s in shaders {
+            gl.detach_shader(program, s);
+            gl.delete_shader(s);
+        }
+        Ok(program)
+    }
+}
+
 impl Mesh {
     /// Compile the program and allocate the buffers, or say why not.
     fn new(gl: &glow::Context, lines: bool) -> Result<Mesh, String> {
+        let program = link(gl, SHADER_VERTEX, SHADER_FRAGMENT)?;
         unsafe {
-            let program = gl
-                .create_program()
-                .map_err(|e| format!("no shader program: {e}"))?;
-            let mut shaders = Vec::new();
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, SHADER_VERTEX),
-                (glow::FRAGMENT_SHADER, SHADER_FRAGMENT),
-            ] {
-                let s = gl
-                    .create_shader(kind)
-                    .map_err(|e| format!("no shader: {e}"))?;
-                gl.shader_source(s, source);
-                gl.compile_shader(s);
-                if !gl.get_shader_compile_status(s) {
-                    return Err(format!(
-                        "the viewport shader did not compile: {}",
-                        gl.get_shader_info_log(s)
-                    ));
-                }
-                gl.attach_shader(program, s);
-                shaders.push(s);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(format!(
-                    "the viewport shader did not link: {}",
-                    gl.get_program_info_log(program)
-                ));
-            }
-            for s in shaders {
-                gl.detach_shader(program, s);
-                gl.delete_shader(s);
-            }
-
             let vao = gl
                 .create_vertex_array()
                 .map_err(|e| format!("no vertex array: {e}"))?;

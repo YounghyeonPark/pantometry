@@ -567,13 +567,21 @@ second, the GPU multiplies every vertex by the first, and `one_camera_two_paths`
 and every caption, the colour bar and the probe are egui on top of it. A camera with two ideas of
 which way is up puts the labels where the geometry is not.
 
+**The depth buffer is the pass's own, and until 2026-12-22 there was none.** The depth test was on
+and the buffer was left to the window, which eframe asks for with zero bits of one: on the machine
+this is developed on the driver gave none, every fragment passed the test, and the last triangle
+drawn was the one seen. A box showed its back edges through its front and a protein its bonds through its atoms,
+in the committed screenshots too. The pass draws into a buffer of its own now, with depth and four
+samples a pixel, and lays the average over egui. A driver that will not make one gets the window's
+buffer, unsmoothed; if that has no depth either, the viewport says so and draws the flat view.
+
 ### Reading the viewport back, because a screenshot is not evidence
 
 ```sh
 PANTOMETRY_VIEWPORT=1 PANTOMETRY_VIEWPORT_SHOT=out.ppm cargo run --release -- scene.json --run
 ```
 
-`PANTOMETRY_VIEWPORT` prints the callback's rect and what each paint drew; `PANTOMETRY_VIEWPORT_SHOT`
+`PANTOMETRY_VIEWPORT` prints the callback's rect, what each paint drew and at how many samples; `PANTOMETRY_VIEWPORT_SHOT`
 reads the pixels back out of the framebuffer with `glReadPixels` and writes them as a PPM, with a
 count of how many are not the background.
 

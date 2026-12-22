@@ -619,8 +619,9 @@ different quantities, the second separates domains carrying the same one.
 
    **And now something has surfaces.** `pantometry_view::mesh::isosurface` draws where a field
    reaches a value — marching tetrahedra, so there is no 256-entry table to be wrong and no
-   ambiguous case to leave a hole — and the editor's viewport, which has had a depth buffer since
-   it was written, is where it is drawn. That closes the condition this entry set for itself: the
+   ambiguous case to leave a hole — and the editor's viewport, which has asked for a depth test
+   since it was written and has had a buffer of its own to test against since 2026-12-22, is where
+   it is drawn. That closes the condition this entry set for itself: the
    depth buffer was waiting for something with a surface, and an isosurface is one.
 
    **And the other half is closed too: a designed mesh reaches the screen.**

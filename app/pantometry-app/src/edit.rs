@@ -4412,7 +4412,7 @@ impl App {
             None => 0u8.hash(&mut h),
         }
         // The section's cut face is geometry, for the same reason. The cut itself is not — the
-        // shader discards past the plane every paint — but the face it leaves is built here.
+        // rasteriser clips on the plane every paint — but the face it leaves is built here.
         match self.section {
             Some(s) => {
                 1u8.hash(&mut h);
@@ -5350,6 +5350,7 @@ impl App {
                         if let Ok(mut shared) = gpu.lock() {
                             shared.paint(
                                 glow_painter.gl(),
+                                glow_painter.intermediate_fbo(),
                                 &clip,
                                 plane,
                                 [px.left_px, px.from_bottom_px, px.width_px, px.height_px],
