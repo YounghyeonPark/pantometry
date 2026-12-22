@@ -65,6 +65,12 @@
   <button id="fit">fit view</button>
   <label title="for a scene with nothing to place, whose canvas is its readings against time"><input id="log" type="checkbox"> log</label>
   <label title="an entry that says where on its domain it is: click a face for it, shift-drag a patch or a box's footprint">point at <select id="aim" disabled></select></label>
+  <label title="a plane through the model, one side of it cut away, to see inside">section <select id="cut"><option value="">off</option><option value="z">z</option><option value="x">x</option><option value="y">y</option></select></label>
+  <span id="cutting" hidden>
+    <label title="which side of the plane is kept"><input id="cut-flip" type="checkbox"> keep the + side</label>
+    <input id="cut-at" type="range" min="0" max="1" step="any" value="0" title="where the plane is, in millimetres">
+    <span id="cut-said" style="color:var(--dim);font:11px ui-monospace,monospace"></span>
+  </span>
   <span id="colouring" style="display:flex;gap:8px;align-items:center"></span>
   <span class="sp"></span>
   <button id="play">play</button>
@@ -183,6 +189,11 @@ const colourBy = {};
 // What it can be is the module's list, `places`, from the last check. `hover` is the cell under
 // the pointer and `outline` the patch a shift-drag is drawing, both as the module returned them.
 let aimPath = null, hover = null, outline = null;
+// The section plane, `{axis: 'z', above: true, mm: 6}`, or null. `mm: null` asks for the middle of
+// the scene, and the module's answer is what it becomes. `above` is the side cut away.
+let cut = null;
+const cutWord = () => cut
+  ? `${cut.above ? '' : '-'}${cut.axis}${cut.mm === null ? '' : `,${cut.mm}`}` : undefined;
 
 // --- drawing ---------------------------------------------------------------------------------
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -206,8 +217,10 @@ function draw() {
   const out = call(wasm.pantometry_draw, JSON.stringify({
     ...cam, aspect: w / Math.max(1, h), frame: +$('frame').value, fit: needsFit,
     width: w, height: h, log: $('log').checked, colour_by: colourBy, aim: aimPath ?? undefined,
+    section: cutWord(),
   }));
   showColouring(out.colourings || []);
+  showCut(out.section);
   needsFit = false;
   lastDraw = out;
 
@@ -239,6 +252,19 @@ function draw() {
   const X = x => cx + x * w / 2, Y = y => cy - y * h / 2;
   const R = r => r * Math.min(w, h) / 2;
 
+  // The field on the section plane. All that is drawn is on one side of it, so it goes in front of
+  // everything or behind everything, and the module says which. Each cell is stroked in its own
+  // colour too, or the canvas's antialiasing leaves a dark seam between neighbours.
+  const caps = () => {
+    for (const [ring, colour] of out.caps) {
+      ctx.beginPath();
+      ring.forEach(([x, y], i) => i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y)));
+      ctx.closePath();
+      ctx.fillStyle = ctx.strokeStyle = colour; ctx.lineWidth = 1;
+      ctx.fill(); ctx.stroke();
+    }
+  };
+  if (!out.caps_over) caps();
   for (const [x1, y1, x2, y2, colour, width] of out.lines) {
     ctx.strokeStyle = colour;
     ctx.lineWidth = width * (devicePixelRatio || 1);
@@ -248,6 +274,7 @@ function draw() {
     ctx.fillStyle = colour;
     ctx.beginPath(); ctx.arc(X(x), Y(y), Math.max(1, R(r)), 0, 6.2832); ctx.fill();
   }
+  if (out.caps_over) caps();
   ctx.fillStyle = '#d6dae2';
   ctx.font = `${12 * (devicePixelRatio || 1)}px ui-sans-serif, system-ui`;
   ctx.textAlign = 'left';
@@ -360,6 +387,33 @@ function showColouring(list) {
     r.textContent = c ? `${c.unit ? c.unit + ', ' : ''}${c.range}` : '';
   });
 }
+
+// **section**: the controls say what the module cut, not what was asked for. The slider spans the
+// scene; a plane left outside it by an edit keeps its place, which the words give. Its value is
+// left alone when it already reads the same, because a range rounds what it is handed.
+function showCut(done) {
+  $('cutting').hidden = !cut;
+  if (!cut || !done) { $('cut-at').disabled = true; $('cut-said').textContent = ''; return; }
+  cut.mm = done.mm;
+  const at = $('cut-at');
+  at.disabled = false;
+  [at.min, at.max] = done.range;
+  if (+at.value !== done.mm) at.value = done.mm;
+  $('cut-flip').checked = !done.above;
+  $('cut-said').textContent = done.said;
+}
+$('cut').onchange = () => {
+  const axis = $('cut').value;
+  cut = axis ? { axis, above: !$('cut-flip').checked, mm: null } : null;
+  // The controls can put the header on a second line, which takes it from the canvas: measured
+  // again, or the picture is squashed into what is left and a click lands off what it is over.
+  $('cutting').hidden = !cut;
+  resize();
+};
+$('cut-flip').onchange = () => { if (cut) { cut.above = !$('cut-flip').checked; draw(); } };
+$('cut-at').oninput = () => { if (cut) { cut.mm = +$('cut-at').value; draw(); } };
+// Another scene is another size, so a section carried into one goes through its middle.
+const recut = () => { if (cut) cut.mm = null; };
 
 function wrap(text, x, y, max) {
   const words = text.split(' ');
@@ -706,6 +760,7 @@ $('open').onchange = async e => {
   const file = e.target.files[0];
   if (!file) return;
   $('text').value = await file.text();
+  recut();
   recheck();
   needsFit = true;
   draw();
@@ -784,6 +839,7 @@ $('assemble').onclick = () => {
     '      "initial_c": 20.0,\n' +
     '      "parts": [\n' + parts.join(',\n') + '\n      ]\n    }\n  ]');
   $('text').value = head;
+  recut();
   recheck();
   needsFit = true;
   draw();
@@ -851,6 +907,7 @@ document.addEventListener('drop', async e => {
   if (parts.length) await addCad(parts);
   if (scenes.length) {
     $('text').value = await scenes[0].text();
+    recut();
     recheck();
     needsFit = true;
     draw();

@@ -182,3 +182,72 @@ fn a_body_and_half_a_bond_stay_on_the_kept_side() {
         }
     }
 }
+
+/// **A stroke is ended on the plane**, at the point a parameter written by hand gives, and the two
+/// sides' pieces of it meet there: what the browser's canvas draws, which has no pixel shader.
+#[test]
+fn a_segment_is_ended_where_it_crosses() {
+    // From (1, 10, -2) to (5, 2, 6) crosses z = 0 a quarter of the way along: (2, 8, 0).
+    let (a, b) = ([1.0, 10.0, -2.0], [5.0, 2.0, 6.0]);
+    let plane = |above| Section {
+        axis: 2,
+        at: 0.0,
+        above,
+    };
+    let meet = [2.0, 8.0, 0.0];
+    assert_eq!(plane(true).clip(a, b), Some((a, meet)));
+    assert_eq!(plane(false).clip(a, b), Some((meet, b)));
+    // The order the ends were given in is the order they come back in.
+    assert_eq!(plane(true).clip(b, a), Some((meet, a)));
+    assert_eq!(plane(false).clip(b, a), Some((b, meet)));
+
+    // Wholly on one side: whole there, and nothing on the other.
+    let (low, high) = ([0.0, 0.0, -3.0], [9.0, 0.0, -1.0]);
+    assert_eq!(plane(true).clip(low, high), Some((low, high)));
+    assert_eq!(plane(false).clip(low, high), None);
+    // Lying in the plane it is kept by both, as a point on it is.
+    let (p, q) = ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+    assert_eq!(plane(true).clip(p, q), Some((p, q)));
+    assert_eq!(plane(false).clip(p, q), Some((p, q)));
+    // On no side: a coordinate that is not a number, on the plane's axis or off it.
+    for axis in 0..3 {
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut broken = a;
+            broken[axis] = bad;
+            assert_eq!(plane(true).clip(broken, b), None, "axis {axis} {bad}");
+            assert_eq!(plane(false).clip(b, broken), None, "axis {axis} {bad}");
+        }
+    }
+    // And the new end is one `keeps` keeps, for a crossing no f64 holds.
+    for axis in 0..3 {
+        for above in [true, false] {
+            let s = Section {
+                axis,
+                at: 0.1,
+                above,
+            };
+            let (from, to) = s
+                .clip([-0.3; 3], [0.7, 0.9, 1.1])
+                .expect("it crosses 0.1 on every axis");
+            assert!(s.keeps(from) && s.keeps(to), "axis {axis} above {above}");
+        }
+    }
+}
+
+/// How a flag and the browser's page write a plane, and the words both print back.
+#[test]
+fn a_section_reads_as_it_is_written() {
+    let read = |word: &str| Section::read(word).map(|s| (s.axis, s.at, s.above));
+    assert_eq!(read("z,6"), Some((2, 6.0 * 1e-3, true)));
+    assert_eq!(read("+y,-2.5"), Some((1, -2.5 * 1e-3, true)));
+    assert_eq!(read("-x, 1e1"), Some((0, 10.0 * 1e-3, false)));
+    for word in [
+        "", "z", "6", "w,3", "z,", "z,six", "z,nan", "z,inf", "--z,1", "z,1,2", "Z,1",
+    ] {
+        assert_eq!(read(word), None, "{word:?} reads as a plane");
+    }
+    assert_eq!(
+        Section::read("-y,2.5").unwrap().said(),
+        "section in y at 2.5000 mm, the -y side cut away"
+    );
+}

@@ -199,7 +199,7 @@ pub fn run(args: &[String]) -> i32 {
             [] => None,
             [i] => {
                 let said = rest.get(i + 1).copied();
-                let Some(s) = said.and_then(crate::edit::section_from) else {
+                let Some(s) = said.and_then(Section::read) else {
                     let got = said.unwrap_or("nothing");
                     eprintln!(
                         "--section takes an axis and millimetres, such as z,6 or -x,2.5; got {got}"
@@ -455,17 +455,7 @@ struct App {
 /// What a section cuts, in the words the editor's strip uses, for the terminal: a cut model must
 /// not be mistaken for a model with a part missing.
 fn section_said(section: Option<&Section>) -> String {
-    match section {
-        None => "no section".to_string(),
-        Some(s) => {
-            let name = ["x", "y", "z"][s.axis.min(2)];
-            let sign = if s.above { "+" } else { "-" };
-            format!(
-                "section in {name} at {:.4} mm, the {sign}{name} side cut away",
-                s.at * 1e3
-            )
-        }
-    }
+    section.map_or("no section".to_string(), Section::said)
 }
 
 /// `out.png` and frame 7 give `out-007.png`, so a sequence sorts and globs in frame order.

@@ -1233,6 +1233,60 @@ impl Section {
         }
     }
 
+    /// A plane as a flag or a page writes it: `z,6` cuts away everything above `z = 6 mm`, and
+    /// `-z,6` everything below it. Millimetres because a scene states its sizes in them; `None` for
+    /// anything else, so what asked can refuse it by name rather than draw an uncut picture.
+    pub fn read(word: &str) -> Option<Section> {
+        let (side, at) = word.split_once(',')?;
+        let (above, name) = match side.strip_prefix('-') {
+            Some(name) => (false, name),
+            None => (true, side.strip_prefix('+').unwrap_or(side)),
+        };
+        let axis = ["x", "y", "z"].iter().position(|n| *n == name)?;
+        let mm: f64 = at.trim().parse().ok().filter(|v: &f64| v.is_finite())?;
+        Some(Section {
+            axis,
+            at: mm * 1e-3,
+            above,
+        })
+    }
+
+    /// What is cut, in words: a cut model must not be mistaken for one with a part missing.
+    pub fn said(&self) -> String {
+        let name = ["x", "y", "z"][self.axis.min(2)];
+        let sign = if self.above { "+" } else { "-" };
+        format!(
+            "section in {name} at {:.4} mm, the {sign}{name} side cut away",
+            self.at * 1e3
+        )
+    }
+
+    /// The part of the segment from `a` to `b` that is kept, its ends in that order, or `None` when
+    /// none of it is.
+    ///
+    /// **Cut where it crosses the plane**, for a shell that draws strokes and can end one anywhere.
+    /// The new end has the plane's own coordinate rather than an interpolated one, so
+    /// [`Section::keeps`] says it is kept, and the other side's piece of the same segment ends at
+    /// the same point. A segment with a coordinate that is not finite is on no side.
+    pub fn clip(&self, a: [f64; 3], b: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+        if !a.iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
+        let axis = self.axis.min(2);
+        let crossing = || {
+            let t = (self.at - a[axis]) / (b[axis] - a[axis]);
+            let mut p: [f64; 3] = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
+            p[axis] = self.at;
+            p
+        };
+        match (self.keeps(a), self.keeps(b)) {
+            (true, true) => Some((a, b)),
+            (true, false) => Some((a, crossing())),
+            (false, true) => Some((crossing(), b)),
+            (false, false) => None,
+        }
+    }
+
     /// The plane in a framing's own units, for a shader that has framing-local positions: a
     /// position `p` is removed where `dot(n, p) > w`, for `[n.x, n.y, n.z, w]`.
     ///

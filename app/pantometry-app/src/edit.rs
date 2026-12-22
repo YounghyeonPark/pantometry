@@ -130,7 +130,7 @@ fn open(passed: &[String]) -> eframe::Result {
             }
             // Opens cut, which is how the shaded pass's cut is looked at without a hand on the
             // menu: with `PANTOMETRY_VIEWPORT_SHOT`, the pixels the pass wrote.
-            "--section" => match args.next().and_then(|w| section_from(w)) {
+            "--section" => match args.next().and_then(|w| viewer_core::Section::read(w)) {
                 Some(s) => section = Some(s),
                 None => {
                     eprintln!(
@@ -335,26 +335,8 @@ pub struct Dump {
     /// its bottom, and the view every scene opens on is from above since the camera stopped
     /// drawing a mirror image with `y` up.
     pub camera: Option<(f64, f64)>,
-    /// Cut the picture by this section plane — see [`section_from`] for how it is written.
+    /// Cut the picture by this section plane — see [`viewer_core::Section::read`] for how it is written.
     pub section: Option<viewer_core::Section>,
-}
-
-/// A section plane as a flag writes it: `z,6` cuts away everything above `z = 6 mm`, and `-z,6`
-/// everything below it. Millimetres because a scene states its sizes in them; `None` for anything
-/// else, so a flag can refuse it by name rather than draw an uncut picture.
-pub fn section_from(word: &str) -> Option<viewer_core::Section> {
-    let (side, at) = word.split_once(',')?;
-    let (above, name) = match side.strip_prefix('-') {
-        Some(name) => (false, name),
-        None => (true, side.strip_prefix('+').unwrap_or(side)),
-    };
-    let axis = ["x", "y", "z"].iter().position(|n| *n == name)?;
-    let mm: f64 = at.trim().parse().ok().filter(|v: &f64| v.is_finite())?;
-    Some(viewer_core::Section {
-        axis,
-        at: mm * 1e-3,
-        above,
-    })
 }
 
 /// One frame of the editor's interface, as text: every string it drew and where.

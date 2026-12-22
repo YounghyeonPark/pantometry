@@ -24,6 +24,13 @@ same `editor_core::sweep`, and **save CSV** writes what the CLI writes. Stop tak
 values. The table is of the sweep that ran: the scene is kept as it was when the sweep started, so
 editing the text while it runs, or choosing another value, does not relabel what is there.
 
+**section** cuts one side of the picture away at a plane normal to `z`, `x` or `y`, through the
+middle of the scene to begin with; the slider moves it, in millimetres, and **keep the + side** turns
+it round. What is drawn is ended on the plane, and a field is filled in on it, cell by cell, by the
+native editor's `editor_core::field_cap`. Another scene opened from a file is cut through its own
+middle; editing the text leaves the plane where it is. A click can still land on a face that is cut
+away, as in the native editor.
+
 ## CAD
 
 **add CAD**, or drop the files on the window. A `.json` dropped here is a scene and anything else
@@ -109,11 +116,12 @@ nobody photographs.
 That drives the module and runs no line of this page, so its last claim runs one that does:
 `editor-wasm/pagetest.mjs` imports `index.html`'s own module script under Node, on a document
 only as large as the page touches, and reads every draw request and answer at the module's
-boundary. It boots, runs the opening block, is refused a scene that does not parse, runs scene
+boundary. It boots, runs the opening block, cuts it with
+a section from both sides and along another axis, is refused a scene that does not parse, runs scene
 38 and colours its strip by its stress from the menu and back, then opens scene 25, points at its
 cooled face and sets it by a click and a patch by a shift-drag, with a plain drag between that
 turns the view and writes nothing, then sweeps scene 28's width from the panel, chooses a reading,
-saves the CSV and stops a sweep of twenty after two — 50 claims, a count `selftest.mjs` pins so a claim that
+saves the CSV and stops a sweep of twenty after two — 60 claims, a count `selftest.mjs` pins so a claim that
 stopped being reached fails it. Layout and paint it cannot see: the document
 discards them, and a claim here is about what the page sent and what it built.
 

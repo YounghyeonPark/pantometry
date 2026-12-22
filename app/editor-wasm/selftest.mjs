@@ -163,6 +163,13 @@ ok('the field became cells to paint', drawn.dots.length > 100, `${drawn.dots.len
 ok('every coordinate is finite', drawn.dots.every(d => Number.isFinite(d[0]) && Number.isFinite(d[1])));
 ok('the camera came back fitted', Number.isFinite(drawn.camera.scale) && drawn.camera.scale > 0);
 
+// **A run belongs to the text it ran.** Another scene checked after it is that scene's outline and
+// none of the old one's cells, readings or clock.
+call(w.pantometry_check, NETWORK);
+const replaced = call(w.pantometry_draw, DRAW);
+ok('checking another scene lets go of the run of the last one', !!replaced.empty && !replaced.dots,
+   JSON.stringify(replaced).slice(0, 200));
+
 // And the colour is Planck's, not a palette: a 1473 K block is orange, so across the cells the
 // red channel dominates the blue. This is the claim the whole colour module exists for, checked
 // through the boundary the page actually uses.
@@ -224,6 +231,123 @@ for (const by of [{ strip: 'no such field' }, { strip: 'strip' }, { elsewhere: '
   const d = stripDraw(by);
   ok(`colour_by ${JSON.stringify(by)} draws the strip in its own field`,
      JSON.stringify(d.dots) === JSON.stringify(own.dots) && d.colourings[0].shown === 'strip');
+}
+
+// --- a section plane ---------------------------------------------------------------------------
+// The block is 6 x 6 x 6 cells of 5 mm from the origin, so its cell centres are at 2.5, 7.5, ...
+// 27.5 mm and every count below is read off that: what a plane keeps is the centres on its side,
+// and what it cuts is the one layer it is in.
+console.log('\na section plane');
+{
+  const cutDraw = (section, more = {}) => call(w.pantometry_draw, JSON.stringify({
+    azimuth: 0.7, elevation: 0.4, distance: 2.5, scale: 1, aspect: 1.6, frame: 1, fit: true,
+    ...(section === undefined ? {} : { section }), ...more,
+  }));
+  // **The two sides of one plane are the picture, and nothing of it twice.** Every stroke is on
+  // one side whole, or is two pieces that meet and end where it ended; every dot is on one. Both
+  // lists keep the order of the uncut one, so they are walked against it. For a plane that no
+  // vertex and no centre is on.
+  const partition = (whole, a, b) => {
+    const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-9;
+    let i = 0, j = 0, split = 0;
+    for (const l of whole.lines) {
+      const same = m => m && JSON.stringify(m) === JSON.stringify(l);
+      if (same(a.lines[i])) { i++; continue; }
+      if (same(b.lines[j])) { j++; continue; }
+      const p = a.lines[i++], q = b.lines[j++];
+      if (!p || !q || p[4] !== l[4] || q[4] !== l[4]) return `a stroke is in neither side: ${l}`;
+      const ends = [[p, q], [q, p]].some(([m, n]) => near(m, l) && near(m.slice(2), n)
+        && near(n.slice(2), l.slice(2)));
+      if (!ends) return `${l} came back as ${p} and ${q}`;
+      split++;
+    }
+    if (i !== a.lines.length || j !== b.lines.length) return 'a side has strokes the whole has not';
+    const all = d => d.map(x => JSON.stringify(x)).sort().join();
+    if (all([...a.dots, ...b.dots]) !== all(whole.dots)) return 'the dots are not shared out';
+    return split;
+  };
+
+  call(w.pantometry_check, COOL);
+  take(w.pantometry_run());
+  const whole = cutDraw();
+  ok('with no section there is no cut face and none is said',
+     whole.dots.length === 216 && whole.caps.length === 0 && whole.section === null,
+     `${whole.dots.length} dots, ${whole.caps?.length} caps, ${JSON.stringify(whole.section)}`);
+  const below = cutDraw('z,12'), above = cutDraw('-z,12');
+  ok('z,12 keeps the two layers below it and cuts the third, all 36 cells of it',
+     below.dots.length === 72 && below.caps.length === 36, `${below.dots.length}, ${below.caps.length}`);
+  ok('-z,12 keeps the four above and cuts the same layer',
+     above.dots.length === 144 && above.caps.length === 36, `${above.dots.length}, ${above.caps.length}`);
+  ok('its box keeps its four bottom edges and four uprights',
+     below.lines.length === 8 && above.lines.length === 8, `${below.lines.length}, ${above.lines.length}`);
+  ok('and the two sides make up the picture, its four uprights ended on the plane',
+     partition(whole, below, above) === 4, `${partition(whole, below, above)}`);
+  // Looked down on, the plane is in front of what is under it and behind what is over it; looked
+  // up at, the other way about.
+  const up = { elevation: -0.4 };
+  ok('the cut face goes in front from the side that is gone, and behind from the other',
+     below.caps_over === true && above.caps_over === false
+     && cutDraw('z,12', up).caps_over === false && cutDraw('-z,12', up).caps_over === true);
+  ok('and says where it is, over what, and which side is gone',
+     JSON.stringify(below.section) === JSON.stringify({
+       above: true, axis: 'z', mm: 12, range: [0, 30],
+       said: 'section in z at 12.0000 mm, the +z side cut away' }), JSON.stringify(below.section));
+
+  // **The cut face is coloured from the cells it cuts.** The dots z,18 draws and z,16 does not are
+  // the layer at 17.5 mm, which holds the hot spot; the face at 16 mm is through that layer, so
+  // their colours are the same thirty-six. Another layer has none of the hot spot in it.
+  const rgb = c => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
+  const colours = list => list.map(c => rgb(c).join()).sort();
+  const at16 = cutDraw('z,16'), at18 = cutDraw('z,18');
+  const lower = new Set(at16.dots.map(d => JSON.stringify(d)));
+  const layer = colours(at18.dots.filter(d => !lower.has(JSON.stringify(d))).map(d => d[3]));
+  const face = colours(at16.caps.map(c => c[1]));
+  ok('the cut face is in the colours of the cells it is through',
+     layer.length === 36 && new Set(layer).size > 1 && JSON.stringify(face) === JSON.stringify(layer),
+     `${layer.length} cells in ${new Set(layer).size} colours; ${face[0]} ... ${face.at(-1)}`);
+  ok('each a square of four corners, on the canvas',
+     at16.caps.every(([ring]) => ring.length === 4 && ring.flat().every(Number.isFinite)));
+
+  // **An axis alone goes through the middle**, 15 mm, which is the boundary between two layers:
+  // three layers a side, and a face from either. The plane it says is the plane it drew, so
+  // sending it back is the same picture.
+  for (const side of ['', '-']) {
+    const mid = cutDraw(side + 'z');
+    ok(`${side}z cuts through the middle, with a face`,
+       mid.dots.length === 108 && mid.caps.length === 36 && mid.section.mm === 15,
+       `${mid.dots.length}, ${mid.caps.length}, ${mid.section?.mm}`);
+    ok('and sending back where it says it is draws the same',
+       JSON.stringify(cutDraw(`${side}z,${mid.section.mm}`)) === JSON.stringify(mid));
+  }
+  const over = cutDraw('z,31'), under = cutDraw('z,-1');
+  ok('a plane past the block keeps all of it, one before it none, and neither has a face',
+     JSON.stringify([over.lines, over.dots]) === JSON.stringify([whole.lines, whole.dots])
+     && over.caps.length + under.caps.length + under.lines.length + under.dots.length === 0,
+     `${over.dots.length}; ${under.lines.length}, ${under.dots.length}`);
+  for (const word of ['w', 'w,3', 'z,six', '', 'z,', 6]) {
+    const no = cutDraw(word);
+    ok(`the section ${JSON.stringify(word)} is refused rather than drawn uncut`,
+       (no.error || '').includes(`got ${JSON.stringify(word)}`) && no.lines === undefined, no.error);
+  }
+
+  // Bodies, which have no box and no face: 108 atoms, on one side or the other.
+  const crystal = readFileSync(join(here, '..', 'pantometry-world', 'scenes', '08-atoms-crystal.json'), 'utf8');
+  call(w.pantometry_check, crystal);
+  take(w.pantometry_run());
+  const atoms = cutDraw();
+  const near = cutDraw('x'), far = cutDraw('-x');
+  ok('a crystal is shared out between the two sides of its middle',
+     atoms.dots.length === 108 && near.dots.length > 0 && far.dots.length > 0
+     && partition(atoms, near, far) === 0 && near.caps.length === 0,
+     `${near.dots.length} + ${far.dots.length}, ${partition(atoms, near, far)}`);
+  // A box whose middle is a boundary its millimetres do not land on: 24 mm of 1 mm cells, where one
+  // side of this plane had a face of 864 cells and the other had none.
+  const ball = readFileSync(join(here, '..', 'pantometry-world', 'scenes', '35-a-hot-ball-beside-a-bored-hole.json'), 'utf8');
+  call(w.pantometry_check, ball);
+  take(w.pantometry_run());
+  const faces = ['z', '-z'].map(s => cutDraw(s).caps.length);
+  ok('scene 35 cut through its middle has a face from both sides', faces.every(n => n > 800),
+     faces.join(', '));
 }
 
 // The battery runs in the page too, and says the same things.
@@ -723,7 +847,7 @@ console.log('\nsweeping a value, a run at a time');
 // own script against this module, in a process of its own because it replaces globals the page
 // reads. It holds a count, and the count is pinned: a claim that stopped being reached would
 // otherwise leave "all held" true of fewer claims.
-const PAGE_CLAIMS = 50;
+const PAGE_CLAIMS = 60;
 const page = spawnSync(process.execPath, [join(here, 'pagetest.mjs')],
                        { encoding: 'utf8', timeout: 600000 });
 process.stdout.write((page.stdout || '') + (page.stderr || ''));

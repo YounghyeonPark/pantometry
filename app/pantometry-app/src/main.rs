@@ -398,7 +398,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
             // **A section plane**: `z,6` cuts away what is above `z = 6 mm`, `-z,6` what is below.
             // Refused when it does not read, because an uncut picture is what a typo would draw.
             "--section" => {
-                let Some(s) = said.and_then(edit::section_from) else {
+                let Some(s) = said.and_then(viewer_core::Section::read) else {
                     let got = said.unwrap_or("nothing");
                     return Err(format!(
                         "--section takes an axis and millimetres, such as z,6 or -x,2.5; got {got}"

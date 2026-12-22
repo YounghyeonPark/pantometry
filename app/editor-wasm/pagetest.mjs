@@ -49,13 +49,16 @@ class El {
     walk(this);
     return out;
   }
+  // Paint is discarded, but the order of it is kept: a face painted under what it is in front of
+  // is hidden, and nothing else here would say so.
   getContext() {
     return new Proxy({}, {
-      get: (_, k) => k === 'measureText' ? () => ({ width: 0 }) : () => {},
+      get: (_, k) => k === 'measureText' ? () => ({ width: 0 }) : () => { painted.push(k); },
       set: () => true,
     });
   }
 }
+const painted = [];
 const byId = {};
 const $ = id => (byId[id] ||= new El(id === 'canvas' ? 'canvas' : 'div', id));
 const created = [];
@@ -161,6 +164,60 @@ ok('and says the 20 frames the scene asked for, with a slider over all 21',
    `${status()}; max ${$('frame').max}, value ${$('frame').value}, disabled ${$('frame').disabled}`);
 ok('which the module draws in colour', !last().error && last().dots.length > 0,
    JSON.stringify(last()?.error ?? last()?.dots?.length));
+
+// --- a section, on the block it opened with ---------------------------------------------------
+// 8 x 8 x 8 cells of 5 mm: 512 cells, a middle at 20 mm, and 64 cells to a layer.
+const lastSent = () => sent[sent.length - 1];
+ok('with no section the page asks for none and hides its controls',
+   lastSent().section === undefined && $('cutting').hidden && last().dots.length === 512,
+   `${lastSent().section}, ${last().dots.length}`);
+painted.length = 0;
+$('cut').value = 'z';
+$('cut').onchange();
+ok('choosing z asks for a plane through the middle, and the module draws half and a face',
+   lastSent().section === 'z' && last().dots.length === 256 && last().caps.length === 64,
+   `${lastSent().section}, ${last().dots.length}, ${last().caps?.length}`);
+ok('the controls show what was cut: a slider over the block, at 20 mm, and the words',
+   !$('cutting').hidden && !$('cut-at').disabled && +$('cut-at').min === 0 && +$('cut-at').max === 40
+   && +$('cut-at').value === 20 && !$('cut-flip').checked
+   && $('cut-said').textContent === 'section in z at 20.0000 mm, the +z side cut away',
+   `${$('cut-at').min}..${$('cut-at').max} at ${$('cut-at').value}; ${$('cut-said').textContent}`);
+ok('seen from the side that is gone, the face is painted over every cell',
+   last().caps_over === true && painted.filter(k => k === 'closePath').length === 64
+   && painted.indexOf('closePath') > painted.lastIndexOf('arc'),
+   `${painted.indexOf('closePath')} against ${painted.lastIndexOf('arc')}`);
+$('cut-at').value = '12.5';
+$('cut-at').oninput();
+ok('moving the slider moves the plane: three layers kept, and the third is what it is through',
+   lastSent().section === 'z,12.5' && last().dots.length === 3 * 64 && last().caps.length === 64,
+   `${lastSent().section}, ${last().dots.length}, ${last().caps?.length}`);
+painted.length = 0;
+$('cut-flip').checked = true;
+$('cut-flip').onchange();
+ok('keeping the + side is the same plane from the other side',
+   lastSent().section === '-z,12.5' && last().dots.length === 6 * 64 && last().caps.length === 64,
+   `${lastSent().section}, ${last().dots.length}`);
+ok('whose face is painted before anything', last().caps_over === false
+   && painted.lastIndexOf('closePath') < painted.indexOf('arc'),
+   `${painted.lastIndexOf('closePath')} against ${painted.indexOf('arc')}`);
+$('cut').value = 'x';
+$('cut').onchange();
+ok('another axis starts from its own middle, the side kept', lastSent().section === '-x'
+   && last().section.mm === 20 && last().dots.length === 256, `${lastSent().section}`);
+// Opened from a file, another scene: a block of 10 mm, whose middle is 5 mm.
+$('cut-at').value = '12.5';
+$('cut-at').oninput();
+await $('open').onchange({ target: { files: [{ name: 'small.json', text: async () => JSON.stringify({
+  title: 'a small block', duration_s: 1, frames: 2,
+  domains: [{ kind: 'block', name: 'small', cells: [4, 4, 4], cell_mm: 2.5, initial_c: 20 }],
+}) }] } });
+ok('a scene opened from a file has none of the last one\'s cells, and is cut through its own middle',
+   last().dots.length === 0 && last().lines.length === 8 && last().section?.mm === 5
+   && +$('cut-at').max === 10 && lastSent().section === '-x,5', JSON.stringify(last().section));
+$('cut').value = '';
+$('cut').onchange();
+ok('off is off', lastSent().section === undefined && last().section === null
+   && last().lines.length === 12 && $('cutting').hidden, `${lastSent().section}`);
 
 // --- a scene that does not parse ------------------------------------------------------------
 type('{');

@@ -265,6 +265,9 @@ fn give(s: String) -> *mut u8 {
 /// failure alike, because a page redraws from whatever it has and an error must not blank the
 /// viewport the last good parse filled.
 ///
+/// **The last run is let go**, as the native editor lets go of it: it is a run of another text, and
+/// kept, it was drawn over the scene that replaced it, inside bounds stretched to hold both.
+///
 /// # Safety
 ///
 /// `ptr` must be valid for `len` bytes of UTF-8.
@@ -301,6 +304,7 @@ pub unsafe extern "C" fn pantometry_check(ptr: *const u8, len: usize) -> *mut u8
     let s = state();
     s.text = text;
     s.checked = checked;
+    s.run = None;
     give(out.to_string())
 }
 
@@ -369,6 +373,15 @@ pub extern "C" fn pantometry_verify(deep: u32) -> *mut u8 {
 /// `[corners, filled, strong]` — the whole face, then its patch; `edges`, a box of cells; and
 /// `hint`. Or `unaimed`, why it cannot be pointed at. **The page paints and decides nothing**,
 /// which is what keeps one camera and one colour rule across the native window and the browser.
+///
+/// With `section`, a plane as [`viewer_core::Section::read`] writes it, `z,6` or `-x,2.5`, one side
+/// of it is left out; an axis alone, `z` or `-z`, cuts through the middle of what is framed. The
+/// scene's edges, a surface's and a ray's are ended on the plane, a body or a field's cell is drawn
+/// where its centre is kept, and `caps` holds the field on the plane, each cell's cross-section a
+/// polygon and its colour. `caps_over` says when to paint them: everything drawn is on the kept
+/// side, so from the removed side the plane is in front of all of it, and otherwise behind all of
+/// it. `section` comes back with `axis`, `above`, `mm`, the `range` in millimetres and `said`.
+/// Labels and what an `aim` states are not cut. A word that does not read is an `error`.
 ///
 /// `x` and `y` come back in the projection's own normalised units, `-1..1` across the shorter
 /// side, so the page maps them exactly as the native shell does: `px = cx + x·w/2`,
@@ -440,9 +453,36 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         );
     };
 
+    let cut = match req.get("section").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => match v.as_str().and_then(|word| cut_of(word, bounds)) {
+            Some(cut) => Some(cut),
+            None => {
+                return give(
+                    serde_json::json!({ "error": format!(
+                        "a section is an axis and millimetres, such as z,6 or -x,2.5; got {v}"
+                    ) })
+                    .to_string(),
+                )
+            }
+        },
+    };
+    let section = cut.map(|(s, _)| s);
+
     let (camera, framing) = camera_of(&req, bounds, aspect, want_fit);
     let project = |p: [f64; 3]| camera.project(p, &framing, aspect);
+    // A stroke between two world points, ended where the section cuts it.
+    let stroke = |a: [f64; 3], b: [f64; 3], colour: &str, width: f64| {
+        let (a, b) = match &section {
+            Some(s) => s.clip(a, b)?,
+            None => (a, b),
+        };
+        let (a, b) = (project(a), project(b));
+        Some(serde_json::json!([a.x, a.y, b.x, b.y, colour, width]))
+    };
+    let kept = |p: [f64; 3]| section.is_none_or(|s| s.keeps(p));
 
+    let mut caps: Vec<serde_json::Value> = Vec::new();
     let mut lines: Vec<serde_json::Value> = Vec::new();
     let mut dots: Vec<serde_json::Value> = Vec::new();
     let mut labels: Vec<serde_json::Value> = Vec::new();
@@ -454,8 +494,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
     // while editing and before anything is computed.
     for b in &s.checked.boxes {
         for (i, j) in editor_core::EDGES {
-            let (a, c) = (project(b.corners[i]), project(b.corners[j]));
-            lines.push(serde_json::json!([a.x, a.y, c.x, c.y, "#6b7683", 1.0]));
+            lines.extend(stroke(b.corners[i], b.corners[j], "#6b7683", 1.0));
         }
         let at = project(b.corners[0]);
         labels.push(serde_json::json!([at.x, at.y, b.name]));
@@ -524,16 +563,8 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                         for t in panel.surface_faces() {
                             let v = values.get(t[0]).copied().unwrap_or(0.0);
                             for k in 0..3 {
-                                let a = project(placed[t[k]]);
-                                let b = project(placed[t[(k + 1) % 3]]);
-                                lines.push(serde_json::json!([
-                                    a.x,
-                                    a.y,
-                                    b.x,
-                                    b.y,
-                                    shade(v, scale),
-                                    0.7
-                                ]));
+                                let (a, b) = (placed[t[k]], placed[t[(k + 1) % 3]]);
+                                lines.extend(stroke(a, b, &shade(v, scale), 0.7));
                             }
                         }
                     }
@@ -541,11 +572,11 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                         positions, values, ..
                     } => {
                         for (i, v) in values.iter().enumerate() {
-                            let q = project([
-                                positions[3 * i],
-                                positions[3 * i + 1],
-                                positions[3 * i + 2],
-                            ]);
+                            let at = [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]];
+                            if !kept(at) {
+                                continue;
+                            }
+                            let q = project(at);
                             dots.push(serde_json::json!([q.x, q.y, 0.012, shade(*v, scale)]));
                         }
                     }
@@ -561,24 +592,10 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                                 .get(r + 1)
                                 .map_or(vertices.len() / 3, |x| *x as usize);
                             for w in lo..hi.saturating_sub(1) {
-                                let a = project([
-                                    vertices[3 * w],
-                                    vertices[3 * w + 1],
-                                    vertices[3 * w + 2],
-                                ]);
-                                let c = project([
-                                    vertices[3 * w + 3],
-                                    vertices[3 * w + 4],
-                                    vertices[3 * w + 5],
-                                ]);
-                                lines.push(serde_json::json!([
-                                    a.x,
-                                    a.y,
-                                    c.x,
-                                    c.y,
-                                    shade(*v, scale),
-                                    1.5
-                                ]));
+                                let at = |i: usize| {
+                                    [vertices[3 * i], vertices[3 * i + 1], vertices[3 * i + 2]]
+                                };
+                                lines.extend(stroke(at(w), at(w + 1), &shade(*v, scale), 1.5));
                             }
                         }
                     }
@@ -612,6 +629,32 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                             scale,
                         );
                         notes.push(out.note);
+                        // **The field on the plane**, the native editor's cut face: the dots are
+                        // cell centres, and without it a cut through a layer shows only gaps.
+                        if let Some(s) = &section {
+                            let cap = editor_core::field_cap(
+                                &corners,
+                                (*nx, *ny, *nz),
+                                *lattice,
+                                values,
+                                unit,
+                                scale,
+                                s,
+                            );
+                            let mut from = 0;
+                            while from < cap.source.len() {
+                                let cell = cap.source[from];
+                                let n = cap.source[from..].iter().take_while(|c| **c == cell);
+                                let to = from + n.count();
+                                let ring: Vec<[f64; 2]> = cap.positions[from..to]
+                                    .iter()
+                                    .map(|p| project(*p))
+                                    .map(|q| [q.x, q.y])
+                                    .collect();
+                                caps.push(serde_json::json!([ring, encoded(cap.colours[from])]));
+                                from = to;
+                            }
+                        }
                         // The splat's screen size from the box's own projected span, so a coarse
                         // field draws fat cells and a fine one small ones.
                         let (p0, p7) = (project(corners[0]), project(corners[7]));
@@ -631,6 +674,7 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                         let placed: Vec<(viewer_core::Projected, [u8; 4])> = out
                             .splats
                             .iter()
+                            .filter(|sp| kept(sp.at))
                             .map(|sp| (project(sp.at), sp.rgba))
                             .collect();
                         let depths: Vec<f64> = placed.iter().map(|(q, _)| q.depth).collect();
@@ -715,9 +759,18 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
         }
     });
 
+    let eye = camera.ray(0.0, 0.0, &framing, aspect).origin;
+    let cut = cut.map(|(s, mm)| {
+        serde_json::json!({
+            "axis": (["x", "y", "z"][s.axis]), "above": s.above, "mm": mm,
+            "range": [bounds[s.axis] * 1e3, bounds[s.axis + 3] * 1e3], "said": s.said(),
+        })
+    });
+
     give(
         serde_json::json!({
             "lines": lines, "dots": dots, "labels": labels, "notes": notes,
+            "caps": caps, "caps_over": !kept(eye), "section": cut,
             "readings": readings, "t": t, "clock": clock(s.run.as_ref(), t),
             "colourings": colourings, "aim": aim,
             "camera": { "azimuth": camera.azimuth, "elevation": camera.elevation,
@@ -739,6 +792,29 @@ fn bounds_of(s: &State) -> Option<[f64; 6]> {
         }
     }
     bounds
+}
+
+/// A request's section, and where it is in millimetres as the page is told it: a plane written out,
+/// or an axis alone, which cuts through the middle of `bounds`.
+///
+/// The middle goes through the same words a page would send back, so the plane it is told is the
+/// plane that was drawn: a middle in metres, returned in millimetres and read again, can come back
+/// one rounding away, and through an odd number of layers the middle is a layer of cell centres,
+/// which that rounding keeps or drops.
+fn cut_of(word: &str, bounds: [f64; 6]) -> Option<(viewer_core::Section, f64)> {
+    let word = if word.contains(',') {
+        word.to_string()
+    } else {
+        let axis = match word.trim_start_matches(['+', '-']) {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            _ => return None,
+        };
+        format!("{word},{}", 0.5 * (bounds[axis] + bounds[axis + 3]) * 1e3)
+    };
+    let mm = word.split_once(',')?.1.trim().parse().ok()?;
+    Some((viewer_core::Section::read(&word)?, mm))
 }
 
 /// The camera a request states, over `bounds`, fitted to them when it asks. One function for the
@@ -1186,6 +1262,20 @@ pub unsafe extern "C" fn pantometry_sweep(ptr: *const u8, len: usize) -> *mut u8
 /// its own answer to whether this belonged here.
 fn shade(value: f64, scale: Option<(f64, f64)>) -> String {
     let [r, g, b] = editor_core::value_colour(value, scale);
+    format!("rgb({r},{g},{b})")
+}
+
+/// A linear colour, which is what the native shader is handed, as the sRGB a canvas takes.
+fn encoded(linear: [f32; 3]) -> String {
+    let [r, g, b] = linear.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (255.0 * s).round() as u8
+    });
     format!("rgb({r},{g},{b})")
 }
 
