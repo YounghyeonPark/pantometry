@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use image::ImageEncoder;
-use viewer_core::{segments, Camera, Framing, Run};
+use viewer_core::{segments_cut, Camera, Framing, Run, Section};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -90,7 +90,10 @@ pub fn run(args: &[String]) -> i32 {
         Some(p) => p.clone(),
         None => {
             eprintln!(
-                "usage: pantometry view <run.json> [--frame-panel NAME] [--colour-by FIELD] [--snapshot out.png [--frame N | --all-frames]]"
+                "usage: pantometry view <run.json> [--frame-panel NAME] [--colour-by FIELD] [--section [-]AXIS,MM] [--snapshot out.png [--frame N | --all-frames]]"
+            );
+            eprintln!(
+                "  --section z,6 cuts away what is above z = 6 mm, -z,6 what is below; S cycles"
             );
             eprintln!(
                 "  --frame-panel NAME frames one panel rather than the whole run; F cycles in the window"
@@ -182,8 +185,38 @@ pub fn run(args: &[String]) -> i32 {
         run.frames.len()
     );
     println!(
-        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn, C to colour it by its other fields, 1-7 to look from the front, back, left, right, top, bottom or isometrically"
+        "  drag to rotate, scroll to zoom, space to play, left/right to scrub, F to frame each panel in turn, C to colour it by its other fields, S to cut it through the middle, 1-7 to look from the front, back, left, right, top, bottom or isometrically"
     );
+
+    // **A section plane**, read as the editor reads it. Refused when it does not read, because an
+    // uncut picture is what a typo would draw -- and in a snapshot nobody is watching to notice.
+    let section: Option<Section> = {
+        let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+        let at: Vec<usize> = (0..rest.len())
+            .filter(|&i| rest[i] == "--section")
+            .collect();
+        match at.as_slice() {
+            [] => None,
+            [i] => {
+                let said = rest.get(i + 1).copied();
+                let Some(s) = said.and_then(crate::edit::section_from) else {
+                    let got = said.unwrap_or("nothing");
+                    eprintln!(
+                        "--section takes an axis and millimetres, such as z,6 or -x,2.5; got {got}"
+                    );
+                    return 2;
+                };
+                Some(s)
+            }
+            _ => {
+                eprintln!("--section was given twice");
+                return 2;
+            }
+        }
+    };
+    if section.is_some() {
+        println!("  {}", section_said(section.as_ref()));
+    }
 
     // **Which box the camera frames: the whole run, or one panel.** A run of several scales is
     // unreadable framed whole -- scene 14 puts a 20 mm bar beside orbits spanning 2.7e11 m, and the
@@ -260,6 +293,7 @@ pub fn run(args: &[String]) -> i32 {
             app.colour(of, field);
         }
         app.frame_on(framed.clone());
+        app.section = section;
         app.frame = at;
         app.legend = !tile;
         let count = app.run.frames.len();
@@ -371,6 +405,7 @@ pub fn run(args: &[String]) -> i32 {
         app.colour(of, field);
     }
     app.frame_on(framed);
+    app.section = section;
     event_loop.run_app(&mut app).expect("the window runs");
     0
 }
@@ -409,9 +444,28 @@ struct App {
     /// tell one scene from another at a glance, and the chooser prints the title and the kinds
     /// beside it.
     legend: bool,
+    /// A plane through the run, and the side of it cut away: `--section`, or `S` in the window.
+    /// The editor's, read the same way and drawn by the same `field_cap`.
+    section: Option<Section>,
     playing: bool,
     dragging: Option<(f64, f64)>,
     gpu: Option<Gpu>,
+}
+
+/// What a section cuts, in the words the editor's strip uses, for the terminal: a cut model must
+/// not be mistaken for a model with a part missing.
+fn section_said(section: Option<&Section>) -> String {
+    match section {
+        None => "no section".to_string(),
+        Some(s) => {
+            let name = ["x", "y", "z"][s.axis.min(2)];
+            let sign = if s.above { "+" } else { "-" };
+            format!(
+                "section in {name} at {:.4} mm, the {sign}{name} side cut away",
+                s.at * 1e3
+            )
+        }
+    }
 }
 
 /// `out.png` and frame 7 give `out-007.png`, so a sequence sorts and globs in frame order.
@@ -556,6 +610,7 @@ impl App {
             colour_by: BTreeMap::new(),
             camera: Camera::default(),
             legend: true,
+            section: None,
             frame: 0,
             playing: true,
             dragging: None,
@@ -563,6 +618,42 @@ impl App {
         };
         app.frame_on(None);
         app
+    }
+
+    /// The section `S` moves to: none, then through the framed box's middle normal to z, x and y,
+    /// each with the far side cut away and then the near, then none again.
+    ///
+    /// **Through the middle of what is framed**, because that is what the camera is looking at
+    /// and a plane anywhere else may cut nothing on the screen. A section that came from
+    /// `--section` somewhere else steps to the next one in the cycle from its axis and side.
+    fn next_section(&self) -> Option<Section> {
+        const CYCLE: [(usize, bool); 6] = [
+            (2, true),
+            (2, false),
+            (0, true),
+            (0, false),
+            (1, true),
+            (1, false),
+        ];
+        let next = match self.section {
+            None => 0,
+            Some(s) => {
+                let here = CYCLE
+                    .iter()
+                    .position(|&c| c == (s.axis, s.above))
+                    .unwrap_or(CYCLE.len() - 1);
+                if here + 1 == CYCLE.len() {
+                    return None;
+                }
+                here + 1
+            }
+        };
+        let (axis, above) = CYCLE[next];
+        Some(Section {
+            axis,
+            at: self.framing.centre[axis],
+            above,
+        })
     }
 
     /// The box the camera frames: every panel's, or one panel's, over **every frame**.
@@ -1079,6 +1170,13 @@ impl App {
             self.camera
                 .sees(&self.camera.project(p, &self.framing, aspect))
         };
+        // **And on the kept side of the section, if there is one.** Decided per primitive on the
+        // CPU like `seen`, because this pass has no shader of its own that could cut a face, and a
+        // triangle the plane runs through goes whole: the cut's edge is a staircase of the shell's
+        // cells. The face the plane opens is drawn by `field_cap` below, so a field is not an
+        // empty box when it is cut.
+        let section = self.section;
+        let seen = |p: [f64; 3]| seen(p) && section.is_none_or(|s| s.keeps(p));
         if let viewer_core::Panel::Surface { values, .. } = panel {
             let placed = panel.placed_surface_points();
             let faces = panel.surface_faces();
@@ -1146,7 +1244,7 @@ impl App {
             // and the cross pipeline below is the honest picture of it.
             if [*nx, *ny, *nz].iter().filter(|&&n| n > 1).count() >= 2 {
                 if let Some(corners) = panel.placed_corners() {
-                    let shell = editor_core::field_shell(
+                    let mut shell = editor_core::field_shell(
                         &corners,
                         (*nx, *ny, *nz),
                         *lattice,
@@ -1155,6 +1253,25 @@ impl App {
                         Some(span),
                         None,
                     );
+                    // The cut face, in the same lists so it is lit and kept by the same loop. Its
+                    // corners are already a hair inside the kept side, which is what lets `seen`
+                    // keep them.
+                    if let Some(section) = &section {
+                        let cap = editor_core::field_cap(
+                            &corners,
+                            (*nx, *ny, *nz),
+                            *lattice,
+                            values,
+                            unit,
+                            Some(span),
+                            section,
+                        );
+                        let base = shell.positions.len() as u32;
+                        shell.positions.extend(cap.positions);
+                        shell.normals.extend(cap.normals);
+                        shell.colours.extend(cap.colours);
+                        shell.indices.extend(cap.indices.iter().map(|i| i + base));
+                    }
                     // **Lambert on the CPU**, because the camera already projects here and the
                     // shader takes a colour rather than a light. One key light down the eye and a
                     // floor under it, which is what keeps a face turned away from being black and
@@ -1192,7 +1309,14 @@ impl App {
         // to build. A field that got a solid above skips them, or every cell would carry a cross
         // inside the block that is drawn over it.
         if tris.is_empty() {
-            for s in segments(panel, &self.camera, &self.framing, aspect, span) {
+            for s in segments_cut(
+                panel,
+                &self.camera,
+                &self.framing,
+                aspect,
+                span,
+                section.as_ref(),
+            ) {
                 if !self.camera.sees(&s.from) || !self.camera.sees(&s.to) {
                     continue;
                 }
@@ -1405,6 +1529,10 @@ impl ApplicationHandler for App {
                         }];
                         self.camera.look(view);
                         println!("  looking from the {}", view.name().to_lowercase());
+                    }
+                    PhysicalKey::Code(KeyCode::KeyS) => {
+                        self.section = self.next_section();
+                        println!("  {}", section_said(self.section.as_ref()));
                     }
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => {}
@@ -2131,6 +2259,88 @@ mod tests {
         // was out by a factor of 3.7.
         let tolerance = 8.0 * f32::EPSILON as f64 / drawn.min(across as f64);
         (bar, geometry, tolerance)
+    }
+
+    /// **A section cuts the shaded field and opens its face, by counts worked out beforehand.**
+    ///
+    /// A centred 6 x 6 x 6 field over a 6 mm cube is 216 cells of 1 mm, and the shell is their
+    /// outside: six faces of 36 squares, two triangles each, 432. Cut at `z = 2.5 mm` with the top
+    /// cut away, what is wholly below is the floor (72), the two layers of side wall under the
+    /// plane (4 sides x 6 x 2 layers x 2 = 96) -- the layer the plane runs through goes whole, a
+    /// triangle with a corner across being dropped -- and the cap, 36 cells cut square, a quad
+    /// each and so two triangles (72): 240. The other side is the roof, three layers of wall and
+    /// the cap: 72 + 144 + 72 = 288. A plane outside the box keeps all or nothing, and nothing
+    /// means nothing: the crosses a field falls back to are cut too, so an empty solid does not
+    /// turn into a cloud of them.
+    #[test]
+    fn a_section_cuts_the_field_and_opens_its_face() {
+        let values: Vec<f64> = (0..216).map(|i| 300.0 + i as f64).collect();
+        let json = format!(
+            r#"{{"format": 3, "title": "a cube", "frames": [{{"t": 0, "panels": [
+                {{"name": "hot", "unit": "K", "kind": "field", "lattice": "centred",
+                  "nx": 6, "ny": 6, "nz": 6, "extent_m": [0, 0, 0, 0.006, 0.006, 0.006],
+                  "values": {values:?}}}], "readings": []}}]}}"#
+        );
+        let run = viewer_core::Run::from_json(&json).expect("the run parses");
+        let mut app = super::App::new(run, "hot".to_string());
+        let mut count = |section: Option<viewer_core::Section>| {
+            app.section = section;
+            let panel = app.run.frames[0].panels[0].clone();
+            let (tris, lines) = app.panel_vertices(&panel, 16.0 / 9.0);
+            (tris.len() / 3, lines.len())
+        };
+        let at = |axis: usize, mm: f64, above: bool| {
+            Some(viewer_core::Section {
+                axis,
+                at: mm * 1e-3,
+                above,
+            })
+        };
+        assert_eq!(count(None), (432, 0), "the whole shell");
+        assert_eq!(count(at(2, 2.5, true)), (240, 0), "+z cut away at 2.5 mm");
+        assert_eq!(count(at(2, 2.5, false)), (288, 0), "-z cut away at 2.5 mm");
+        // The same on another axis, from the other end: x = 4.5 mm keeps four whole layers.
+        assert_eq!(
+            count(at(0, 4.5, true)),
+            (72 + 4 * 6 * 4 * 2 + 72, 0),
+            "+x cut away at 4.5 mm"
+        );
+        assert_eq!(count(at(2, 100.0, true)), (432, 0), "a plane above the box");
+        assert_eq!(count(at(2, -100.0, true)), (0, 0), "a plane under the box");
+    }
+
+    /// **`S` walks every axis and side through the framed middle, then comes back to none.**
+    #[test]
+    fn s_cycles_the_section_through_the_middle_and_off() {
+        let mut app = a_box();
+        let centre = app.framing.centre;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            app.section = app.next_section();
+            seen.push(app.section.map(|s| (s.axis, s.above, s.at)));
+        }
+        let middle = |axis: usize, above: bool| Some((axis, above, centre[axis]));
+        assert_eq!(
+            seen,
+            vec![
+                middle(2, true),
+                middle(2, false),
+                middle(0, true),
+                middle(0, false),
+                middle(1, true),
+                middle(1, false),
+                None
+            ]
+        );
+        assert_eq!(super::section_said(None), "no section");
+        assert_eq!(
+            super::section_said(Some(&viewer_core::Section {
+                axis: 1,
+                at: 0.0025,
+                above: false
+            })),
+            "section in y at 2.5000 mm, the -y side cut away"
+        );
     }
 
     /// A box of known size, 30 x 10 x 5 mm well away from the origin, marked by a body at each of

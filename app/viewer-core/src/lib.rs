@@ -1412,6 +1412,25 @@ pub fn segments(
     aspect: f64,
     span: (f64, f64),
 ) -> Vec<Segment> {
+    segments_cut(panel, camera, framing, aspect, span, None)
+}
+
+/// [`segments`], less what a [`Section`] cuts away.
+///
+/// **Decided in the world, before the projection**, because a [`Segment`] carries only where its
+/// ends land on the screen and a plane is somewhere in the scene. A sample's cross goes with its
+/// sample; a path's piece and a bond's half go when either end is cut away, which drops the piece
+/// that straddles the plane rather than shortening it — the same rule the editor's painter applies
+/// to a line, and a line is too thin for the difference to be a picture.
+pub fn segments_cut(
+    panel: &Panel,
+    camera: &Camera,
+    framing: &Framing,
+    aspect: f64,
+    span: (f64, f64),
+    section: Option<&Section>,
+) -> Vec<Segment> {
+    let kept = |p: [f64; 3]| section.is_none_or(|s| s.keeps(p));
     let mut out = Vec::new();
 
     // **A cross, for the two panels that are not lines.** A body and a field sample are points,
@@ -1423,6 +1442,9 @@ pub fn segments(
     // `PanelData::paths` is built by two examples and by tests and by no `Domain` at all: none of
     // the thirty scenes could be drawn by `pantometry view` or captured by its `--snapshot`.
     let mut cross = |at: [f64; 3], shade: f64| {
+        if !kept(at) {
+            return;
+        }
         let c = camera.project(at, framing, aspect);
         const ARM: f64 = 0.006;
         let tick = |dx: f64, dy: f64| Projected {
@@ -1493,6 +1515,9 @@ pub fn segments(
                 .unwrap_or(vertices.len() / 3);
             let shade = shade_of(values.get(k).copied().unwrap_or(0.0));
             for i in from..to.saturating_sub(1) {
+                if !kept(placed[i]) || !kept(placed[i + 1]) {
+                    continue;
+                }
                 // Through `placed_vertices` like the editor's two painters, so every place that
                 // turns a panel into geometry applies the placement in one function rather than in
                 // its own four lines. This was the last one that did not.
@@ -1537,6 +1562,9 @@ pub fn segments(
                 (from[2] + to[2]) / 2.0,
             ];
             for (p, q, v) in [(*from, mid, va), (mid, *to, vb)] {
+                if !kept(p) || !kept(q) {
+                    continue;
+                }
                 out.push(Segment {
                     from: camera.project(p, framing, aspect),
                     to: camera.project(q, framing, aspect),

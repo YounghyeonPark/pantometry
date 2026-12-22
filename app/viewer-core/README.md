@@ -19,6 +19,14 @@ one, the colour bar with it. Before `of`, every panel was drawn and a structure 
 one place, the last one written on top. `Run::drawn` is what a picture frames and steps through;
 `Run::panels` is every name in the file.
 
+**S** cuts everything on screen with a plane through the middle of what is framed, normal to `z`,
+`x` then `y`, each side in turn and then none. `--section z,6` opens cut above `z = 6 mm`, `-z,6`
+below it, in the window or a snapshot; a flag that does not read is refused, because an uncut
+picture is what a typo would draw. The plane is the editor's `Section`, and so is the face it opens
+in a field, `editor_core::field_cap`. The edge is not the editor's. That one is cut per pixel; this
+shell projects on the CPU, so a triangle, a ray's piece or half a bond with an end past the plane
+goes whole, and a field's walls end in a step of up to one cell where the plane meets them.
+
 ## Framing one panel, because zoom cannot
 
 The window frames every panel at once, which is the right default and was the only choice. Scene

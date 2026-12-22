@@ -168,3 +168,116 @@ fn a_section_that_does_not_read_is_refused() {
         "a second --section was taken"
     );
 }
+
+/// The traced optical bench the viewer's own tests read: rays along `z` from -40 to 63 mm.
+fn bench() -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../viewer-core/tests/runs/bench.json")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn view(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_pantometry"))
+        .arg("view")
+        .arg(bench())
+        .args(args)
+        .output()
+        .expect("the binary runs")
+}
+
+/// **The GPU viewer reads `--section` as the editor does, and refuses it the same way.** Before a
+/// window or a GPU is asked for, so this runs on any machine.
+///
+/// **Every call asks for a snapshot**, though none should get as far as writing one. Without it a
+/// flag wrongly taken opens a window, and the test waits on that window instead of failing.
+#[test]
+fn the_viewer_refuses_a_section_that_does_not_read() {
+    let unused = std::env::temp_dir().join(format!(
+        "pantometry-view-refused-{}.png",
+        std::process::id()
+    ));
+    let unused = unused.to_string_lossy();
+    for bad in ["q,4", "z", "z,four", "z,NaN", "--z,1"] {
+        let out = view(&["--section", bad, "--snapshot", &unused]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(2) && err.contains("--section takes an axis and millimetres"),
+            "view --section {bad} was taken: {}{err}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let twice = view(&[
+        "--section",
+        "z,1",
+        "--section",
+        "z,2",
+        "--snapshot",
+        &unused,
+    ]);
+    assert!(
+        twice.status.code() == Some(2)
+            && String::from_utf8_lossy(&twice.stderr).contains("--section was given twice"),
+        "a second --section was taken by the viewer"
+    );
+}
+
+/// **A viewer snapshot is cut where it says, and a plane that cuts nothing changes no pixel.**
+///
+/// Through the GPU, so it skips — loudly — on a machine with no adapter. A plane past the bench's
+/// far end must give the uncut picture byte for byte, or the cut is moving something it should
+/// not; one through the middle must light fewer pixels and say which side it took away.
+#[test]
+fn a_viewer_snapshot_is_cut_by_its_section() {
+    let dir = std::env::temp_dir().join(format!("pantometry-view-section-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let shot = |name: &str, section: Option<&str>| -> Option<(Vec<u8>, usize, String)> {
+        let path = dir.join(format!("{name}.ppm"));
+        let mut args = vec![
+            "--snapshot".to_string(),
+            path.to_string_lossy().into_owned(),
+        ];
+        if let Some(s) = section {
+            args.extend(["--section".to_string(), s.to_string()]);
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = view(&refs);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        if said.contains("no GPU") || said.contains("no adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "the snapshot refused:\n{said}");
+        // `wrote <path> — <lit> of <all> pixels carry a line`
+        let lit = said
+            .lines()
+            .filter(|l| l.contains("pixels carry a line"))
+            .find_map(|l| {
+                let (_, rest) = l.split_once(" — ")?;
+                rest.split_whitespace().next()?.parse::<usize>().ok()
+            })
+            .unwrap_or_else(|| panic!("no pixel count in:\n{said}"));
+        Some((std::fs::read(&path).expect("the snapshot"), lit, said))
+    };
+    let Some((whole, whole_lit, _)) = shot("whole", None) else {
+        eprintln!(
+            "SKIPPED a_viewer_snapshot_is_cut_by_its_section: no GPU adapter on this machine"
+        );
+        return;
+    };
+    let (past, _, past_said) = shot("past", Some("z,100")).expect("a GPU a moment ago");
+    assert!(
+        past == whole,
+        "a plane past the far end changed the picture:\n{past_said}"
+    );
+    let (_, half_lit, half_said) = shot("half", Some("z,10")).expect("a GPU a moment ago");
+    assert!(
+        half_said.contains("section in z at 10.0000 mm, the +z side cut away"),
+        "the snapshot did not say what it cut:\n{half_said}"
+    );
+    assert!(
+        half_lit < whole_lit,
+        "cut at z = 10 mm, {half_lit} pixels lit against {whole_lit} uncut"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
