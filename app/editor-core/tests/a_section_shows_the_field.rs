@@ -233,6 +233,72 @@ fn a_cell_with_no_value_is_a_hole_and_a_plane_that_misses_cuts_nothing() {
     }
 }
 
+/// **A plane on the boundary between two layers cuts a face from either side**, whichever way its
+/// position was rounded. The middle of a box with an even number of cells is such a plane, and the
+/// middle is where every shell opens a section. In exact arithmetic the kept layer touches the
+/// plane; in `f64` its face can come out `1e-18` m short of it, and a rule that asked for a touch
+/// drew nothing at all: a block cut open onto an empty box.
+///
+/// Held against what is known of the grid: the layer is the one on the kept side, all of it, once.
+#[test]
+fn a_plane_between_two_layers_cuts_the_kept_one_from_either_side() {
+    let mut planes = 0;
+    for n in [2usize, 4, 6, 12] {
+        let values = vec![0.5; n * n * n];
+        // Cell sizes that are not binary fractions of a metre, and a box off the origin.
+        for (cell_mm, from) in [(1.0, 0.0), (1.5, 0.0), (2.0, 0.0), (0.7, 0.0), (5.0, 0.031)] {
+            let side = n as f64 * cell_mm * 1e-3;
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|bits| {
+                std::array::from_fn(|a| from + if bits >> a & 1 == 1 { side } else { 0.0 })
+            });
+            for axis in 0..3 {
+                for boundary in 1..n {
+                    let metres = from + boundary as f64 * cell_mm * 1e-3;
+                    // As the shells arrive at it: in metres, and through the millimetres a flag,
+                    // a slider or a page states.
+                    for at in [
+                        metres,
+                        metres * 1e3 * 1e-3,
+                        metres.next_up(),
+                        metres.next_down(),
+                    ] {
+                        for above in [true, false] {
+                            let c = cap(
+                                &corners,
+                                n,
+                                Lattice::Centred,
+                                &values,
+                                Section { axis, at, above },
+                            );
+                            let cells: std::collections::BTreeSet<u32> =
+                                c.source.iter().copied().collect();
+                            let step = [1, n, n * n][axis];
+                            let kept = if above { boundary - 1 } else { boundary };
+                            assert!(
+                                cells.len() == n * n
+                                    && cells.iter().all(|s| *s as usize / step % n == kept),
+                                "{n} cells of {cell_mm} mm from {from}, axis {axis} at {at:e} above \
+                                 {above}: {} cells of layer {kept}, want {}",
+                                cells.len(),
+                                n * n
+                            );
+                            let want = (side * (1.0 - 1.0 / n as f64)).powi(2);
+                            assert!(
+                                (area(&c) / want - 1.0).abs() < 1e-9,
+                                "area {} against {want}: a cell drawn twice or not whole",
+                                area(&c)
+                            );
+                            planes += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 1 + 3 + 5 + 11 boundaries, five boxes, three axes, four roundings, two sides.
+    assert_eq!(planes, 20 * 5 * 3 * 4 * 2);
+}
+
 /// `Section::keeps` and `Section::local` say the same thing: a point is kept exactly where its
 /// framing-local position is not past the local plane, which is the test the shader makes.
 #[test]

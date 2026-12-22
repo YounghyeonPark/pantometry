@@ -1380,7 +1380,6 @@ pub fn field_cap(
     let sign = if section.above { 1.0 } else { -1.0 };
     let d0 = sign * (o[a] - section.at);
     let g = [sign * e[0][a], sign * e[1][a], sign * e[2][a]];
-    let past = |u: [f64; 3]| d0 + g[0] * u[0] + g[1] * u[1] + g[2] * u[2];
     let diagonal = (0..3)
         .map(|k| {
             let s = e[0][k] + e[1][k] + e[2][k];
@@ -1389,6 +1388,14 @@ pub fn field_cap(
         .sum::<f64>()
         .sqrt();
     let nudge = 1e-6 * diagonal;
+    // **Within rounding of the plane is on it.** A plane through the middle of an even number of
+    // layers is on the boundary between two, and in `f64` the kept layer's face came out short of
+    // it by a rounding, so nothing was cut and the box opened empty. A thousandth of the nudge,
+    // which moves the face further than this can, plus what the box's distance from the origin
+    // costs the subtraction in `d0`.
+    let on = 1e-9 * diagonal + 4.0 * f64::EPSILON * (o[a].abs() + section.at.abs());
+    let snapped = |d: f64| if d.abs() <= on { 0.0 } else { d };
+    let past = |u: [f64; 3]| snapped(d0 + g[0] * u[0] + g[1] * u[1] + g[2] * u[2]);
     let mut normal = [0.0f32; 3];
     normal[a] = sign as f32;
     // The two world axes the plane spans, for ordering a polygon's corners around its middle.
@@ -1410,7 +1417,7 @@ pub fn field_cap(
                     hi += x.max(y);
                 }
                 // Through it, or on its kept face — see above.
-                if !(lo < 0.0 && hi >= 0.0) {
+                if !(snapped(lo) < 0.0 && snapped(hi) >= 0.0) {
                     continue;
                 }
                 let corner = |bits: usize| -> [f64; 3] {

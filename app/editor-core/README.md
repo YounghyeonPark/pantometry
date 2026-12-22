@@ -194,6 +194,13 @@ against cross-sections, including `a·b/cos θ` through a turned box, and `a_sec
 counts the cell faces `--ui-dump` reads. `pantometry edit scene.json --run --section z,4.5` opens
 the window already cut. A click on the model can still pick a face that is cut away.
 
+**A plane between two layers of cells is on the boundary, however it was rounded.** The middle of
+an even number of layers is such a plane and is where a section opens. The kept layer's face could
+come out a rounding short of it in `f64`, and then nothing was drawn: scene 35 cut through its
+middle had a face of 864 cells from one side and none from the other. The browser editor's counts
+found it. `a_section_shows_the_field` now cuts every boundary of four grids at five cell sizes, from
+both sides and one `f64` either way, and asks for the whole of the kept layer once.
+
 **View → Frame selection** (and **frame this** in the inspector) re-frames the viewport on the
 selection: its box becomes the framing every projection, handle, label, probe, shaded mesh and the
 scale bar share, so nothing moves relative to anything else and what is far from it goes off
