@@ -144,15 +144,16 @@ the **same** camera, the same `viewer-core` segments and the same pipeline the w
 optical bench it reports
 
 ```text
-75643 of 792000 pixels carry a line (9.55%), in 101 shades
+60325 of 792000 pixels carry a line (7.62%), in 313 shades
 ```
 
 **This said `1046 ... in 3 shades`, and "three shades is the check worth having — one per field
 angle".** That was a true reading of a renderer that drew every line in the flat colour of its
 value, and it has not been that renderer for some time: a line is shaded by depth now, so a field
-angle is a family of shades rather than one. The committed fixture in `tests/runs/` has not changed
-since it was trimmed and reports 77506 in 100 shades when run today, so the drift is the renderer
-rather than the run. Nothing asserted either number, so nothing said it had moved.
+angle is a family of shades rather than one. Then the viewer took four samples a pixel, and a
+smoothed edge is a blend of what is on each side of it: about 100 shades became 313. The committed
+fixture in `tests/runs/`, which is what the line above is, has not changed since it was trimmed, so
+the drift is the renderer rather than the run. Nothing asserts either number.
 
 What survives is the weaker claim the count can still make: a snapshot in **one** shade is a
 value-to-colour mapping that has collapsed, and a snapshot in none is an empty vertex buffer. The
@@ -172,9 +173,9 @@ as a cloud of `+` glyphs: measured on a four-material power module, 5 045 lit pi
 shades**, with nothing in it to say where the die was.
 
 A field is a solid now, meshed by `pantometry_view::mesh` — the same geometry the glTF and USD
-exporters write and the editor's viewport shades — and depth-tested. The same module renders 152 160
-pixels in 17 shades, and the layers are visible. Point sets are still crosses, which is what a set
-of bodies is.
+exporters write and the editor's viewport shades — and depth-tested. The same module rendered 152 160
+pixels in 17 shades, before its edges were smoothed, and the layers are visible. Point
+sets are still crosses, which is what a set of bodies is.
 
 No RTX, no materials, no shadows, no editing, no USD. Those are a different product, and the
 recommendation on record is to **export into** the tools that already do them rather than rebuild

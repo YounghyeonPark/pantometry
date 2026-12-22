@@ -264,9 +264,11 @@ fn a_field_is_drawn_as_a_solid() {
 /// reader could not tell 119 °C from 1190, nor a 12 mm module from a 4 m room. `glyphs` is what
 /// makes numbers drawable by the pipeline that is already there.
 ///
-/// What is measured is the **shade count**, which is the one thing a legend must add: a colour bar
-/// is a ramp, so it puts tens of colours on a canvas that a flat-shaded solid alone does not have.
-/// Measured on `24-a-power-module-junction-to-ambient` at 1100x720: 17 shades without, 114 with.
+/// What is measured is the **ramp**: the most shades in one unbroken stretch of a row whose every
+/// pixel is the same as the one under it. A colour bar is 96 steps side by side, each a rectangle,
+/// and nothing else in the frame is. It was the number of shades in the whole picture, 17 without a
+/// legend and 114 with, until the viewer took four samples a pixel: a smoothed edge is a blend of
+/// what is on each side of it, and the tile that has no legend went to 140.
 ///
 /// And **not on a tile**. At 240x156 the labels are a fifth of the size they are laid out for and
 /// read as speckle, and the bar spans the full width so `crop_to_content` crops to the legend
@@ -289,7 +291,7 @@ fn a_snapshot_carries_a_legend_and_a_tile_does_not() {
         String::from_utf8_lossy(&ran.stderr)
     );
 
-    let shades = |extra: &[&str], name: &str| -> Option<usize> {
+    let ramp = |extra: &[&str], name: &str| -> Option<usize> {
         let shot = out.join(name);
         let mut argv = vec![
             "view".to_string(),
@@ -309,33 +311,49 @@ fn a_snapshot_carries_a_legend_and_a_tile_does_not() {
             return None;
         }
         assert!(drew.status.success(), "the viewer refused: {said}");
-        said.lines()
-            .find(|l| l.contains("wrote") && l.contains("shades"))
-            .and_then(|l| l.rsplit_once(", in "))
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .and_then(|n| n.parse().ok())
-            .or_else(|| panic!("no shade count in: {said}"))
+        let bytes = std::fs::read(&shot).expect("the snapshot is written");
+        // `P6`, the size, `255`: three lines, then the pixels.
+        let mut parts = bytes.splitn(4, |b| *b == b'\n');
+        assert_eq!(parts.next(), Some(&b"P6"[..]), "not the PPM this reads");
+        let size = String::from_utf8_lossy(parts.next().expect("a size")).into_owned();
+        let (w, h) = size.split_once(' ').expect("two numbers");
+        let (w, h): (usize, usize) = (w.parse().expect("a width"), h.parse().expect("a height"));
+        parts.next();
+        let rgb = parts.next().expect("the pixels");
+        assert_eq!(rgb.len(), 3 * w * h, "a {w}x{h} picture");
+        let at = |x: usize, y: usize| &rgb[3 * (y * w + x)..3 * (y * w + x) + 3];
+        let empty = at(0, 0);
+        let mut most = 0;
+        for y in 0..h - 1 {
+            let mut stretch = std::collections::HashSet::new();
+            for x in 0..w {
+                if at(x, y) == empty || at(x, y) != at(x, y + 1) {
+                    stretch.clear();
+                } else {
+                    stretch.insert(at(x, y));
+                    most = most.max(stretch.len());
+                }
+            }
+        }
+        println!("  {name}: {most} shades side by side");
+        Some(most)
     };
 
-    let Some(full) = shades(&[], "legend-full.png") else {
+    let Some(full) = ramp(&[], "legend-full.ppm") else {
         return;
     };
-    let Some(tile) = shades(&["--thumbnail"], "legend-tile.png") else {
+    let Some(tile) = ramp(&["--thumbnail"], "legend-tile.ppm") else {
         return;
     };
-    // A ramp is tens of colours. A flat-shaded solid on its own was 17.
+    // Half of the bar's 96 steps, on either side.
     assert!(
-        full > 60,
-        "a snapshot with a colour bar shows {full} shades, which is a solid with no ramp on it"
+        full > 48,
+        "a snapshot has {full} shades side by side, which is a solid with no colour bar"
     );
-    // And the tile stayed the solid it was — the legend is off, so no ramp joined it.
     assert!(
-        tile < 60,
-        "a tile shows {tile} shades, so the legend is being drawn into it"
+        tile < 48,
+        "a tile has {tile} shades side by side, so the legend is being drawn into it"
     );
-    // Both drew the object rather than only the legend.
-    assert!(
-        tile > 3,
-        "a tile shows {tile} shades, which is not a shaded solid"
-    );
+    // The tile drew the object, rather than nothing.
+    assert!(tile > 0, "a tile with nothing solid in it");
 }

@@ -5,7 +5,7 @@
 | what | where | why it exists |
 | --- | --- | --- |
 | `presets.rs` | `app/pantometry-world/src/` | the thirty-nine shipped scenes, grouped by what they are a simulation of, with each scene's text embedded |
-| 34 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 163 KiB in total and 4.8 KiB each, as `make.py` prints them — 166 565 bytes on 2026-12-12, with the material library's solder in 25 and 37, 166 639 on 2026-12-11, with scene 39's thin line cycled, 166 692 on 2026-12-10, with scene 39, 160 591 earlier that day, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
+| 34 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 182 KiB in total and 5.3 KiB each — 185 929 bytes on 2026-12-22, with four samples a pixel, 166 565 on 2026-12-12, with the material library's solder in 25 and 37, 166 639 on 2026-12-11, with scene 39's thin line cycled, 166 692 on 2026-12-10, with scene 39, 160 591 earlier that day, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
 
 ```sh
 cargo build --release --bin pantometry --manifest-path app/Cargo.toml
@@ -35,7 +35,8 @@ below.
 
 **A tile's pixels are held by nothing but a regeneration.** No test compares a committed tile with
 a fresh render, so the only way to know one is current is to run this and see what `git status`
-says.
+says. On 2026-12-22 that was all 34: the viewer had stopped drawing scenes as their mirror image
+the day before, and every tile was still one.
 
 `python tools/presets/make.py --rust-only` writes `presets.rs` from the tiles already committed,
 without a binary and without rendering anything, for a change to the table that is not a change to
@@ -108,8 +109,7 @@ non-empty and that every scene is placed.
 
 ## Three tiles are nearly empty, and that is the renderer being honest
 
-`07-bouncing-ball` lights 7 pixels of 37 440, `14-a-world` 14 and `06-orbits` 31, against 10 704 for
-a room mode. `14` is a 20 mm bar and a 4.4 m room beside orbits 1.5e11 m across, framed together,
+`07-bouncing-ball` lights 13 pixels of 37 440, `14-a-world` 40 and `06-orbits` 48. `14` is a 20 mm bar and a 4.4 m room beside orbits 1.5e11 m across, framed together,
 so it opens on three planets' markers: the tile is what the scene shows, and seeing the bar means
 framing the bar. The other two are a handful of point bodies, and a point is drawn as a cross about 1.2% of the frame
 across whatever the camera is fitted to — so cropping harder does not rescue them. Measured: at a
@@ -118,15 +118,16 @@ which is a picture of the *marker* rather than of the run. `crop_to_content` cap
 reason, and `every_tile_decodes_to_something` pins those three **by rank** — the three lowest,
 with their counts — so a fourth one arriving is a failure rather than something to notice on the
 screen. By rank because the threshold it replaced sat at 90 and the next tile was then 94: four
-pixels of 37 440, which is not a margin. It is 170 now.
+pixels of 37 440, which is not a margin. It is 229 now.
 
-## One group of tiles is the same picture, and the group that was a real defect is gone
+## One pair of tiles is the same picture, and the pair that was a real defect is gone
 
-34 tiles, **32 distinct images**: `20`, `21` and `22` draw one image between them and nothing else
-collides.
+34 tiles, **33 distinct images**: `21` and `22` draw one image between them and nothing else
+collides. `20` was the third until the tiles were redrawn on 2026-12-22: its ice goes from -10 °C
+to 27 °C, and a range with zero inside it is given the diverging scale.
 
 **This paragraph said three groups and twenty-four distinct, and both were stale.** Measured by
-hash: 20, 21 and 22 share `b5f4f6a5…`, while 24 is `3b467ac8…` and 25 is `c817ebce…` — two
+hash then: 20, 21 and 22 shared `b5f4f6a5…`, while 24 was `3b467ac8…` and 25 was `c817ebce…` — two
 different pictures that this file went on calling one. The test beside it,
 `the_tiles_tell_the_scenes_apart_or_say_which_they_do_not`, pins the *set* of collisions rather
 than a count of them and so had been right all along; nothing compared the two.
@@ -141,8 +142,8 @@ clock was wrong. The duration is 6.0 now, `scene.rs` asserts the displacement, a
 differ.
 
 The rest are explicable. A tile's shade is the sample's value normalised over the run's own range
-and the frame is the last one, so three heat scenes in the same block driven to the same steady
-state give the same *normalised* field whatever the material between them is — and for those three
+and the frame is the last one, so two heat scenes in the same block driven to the same steady
+state give the same *normalised* field whatever the material between them is — and for those two
 it is exact rather than approximate, because with no cooling, one material and a uniform source a
 uniform field is a fixed point of the update for any conductivity. All 1331 cells hold one number.
 `--frame` is not the culprit: `20-melting-a-block-of-ice` at frames 0, 6 and 11 gives three

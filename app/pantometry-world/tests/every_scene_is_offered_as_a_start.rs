@@ -332,9 +332,9 @@ fn every_tile_decodes_to_something() {
     assert_eq!(
         &lit_by[..3],
         &[
-            (7, "07-bouncing-ball.json"),
-            (14, "14-a-world.json"),
-            (31, "06-orbits.json")
+            (13, "07-bouncing-ball.json"),
+            (40, "14-a-world.json"),
+            (48, "06-orbits.json")
         ],
         "the three sparsest tiles are not the three that were measured"
     );
@@ -346,11 +346,11 @@ fn every_tile_decodes_to_something() {
     );
 }
 
-/// **No two tiles are the same picture** — and one group of them is.
+/// **No two tiles are the same picture** — and one pair of them is.
 ///
 /// A chooser whose pictures do not tell two scenes apart is a chooser with no pictures, and the
 /// per-tile checks above cannot see it: each of these decodes, is the right size, and is far from
-/// blank. Measured over the 34 committed tiles: **32 distinct images**. This said 27 and 25 while
+/// blank. Measured over the 34 committed tiles: **33 distinct images**. This said 27 and 25 while
 /// the assertion below held 28 and 26, which is the drift a number in a comment has.
 ///
 /// # One of the collisions was a real defect and this is how it was found
@@ -362,15 +362,19 @@ fn every_tile_decodes_to_something() {
 /// the crystal's own sites draws the crystal's own picture. `scene.rs` now asserts the
 /// displacement; the duration is 6.0; and the two tiles differ.
 ///
-/// # The rest are explicable, and pinned rather than fixed
+/// # The other is explicable, and pinned rather than fixed
 ///
 /// A tile's shade is the sample's value normalised over the run's own range, and the frame is the
-/// last one — so three heat scenes in the same block, driven to the same steady state by the same
+/// last one — so two heat scenes in the same block, driven to the same steady state by the same
 /// heater, produce the same *normalised* field whatever the material between them is. That one is
 /// exact rather than approximate: with no cooling, one material and a uniform source, a uniform
 /// field is a fixed point of the update for any conductivity, so all 1331 cells hold one number.
 /// `--frame` is not the culprit — `20-melting-a-block-of-ice` at frames 0, 6 and 11 gives three
 /// different pictures.
+///
+/// That scene was the third of them until 2026-12-22. Its run is shown in Celsius, from -10 to 27,
+/// and a range with zero inside it takes the diverging scale; the committed tile was older than
+/// that and nothing here could say so.
 ///
 /// So this is honest and it is still bad on the screen. What is asserted is the *set* of
 /// collisions: a new one is a scene that stopped being distinguishable from another, and the last
@@ -389,7 +393,6 @@ fn the_tiles_tell_the_scenes_apart_or_say_which_they_do_not() {
     assert_eq!(
         same,
         [vec![
-            "20-melting-a-block-of-ice.json",
             "21-a-wax-thermal-buffer.json",
             "22-wax-in-an-aluminium-matrix.json"
         ],],
@@ -397,7 +400,7 @@ fn the_tiles_tell_the_scenes_apart_or_say_which_they_do_not() {
     );
     assert_eq!(
         by_bytes.len(),
-        32,
+        33,
         "34 tiles, and {} of them are distinct pictures",
         by_bytes.len()
     );

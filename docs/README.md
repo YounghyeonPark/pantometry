@@ -90,14 +90,14 @@ That is also how to refresh them. They are the one place in this repository wher
 is tracked on purpose: `.gitignore` still refuses assets at the root, which is where a run leaves
 them, and the rule those two lines exist for — a `git add -A` that put a 302 KB filmstrip and a
 927 KB frame dump into history — is untouched. The three SVGs are 17, 53 and 41 KB, the bench still is
-47 KB, and the editor's pair is 195 and 160.
+53 KB, and the editor's pair is 340 and 312.
 
-**The animation is 2.2 MB and that is the largest thing in this repository by a wide margin**, so
+**The animation is 2.4 MB and that is the largest thing in this repository by a wide margin**, so
 it is worth saying what it buys and what it would take to shrink it. It is forty-eight frames of
 1100x720, and `image`'s GIF encoder writes each one whole: it does not difference against the
 frame before, which on a run that is mostly unchanging background is where the bytes are. Assembled
-outside with a global palette and frame differencing the same forty-eight frames come to 1.21 MB,
-measured — so the 0.87 MB is the price of not owning a differencing GIF encoder, and of the figure
+outside with a global palette and frame differencing the same forty-eight frames came to 1.21 MB
+when it was 2.08, measured — so the 0.87 MB is the price of not owning a differencing GIF encoder, and of the figure
 being refreshable by the same one command as its siblings rather than by a tool that is not here.
 
 They render on GitHub. They do not render on crates.io, which only shows images at absolute

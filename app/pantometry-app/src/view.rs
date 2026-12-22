@@ -345,13 +345,13 @@ pub fn run(args: &[String]) -> i32 {
                     // the same call in `pantometry-gpu`.
                     let (rgba, _) = pixels.as_chunks::<4>();
                     let lit = rgba.iter().filter(|p| p[..3] != background).count();
-                    let mut shades: Vec<[u8; 3]> = Vec::new();
-                    for p in rgba {
-                        let c = [p[0], p[1], p[2]];
-                        if c != background && !shades.contains(&c) {
-                            shades.push(c);
-                        }
-                    }
+                    // A set, because a smoothed edge is a blend of whatever is on each side of
+                    // it and a frame has thousands of shades where it had hundreds.
+                    let shades: std::collections::HashSet<[u8; 3]> = rgba
+                        .iter()
+                        .map(|p| [p[0], p[1], p[2]])
+                        .filter(|c| *c != background)
+                        .collect();
                     // **The image's own size, not the default one.** `lit` is counted over
                     // `pixels`, which under `--thumbnail` is 240x156 and not 1100x720 — so a tile
                     // lighting 173 of its 37 440 was reported as "173 of 792000 (0.02%)", a fifth of
@@ -585,7 +585,9 @@ struct Gpu {
     /// Lines, for a `Paths` panel, a body's cross and the box.
     pipeline: wgpu::RenderPipeline,
     /// Rebuilt whenever the surface is, because it has to match its size.
-    depth: wgpu::TextureView,
+    canvas: Canvas,
+    /// What [`samples`] found, which a rebuilt canvas has to have again.
+    samples: u32,
 }
 
 impl App {
@@ -1103,7 +1105,8 @@ impl App {
     /// The geometry is `editor_core::field_shell`, which is `pantometry_view::mesh` — the same
     /// function that writes glTF and USD and that the editor shades. One picture, not three, and
     /// a size that cannot disagree with an export.
-    fn vertices(&self, aspect: f64) -> (Vec<Vertex>, Vec<Vertex>) {
+    fn vertices(&self, width: u32, height: u32) -> (Vec<Vertex>, Vec<Vertex>) {
+        let aspect = width as f64 / height.max(1) as f64;
         let Some(frame) = self.run.frames.get(self.frame) else {
             return (Vec::new(), Vec::new());
         };
@@ -1130,7 +1133,7 @@ impl App {
             tris.extend(t);
             out.extend(l);
         }
-        self.assemble(tris, out, aspect)
+        self.assemble(tris, out, width, height)
     }
 
     /// One panel's triangles and lines.
@@ -1333,7 +1336,8 @@ impl App {
         &self,
         tris: Vec<Vertex>,
         out: Vec<Vertex>,
-        aspect: f64,
+        width: u32,
+        height: u32,
     ) -> (Vec<Vertex>, Vec<Vertex>) {
         let (mut tris, mut out) = (tris, out);
         // **`Projected::depth` is a distance from the eye, not a clip `z`.** wgpu keeps
@@ -1362,7 +1366,8 @@ impl App {
         }
         // The legend last, at the near plane, so it is over whatever the camera is looking at.
         if self.legend {
-            let (mut bar, mut labels) = self.legend(aspect);
+            let (mut bar, mut labels) = self.legend(width as f64 / height.max(1) as f64);
+            on_pixel_centres(&mut labels, width, height);
             tris.append(&mut bar);
             out.append(&mut labels);
         }
@@ -1415,13 +1420,9 @@ impl ApplicationHandler for App {
         };
         surface.configure(&device, &config);
 
-        let solid = pipeline_for(
-            &device,
-            config.format,
-            wgpu::PrimitiveTopology::TriangleList,
-        );
-        let pipeline = pipeline_for(&device, config.format, wgpu::PrimitiveTopology::LineList);
-        let depth = depth_texture(&device, config.width, config.height);
+        let samples = samples(&adapter, config.format);
+        let [solid, pipeline] = pipelines(&device, config.format, samples);
+        let canvas = Canvas::new(&device, config.format, samples, config.width, config.height);
 
         self.gpu = Some(Gpu {
             window,
@@ -1431,7 +1432,8 @@ impl ApplicationHandler for App {
             config,
             solid,
             pipeline,
-            depth,
+            canvas,
+            samples,
         });
     }
 
@@ -1445,10 +1447,16 @@ impl ApplicationHandler for App {
                 gpu.config.width = size.width.max(1);
                 gpu.config.height = size.height.max(1);
                 gpu.surface.configure(&gpu.device, &gpu.config);
-                // The depth buffer is an attachment and has to match the colour one's size, or
-                // the pass is refused. A resize that rebuilt one and not the other would take the
-                // window down on the next frame.
-                gpu.depth = depth_texture(&gpu.device, gpu.config.width, gpu.config.height);
+                // Every attachment has to match the surface's size, or the pass is refused. A
+                // resize that rebuilt one and not the other would take the window down on the
+                // next frame.
+                gpu.canvas = Canvas::new(
+                    &gpu.device,
+                    gpu.config.format,
+                    gpu.samples,
+                    gpu.config.width,
+                    gpu.config.height,
+                );
             }
             WindowEvent::MouseInput { state, .. } => {
                 self.dragging = matches!(state, ElementState::Pressed).then_some((0.0, 0.0));
@@ -1545,8 +1553,7 @@ impl App {
         let Some(gpu) = self.gpu.as_ref() else {
             return;
         };
-        let aspect = gpu.config.width as f64 / gpu.config.height.max(1) as f64;
-        let (tris, verts) = self.vertices(aspect);
+        let (tris, verts) = self.vertices(gpu.config.width, gpu.config.height);
 
         let Ok(surface_texture) = gpu.surface.get_current_texture() else {
             return;
@@ -1570,41 +1577,14 @@ impl App {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("lines"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(BACKGROUND),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &gpu.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            // The solid first and the lines over it, both depth-tested, so a marker inside a
-            // block is hidden by it rather than drawn through it.
-            if let Some(b) = &solid_buffer {
-                pass.set_pipeline(&gpu.solid);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..tris.len() as u32, 0..1);
-            }
-            if let Some(b) = &buffer {
-                pass.set_pipeline(&gpu.pipeline);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..verts.len() as u32, 0..1);
-            }
-        }
+        gpu.canvas.paint(
+            &mut encoder,
+            &view,
+            [
+                (&gpu.solid, solid_buffer.as_ref(), tris.len()),
+                (&gpu.pipeline, buffer.as_ref(), verts.len()),
+            ],
+        );
         gpu.queue.submit(Some(encoder.finish()));
         surface_texture.present();
 
@@ -1655,11 +1635,11 @@ impl App {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let solid_pipeline = pipeline_for(&device, format, wgpu::PrimitiveTopology::TriangleList);
-        let pipeline = pipeline_for(&device, format, wgpu::PrimitiveTopology::LineList);
-        let depth = depth_texture(&device, width, height);
+        let samples = samples(&adapter, format);
+        let [solid_pipeline, pipeline] = pipelines(&device, format, samples);
+        let canvas = Canvas::new(&device, format, samples, width, height);
 
-        let (tris, verts) = self.vertices(width as f64 / height as f64);
+        let (tris, verts) = self.vertices(width, height);
         let solid_buffer = (!tris.is_empty())
             .then(|| device.create_buffer_init_lite(bytemuck_lite::cast_slice(&tris)));
         let buffer = (!verts.is_empty())
@@ -1678,41 +1658,15 @@ impl App {
 
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("snapshot"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(BACKGROUND),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            // The same order the window draws in, so the picture a test reads is the picture a
-            // person sees.
-            if let Some(b) = &solid_buffer {
-                pass.set_pipeline(&solid_pipeline);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..tris.len() as u32, 0..1);
-            }
-            if let Some(b) = &buffer {
-                pass.set_pipeline(&pipeline);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..verts.len() as u32, 0..1);
-            }
-        }
+        // The window's own pass, so the picture a test reads is the picture a person sees.
+        canvas.paint(
+            &mut encoder,
+            &view,
+            [
+                (&solid_pipeline, solid_buffer.as_ref(), tris.len()),
+                (&pipeline, buffer.as_ref(), verts.len()),
+            ],
+        );
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
                 texture: &target,
@@ -1970,24 +1924,136 @@ const BACKGROUND: wgpu::Color = wgpu::Color {
 /// What the depth buffer is, in both paths.
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// A depth texture the size of what is being drawn into.
-fn depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+/// Move the legend's strokes to the middle of the pixels they are in.
+///
+/// A stroke is one pixel wide. Up or across and centred on a pixel it fills that pixel; centred
+/// between two it half-fills both, so with [`samples`] at four one letter's stem was a bright line
+/// and the next one's a dim pair. The model's own lines are left where they are: they turn, and
+/// snapping them would put the steps back.
+fn on_pixel_centres(lines: &mut [Vertex], width: u32, height: u32) {
+    let snap = |ndc: f32, pixels: u32| {
+        let n = pixels.max(1) as f32;
+        (((ndc + 1.0) * 0.5 * n).floor() + 0.5) / n * 2.0 - 1.0
+    };
+    for v in lines {
+        v.position[0] = snap(v.position[0], width);
+        v.position[1] = snap(v.position[1], height);
+    }
+}
+
+/// How many samples a pixel is drawn with: four, or one where the adapter cannot.
+///
+/// One sample decides a pixel by its centre, so an edge steps by a whole pixel at a time and a thin
+/// line breaks up as the camera turns. Four is the count WebGPU guarantees for these formats, and it
+/// is asked for rather than assumed because a window's format is the surface's choice.
+fn samples(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32 {
+    let colour = adapter.get_texture_format_features(format).flags;
+    let depth = adapter.get_texture_format_features(DEPTH).flags;
+    if colour.sample_count_supported(4)
+        && colour.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        && depth.sample_count_supported(4)
+    {
+        4
+    } else {
+        1
+    }
+}
+
+/// What a frame is drawn into on its way to the window or the file.
+struct Canvas {
+    /// The samples, resolved into the target when the pass ends. `None` at one sample, where the
+    /// target is drawn into directly: a pass may not resolve from a single-sampled attachment.
+    colour: Option<wgpu::TextureView>,
+    depth: wgpu::TextureView,
+}
+
+impl Canvas {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        width: u32,
+        height: u32,
+    ) -> Canvas {
+        let attachment = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: width.max(1),
+                        height: height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        Canvas {
+            colour: (samples > 1).then(|| attachment("samples", format)),
+            depth: attachment("depth", DEPTH),
+        }
+    }
+
+    /// Clear, and draw each batch in order: the solid first and the lines over it, both
+    /// depth-tested, so a marker inside a block is hidden by it rather than drawn through it.
+    fn paint(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        batches: [(&wgpu::RenderPipeline, Option<&wgpu::Buffer>, usize); 2],
+    ) {
+        // Once resolved the samples are done with; without them the target is what is kept.
+        let (view, resolve_target, store) = match &self.colour {
+            Some(samples) => (samples, Some(target), wgpu::StoreOp::Discard),
+            None => (target, None, wgpu::StoreOp::Store),
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("frame"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(BACKGROUND),
+                    store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        for (pipeline, buffer, count) in batches {
+            if let Some(b) = buffer {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..count as u32, 0..1);
+            }
+        }
+    }
+}
+
+/// The solid's pipeline and the lines'.
+fn pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> [wgpu::RenderPipeline; 2] {
+    [
+        wgpu::PrimitiveTopology::TriangleList,
+        wgpu::PrimitiveTopology::LineList,
+    ]
+    .map(|topology| pipeline_for(device, format, topology, samples))
 }
 
 /// The pipeline, built once here so the window and the snapshot cannot drift apart.
@@ -2001,6 +2067,7 @@ fn pipeline_for(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     topology: wgpu::PrimitiveTopology,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("lines"),
@@ -2056,7 +2123,10 @@ fn pipeline_for(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         multiview: None,
         cache: None,
     })
@@ -2714,11 +2784,37 @@ mod tests {
 
     /// Every vertex the window would draw, position and colour.
     fn drawn(app: &super::App) -> Vec<([f32; 3], [f32; 3])> {
-        let (tris, lines) = app.vertices(16.0 / 9.0);
+        let (tris, lines) = app.vertices(1600, 900);
         tris.iter()
             .chain(&lines)
             .map(|v| (v.position, v.colour))
             .collect()
+    }
+
+    /// **The legend's strokes run through the middles of pixels.** One pixel wide and centred on
+    /// one, an upright fills it; between two, at four samples, it is a dim pair, and which of the
+    /// two a letter got was down to where the text happened to start.
+    #[test]
+    fn a_legends_strokes_are_on_pixel_centres() {
+        let mut app = super::App::new(fields_run(&[("own", None, OWN)]), "own".into());
+        let strokes = |app: &super::App| app.vertices(1100, 720).1;
+        app.legend = false;
+        let without = strokes(&app).len();
+        app.legend = true;
+        let lines = strokes(&app);
+        // The legend is drawn last, so what is past the model's own lines is all of it.
+        let legend = &lines[without..];
+        assert!(legend.len() > 100, "{} vertices of legend", legend.len());
+        for v in legend {
+            for (ndc, pixels) in [(v.position[0], 1100.0f32), (v.position[1], 720.0)] {
+                let at = (ndc + 1.0) * 0.5 * pixels;
+                // `f32` at a thousand pixels resolves about 1e-4 of one.
+                assert!(
+                    (at - at.floor() - 0.5).abs() < 1e-3,
+                    "a stroke ends at pixel {at}, not at the middle of one"
+                );
+            }
+        }
     }
 
     const OWN: [f64; 8] = [0., 1., 2., 3., 4., 5., 6., 7.];

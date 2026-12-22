@@ -18,6 +18,12 @@
 //! question is what happens to one line's own pixels. The near line is the control: hiding
 //! something behind a wall should not change what is in front of it.
 //!
+//! **A line's pixels are where they are, not what colour they are.** They were counted by colour
+//! until a pixel had four samples. The pixels a line half-covers are then mixed with what is behind
+//! it, the wall changes that, and the line in front "went from 196 pixels to 0". So the frame
+//! without the wall says where each line is, and the frame with it is asked whether those places
+//! are bare wall.
+//!
 //! # Why a hand-written run rather than a scene
 //!
 //! No domain produces a `surface` panel — the shape arrived for an *example*, which lives outside
@@ -64,23 +70,34 @@ fn a_solid_hides_the_line_behind_it_and_not_the_one_in_front() {
     };
     let walled = render(&dir, "walled", &run(true)).expect("the second render, on the same device");
 
-    // The two lines are the largest things in the bare frame: the colour bar is two hundred pixels
-    // of gradient and no one of its shades covers more than a dozen. Taking the top two by area
-    // names them without this test knowing the ramp.
-    let mut seen: Vec<([u8; 3], usize)> = tally(&bare).into_iter().collect();
     // The legend's text is the largest non-background thing in a frame this empty -- 1334 pixels
-    // of glyph against a line's 167 -- which is why `tally` counts a window in the middle and not
+    // of glyph against a line's 167 -- which is why `middle` keeps a window in the middle and not
     // the whole image. Nothing but the subject is in it.
-    seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    assert!(
-        seen.len() >= 2,
-        "a frame with two lines in it has at least two colours and this had {}",
-        seen.len()
-    );
-    let (a, b) = (seen[0].0, seen[1].0);
-    let after = tally(&walled);
-    let (a_before, a_after) = (seen[0].1, after.get(&a).copied().unwrap_or(0));
-    let (b_before, b_after) = (seen[1].1, after.get(&b).copied().unwrap_or(0));
+    let bare = middle(&bare);
+    let walled = middle(&walled);
+    let background = bare[0];
+    // The lines are at the two ends of the ramp, one blue and one orange, and a line mixed with
+    // the background keeps its side. Not the two commonest shades: a line between two rows of
+    // pixels is two shades, and those were the two halves of one line.
+    let warm = |c: &[u8; 3]| *c != background && c[0] > c[2];
+    let cool = |c: &[u8; 3]| *c != background && c[0] <= c[2];
+    // The wall is the most of the frame it is in, and one colour: flat, and one value.
+    let mut counts = std::collections::BTreeMap::new();
+    for c in &walled {
+        *counts.entry(*c).or_insert(0usize) += 1;
+    }
+    let (wall, _) = counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .expect("a frame has pixels");
+    assert_ne!(wall, background, "the wall was not drawn");
+    // A line's pixels, and how many of those places still show something that is not the wall.
+    let count = |line: &dyn Fn(&[u8; 3]) -> bool| {
+        let here = || bare.iter().zip(&walled).filter(|(before, _)| line(before));
+        (here().count(), here().filter(|(_, c)| **c != wall).count())
+    };
+    let (a_before, a_after) = count(&warm);
+    let (b_before, b_after) = count(&cool);
 
     // Which of the two is behind the wall: the one that lost pixels to it.
     let (hidden_before, hidden_after, shown_before, shown_after) =
@@ -147,12 +164,9 @@ fn render(dir: &std::path::Path, name: &str, body: &str) -> Option<Vec<u8>> {
     Some(std::fs::read(&shot).expect("the snapshot is written"))
 }
 
-/// How many pixels each non-background colour covers.
-///
-/// The background is the corner pixel rather than a constant, which is the rule `--snapshot` uses
-/// and for the reason it gives: the target is sRGB, so the clear colour is stored far brighter
-/// than the linear number the pass was handed, and a fixed threshold calls the whole image a line.
-fn tally(bytes: &[u8]) -> std::collections::BTreeMap<[u8; 3], usize> {
+/// The pixels of the middle of the frame, row by row. The first is background: the window is wider
+/// than the subject.
+fn middle(bytes: &[u8]) -> Vec<[u8; 3]> {
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(64)]).into_owned();
     let mut fields = text.split_ascii_whitespace();
     assert_eq!(fields.next(), Some("P6"), "not a binary PPM");
@@ -168,8 +182,7 @@ fn tally(bytes: &[u8]) -> std::collections::BTreeMap<[u8; 3], usize> {
         .map(|i| i + max.len() + 1)
         .expect("the header ends");
     let pixels = &bytes[start..];
-    let background = [pixels[0], pixels[1], pixels[2]];
-    let mut counts = std::collections::BTreeMap::new();
+    let mut kept = Vec::new();
     // **The middle of the frame.** The scale bar is bottom left, the colour bar bottom right and
     // the clock top left; all three are text, and text is the largest non-background thing in a
     // picture of two lines. Counted over the whole image the glyphs outvoted the subject four to
@@ -179,11 +192,8 @@ fn tally(bytes: &[u8]) -> std::collections::BTreeMap<[u8; 3], usize> {
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y * _w + x) * 3;
-            let c = [pixels[i], pixels[i + 1], pixels[i + 2]];
-            if c != background {
-                *counts.entry(c).or_default() += 1;
-            }
+            kept.push([pixels[i], pixels[i + 1], pixels[i + 2]]);
         }
     }
-    counts
+    kept
 }
