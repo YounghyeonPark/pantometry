@@ -659,7 +659,10 @@ different:
   recovers the bound.
 - **Energy through a hit that is solved for**: 1e-12. `HardSpheres` has the contact and not
   the spring: it flies exactly to the instant two things touch and applies one impulse, so
-  there is no transition inside a step to pay for. What it gives up is a contact that lasts.
+  there is no transition inside a step to pay for. A contact that lasts is solved over a step
+  of its own: a ball rolls down a slope at `5/7 g sin` to 1e-12, three balls stand on each other
+  at a thousandth over `tan 15` of friction and fall at a thousandth under, and one ball rolling
+  over another is wrong by a quarter as much each time the step is halved.
 
 The third is the interesting one, because a tolerance chosen without knowing that
 would either fail on correct code or hide a real leak.

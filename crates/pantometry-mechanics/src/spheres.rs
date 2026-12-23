@@ -28,19 +28,49 @@
 //! first and rigid bodies do not say which. Here a pair goes before a wall, and the lower index
 //! before the higher.
 //!
-//! # What it cannot do
+//! # A contact that lasts
 //!
-//! A contact that **lasts**. A ball that bounces lower and lower comes to rest after infinitely
-//! many bounces in a finite time, and one lying on a floor or rolling along it is in contact at
-//! every instant, so a march from hit to hit never gets past either. [`HardSpheres`] refuses that
-//! by name rather than returning a ball that has sunk through its floor.
+//! A ball that bounces lower and lower comes to rest after infinitely many bounces in a finite
+//! time, and one lying on a floor or rolling along it is in contact at every instant, so a march
+//! from hit to hit never gets past either. Left as it is, [`HardSpheres`] refuses that by name
+//! rather than returning a ball that has sunk through its floor.
+//!
+//! [`HardSpheres::with_contact_step`] gives it a length of time to solve such contacts over, and
+//! then there **is** a step in the physics. Two surfaces that would meet within it and, as it
+//! begins, close no faster than gravity makes them in that time, `g h`, are in contact: they press
+//! as hard as keeps them apart takes, and rub up to their friction. Everything faster is still a
+//! hit, found exactly. What it costs:
+//!
+//! - A bounce slower than `g h` is taken as landed, and one up to twice that may be, which at a
+//!   tenth of a millisecond is 2 mm/s.
+//! - Where nothing turns the direction of the contact there is no error: a ball rolls down a
+//!   slope to rounding. Where something does, one ball over another, it is second order in the
+//!   step. A contact that begins, ends or goes from sliding to rolling within a step puts the ball
+//!   out by something like `g h^2`.
+//! - Such a contact can also leave the balls with a little more energy than they had. It is never
+//!   published as heat, being the wrong sign for it: the ledger carries it until a loss covers
+//!   it, and until then the mechanical energy and the heat add to more than there was.
+//! - Balls resting on each other keep a gap or an overlap of up to about `1e-5 g h^2`, which at a
+//!   millisecond is a tenth of a nanometre.
+//! - How hard the contacts of a heap press is solved for round and round. A few settle to
+//!   rounding. A jammed heap is left when no correction is above `g h / 1000`, or up to a tenth
+//!   of `g h` if that takes long, and what is left is carried into the next step. The momentum
+//!   and the energy are accounted for whatever is left. Balls a hundred times heavier than others
+//!   in the same heap make it slow, and one twenty thousand times heavier than what it lies on is
+//!   refused.
+//! - Inside a step two balls sliding round each other pass through by `(w h)^2 / 8R`, with `w`
+//!   the sliding speed and `R` the radii together, and one brushing a ceiling goes `g h^2 / 8`
+//!   into it. At its end they do not. So that they cannot come out the other side, `g h^2` may be
+//!   no more than a tenth of the smallest radius: 3 ms for a millimetre.
+//! - A rolling ball rolls for ever. There is no rolling resistance here and no spinning friction.
 
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
 use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Violation};
 use pantometry_units::{AccelerationVec, Energy, LengthVec, Time, VelocityVec};
 
-use crate::collision::{rebound, strike, Sphere, Surface};
+use crate::collision::{rebound, strike, turning, Sphere, Surface};
+use crate::lasting::{press, Half, Hit, Touch};
 use crate::{conserved, Ground, HEAT};
 
 /// How many ulps of its own size a sum of a few terms can be out by. Used only to say that two
@@ -59,6 +89,38 @@ const HITS_PER_BALL: usize = 100_000;
 /// twice over, and past the root of the largest double it is an infinity that compares as a miss.
 const LARGEST: f64 = 1e70;
 
+/// The most contact steps one step may be divided into, past which counting them is not exact.
+const LONGEST: f64 = 9.0e15;
+
+/// The least part of a contact step worth opening again after a hit. What a shorter one leaves
+/// undone moves a surface by this part of `g h^2`.
+const SLIVER: f64 = 1e-6;
+
+/// The gap a contact may keep, either way, as a part of `g h^2`. Asked to close the last of one
+/// while friction holds the ball where it is, the two never agree and the impulses run away.
+const KEEP: f64 = 1e-5;
+
+/// The part of a ball's radius `g h^2` may be. Two balls in contact are asked only where they
+/// are at the end of a step, and twice the radii together is on the other side.
+const PASSES: f64 = 0.1;
+
+/// How many times round the overlaps in one contact step. A heavy ball on a light one is parted
+/// from it a little at a time, and the next step goes on from where this one left off.
+const SHIFTS: usize = 1_000;
+
+/// The part of the radii together two surfaces may be left inside each other.
+const SUNK: f64 = 1e-2;
+
+/// How near two surfaces have to be as a contact step closes to be in contact, as a part of
+/// `g h^2`. Wider than a solve that stops at [`ENOUGH`] leaves them: a ball missed here is one
+/// lying on a floor at half of `g h`.
+const NEAR: f64 = 1e-2;
+
+/// How closely the impulses of lasting contacts are solved for, as a part of `g h`, and how
+/// closely will do when they are slow to settle.
+const FINE: f64 = 1e-10;
+const ENOUGH: f64 = 1e-3;
+
 /// A flat, immovable wall and how it bounces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wall {
@@ -73,13 +135,6 @@ impl Wall {
     pub fn new(plane: Ground, surface: Surface) -> Wall {
         Wall { plane, surface }
     }
-}
-
-/// What the next hit is between.
-#[derive(Clone, Copy, Debug)]
-enum Hit {
-    Pair(usize, usize),
-    Wall(usize, usize),
 }
 
 /// When a ball next meets a wall.
@@ -107,6 +162,13 @@ struct Motion {
     hits: u64,
     /// Impulse each wall has taken, N·s.
     walls: Vec<DVec3>,
+    /// The contacts of the last contact step, whose impulses are the first guess at the next.
+    held: Vec<Touch>,
+    /// How long that step was, s.
+    over: f64,
+    /// Joules a contact step has given the balls and not yet had back, never positive. Where a
+    /// contact turns the solve is out by a little either way, and heat is only ever given off.
+    unsettled: f64,
 }
 
 /// Balls in flight under uniform gravity, hitting each other and any number of flat walls.
@@ -143,6 +205,7 @@ pub struct HardSpheres {
     gravity: DVec3,
     surface: Surface,
     walls: Vec<Wall>,
+    contact_step: Option<f64>,
     now: Motion,
     saved: Option<Motion>,
     refusal: Option<Violation>,
@@ -161,6 +224,7 @@ impl HardSpheres {
             gravity: gravity.to_si(),
             surface,
             walls: Vec::new(),
+            contact_step: None,
             now: Motion {
                 balls: balls.to_vec(),
                 doubt: vec![0.0; balls.len()],
@@ -168,6 +232,9 @@ impl HardSpheres {
                 dissipated: 0.0,
                 hits: 0,
                 walls: Vec::new(),
+                held: Vec::new(),
+                over: 1.0,
+                unsettled: 0.0,
             },
             saved: None,
             refusal: None,
@@ -181,6 +248,37 @@ impl HardSpheres {
         self.walls.push(wall);
         self.now.walls.push(DVec3::ZERO);
         // The first thing wrong is the one to name, and it was there before this wall.
+        if self.refusal.is_none() {
+            self.refusal = self.why_not();
+        }
+        self
+    }
+
+    /// Let contacts last, solving for them over stretches no longer than `step`.
+    ///
+    /// Every step the caller takes is divided into equal stretches of at most this, so the answer
+    /// depends on both. The [module](self) says what the length costs.
+    ///
+    /// ```
+    /// use glam::DVec3;
+    /// use pantometry_core::{Domain, Exchange};
+    /// use pantometry_mechanics::{Ground, HardSpheres, Sphere, Surface, Wall};
+    /// use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Time, VelocityVec};
+    ///
+    /// // Thrown along a floor without a spin, a ball slides until it rolls, at five sevenths of
+    /// // the speed whatever the friction is.
+    /// let grip = Surface::new(0.5, 0.2);
+    /// let ball = Sphere::solid(Mass::kg(0.1), Length::mm(20.0), LengthVec::m(0.0, 0.0, 0.02))
+    ///     .with_velocity(VelocityVec::m_per_s(1.4, 0.0, 0.0));
+    /// let gravity = AccelerationVec::from_si(DVec3::Z * -9.80665);
+    /// let mut floor = HardSpheres::new("floor", &[ball], gravity, grip)
+    ///     .with_wall(Wall::new(Ground::floor(), grip))
+    ///     .with_contact_step(Time::ms(1.0));
+    /// floor.step(Time::ZERO, Time::s(1.0), &mut Exchange::new()).unwrap();
+    /// assert!((floor.ball(0).velocity.to_si().x - 1.0).abs() < 1e-12);
+    /// ```
+    pub fn with_contact_step(mut self, step: Time) -> HardSpheres {
+        self.contact_step = Some(step.to_si());
         if self.refusal.is_none() {
             self.refusal = self.why_not();
         }
@@ -224,7 +322,7 @@ impl HardSpheres {
         )
     }
 
-    /// Joules the hits have turned into heat over the run.
+    /// Joules the hits and the rubbing have turned into heat over the run.
     pub fn dissipated_energy(&self) -> Energy {
         Energy::from_si(self.now.dissipated)
     }
@@ -241,6 +339,23 @@ impl HardSpheres {
         }
         if let Some((what, value)) = bad_surface(&self.surface) {
             return Some(self.refuse(format!("{what} between the balls"), value));
+        }
+        if let Some(h) = self.contact_step {
+            if !(h > 0.0 && h.is_finite()) {
+                return Some(self.refuse("the contact step", h));
+            }
+            let fall = self.gravity.length() * h * h;
+            for (i, b) in self.now.balls.iter().enumerate() {
+                if fall > PASSES * b.radius.to_si() {
+                    return Some(self.refuse(
+                        format!(
+                            "gravity over a contact step moves a ball further than a tenth of the \
+                             radius of ball {i}, and could take one through it; a shorter step"
+                        ),
+                        h,
+                    ));
+                }
+            }
         }
         for (i, b) in self.now.balls.iter().enumerate() {
             let (m, r) = (b.mass.to_si(), b.radius.to_si());
@@ -299,9 +414,11 @@ impl HardSpheres {
         None
     }
 
-    /// The next hit within `window` seconds, and when.
+    /// The next hit within `window` seconds, and when, but for the contacts that are held.
     fn next(&self, motion: &Motion, window: f64) -> Result<Option<(f64, Hit)>, Violation> {
         let (balls, doubt) = (&motion.balls, &motion.doubt);
+        // Held in the order the loops below go in, so one look at the next of them is enough.
+        let mut held = motion.held.iter().map(|t| t.hit).peekable();
         let mut soonest: Option<(f64, Hit)> = None;
         let mut offer = |t: f64, hit: Hit| {
             let first = match soonest {
@@ -314,6 +431,9 @@ impl HardSpheres {
         };
         for (i, a) in balls.iter().enumerate() {
             for (j, b) in balls.iter().enumerate().skip(i + 1) {
+                if held.next_if_eq(&Hit::Pair(i, j)).is_some() {
+                    continue;
+                }
                 if let Some(t) = time_to_touch(a, b, doubt[i] + doubt[j]) {
                     offer(t, Hit::Pair(i, j));
                 }
@@ -321,14 +441,17 @@ impl HardSpheres {
         }
         for (i, ball) in balls.iter().enumerate() {
             for (w, wall) in self.walls.iter().enumerate() {
+                if held.next_if_eq(&Hit::Wall(i, w)).is_some() {
+                    continue;
+                }
                 match time_to_wall(ball, &wall.plane, self.gravity, doubt[i]) {
                     Meeting::Never => {}
                     Meeting::After(t) => offer(t, Hit::Wall(i, w)),
                     Meeting::Resting => {
                         return Err(self.refuse(
                             format!(
-                                "ball {i} is at rest on wall {w}, and this has no contact that \
-                                 lasts; seconds of the step left"
+                                "ball {i} is at rest on wall {w}, and a contact that lasts \
+                                 needs a contact step; seconds of the step left"
                             ),
                             window,
                         ))
@@ -339,56 +462,31 @@ impl HardSpheres {
         Ok(soonest)
     }
 
-    /// Carry a motion `h` seconds on, returning the heat its hits made.
+    /// Carry a motion `h` seconds on, returning the heat it made.
     fn march(&self, motion: &mut Motion, h: f64) -> Result<f64, Violation> {
-        let mut heat = 0.0;
-        let mut left = h;
-        let budget = HITS_PER_BALL.saturating_mul(motion.balls.len());
         let mut taken = 0;
-        while let Some((t, hit)) = self.next(motion, left)? {
-            if taken == budget {
-                return Err(self.refuse(
-                    "hits in one step and more to come; a shorter step divides them, unless they are \
-                     all at one instant",
-                    taken as f64,
-                ));
+        let mut heat = 0.0;
+        match self.contact_step {
+            None => self.fly_and_hit(motion, h, &mut heat, &mut taken)?,
+            // Nothing holds two balls together without gravity, so nothing lasts.
+            Some(_) if self.gravity == DVec3::ZERO => {
+                self.fly_and_hit(motion, h, &mut heat, &mut taken)?
             }
-            taken += 1;
-            fly(&mut motion.balls, self.gravity, t);
-            left -= t;
-            // Rounding can put the flight an ulp short, and then the two are not closing yet or
-            // not touching yet. The hit is found again, from nearer.
-            let (closing, lost) = match hit {
-                Hit::Pair(i, j) => {
-                    let (head, tail) = motion.balls.split_at_mut(j);
-                    let (a, b) = (&mut head[i], &mut tail[0]);
-                    let (va, vb) = (a.velocity.to_si(), b.velocity.to_si());
-                    let doubt = (ROUNDING * speeds(a, b))
-                        .max(motion.doubt[i])
-                        .max(motion.doubt[j]);
-                    motion.doubt[i] = doubt;
-                    motion.doubt[j] = doubt;
-                    let (impulse, lost) = strike(a, b, self.surface);
-                    give(a, va, -impulse, &mut motion.owed[i]);
-                    give(b, vb, impulse, &mut motion.owed[j]);
-                    (impulse != DVec3::ZERO, lost)
+            Some(most) => {
+                // A step that is a whole number of them to rounding is that many.
+                let parts = (h / most * (1.0 - ROUNDING)).ceil().max(1.0);
+                if parts > LONGEST {
+                    return Err(self.refuse("contact steps in one step", parts));
                 }
-                Hit::Wall(i, w) => {
-                    let ball = &mut motion.balls[i];
-                    let was = ball.momentum();
-                    let speed = ball.velocity.to_si().length();
-                    motion.doubt[i] = motion.doubt[i].max(ROUNDING * speed);
-                    let wall = &self.walls[w];
-                    let lost = rebound(ball, wall.plane.normal, wall.surface).to_si();
-                    let given = (was - ball.momentum()).to_si();
-                    motion.walls[w] += given;
-                    (given != DVec3::ZERO, lost)
+                for _ in 0..parts as u64 {
+                    taken = 0;
+                    self.stretch(motion, h / parts, &mut heat, &mut taken)?;
                 }
-            };
-            motion.hits += u64::from(closing);
-            heat += lost;
+                heat += motion.unsettled;
+                motion.unsettled = heat.min(0.0);
+                heat = heat.max(0.0);
+            }
         }
-        fly(&mut motion.balls, self.gravity, left);
         motion.dissipated += heat;
         for (i, b) in motion.balls.iter().enumerate() {
             let state = b.position.to_si() + b.velocity.to_si() + b.spin;
@@ -397,6 +495,348 @@ impl HardSpheres {
             }
         }
         Ok(heat)
+    }
+
+    /// Fly from hit to hit until `left` is used up.
+    fn fly_and_hit(
+        &self,
+        motion: &mut Motion,
+        mut left: f64,
+        heat: &mut f64,
+        taken: &mut usize,
+    ) -> Result<(), Violation> {
+        while let Some((t, hit)) = self.next(motion, left)? {
+            self.tally(motion, taken)?;
+            fly(&mut motion.balls, self.gravity, t);
+            left -= t;
+            *heat += self.blow(motion, hit);
+        }
+        fly(&mut motion.balls, self.gravity, left);
+        Ok(())
+    }
+
+    /// One contact step: open the contacts, fly from hit to hit, close them.
+    fn stretch(
+        &self,
+        motion: &mut Motion,
+        h: f64,
+        heat: &mut f64,
+        taken: &mut usize,
+    ) -> Result<(), Violation> {
+        let slow = self.gravity.length() * h;
+        let mut left = h;
+        let mut opened = false;
+        let mut struck = vec![false; motion.balls.len()];
+        loop {
+            // A hit has changed what every contact it can be felt through carries, and those start
+            // again from here. The others are where they were going already, and solving for them
+            // again changes nothing. Half of each in one heap is a floor that asks a ball to stay
+            // and a wall whose friction asks it to come back down, and no load does both.
+            let mut touches = self.touches(motion, left, slow, slow * h);
+            let mut more = true;
+            while more {
+                more = false;
+                for t in &touches {
+                    if let Hit::Pair(i, j) = t.hit {
+                        if struck[i] != struck[j] {
+                            (struck[i], struck[j]) = (true, true);
+                            more = true;
+                        }
+                    }
+                }
+            }
+            for t in &mut touches {
+                if let Some(old) = motion.held.iter().find(|o| o.hit == t.hit) {
+                    let (load, grip) = old.total();
+                    let grip = grip - t.normal * grip.dot(t.normal);
+                    if opened {
+                        (t.before, t.before_grip) = (load, grip);
+                        if !struck[t.hit.ball()] {
+                            t.since = old.since;
+                            t.keep = old.keep;
+                        }
+                    } else {
+                        // Over a shorter time a contact is given less.
+                        let less = h / motion.over;
+                        (t.load, t.grip) = (load * less, grip * less);
+                    }
+                }
+            }
+            if left > SLIVER * h {
+                let half = Half::Opening { left };
+                *heat += self.press(motion, &mut touches, half, slow, left)?;
+            }
+            motion.held = touches;
+            opened = true;
+            let Some((t, hit)) = self.next(motion, left)? else {
+                break;
+            };
+            self.tally(motion, taken)?;
+            fly(&mut motion.balls, self.gravity, t);
+            left -= t;
+            *heat += self.blow(motion, hit);
+            struck.fill(false);
+            struck[hit.ball()] = true;
+            if let Hit::Pair(_, j) = hit {
+                struck[j] = true;
+            }
+        }
+        fly(&mut motion.balls, self.gravity, left);
+
+        *heat += self.part(motion, KEEP * slow * h)?;
+
+        // What the opening brought together is held there; what it did not reach is in flight.
+        let near = NEAR * slow * h;
+        let mut closing = Vec::new();
+        for old in &motion.held {
+            let mut t = self.touch(motion, old.hit);
+            if t.gap <= near + 2.0 * self.slack(motion, old.hit) {
+                let (load, grip) = old.total();
+                t.load = load;
+                t.grip = grip - t.normal * grip.dot(t.normal);
+                closing.push(t);
+            }
+        }
+        *heat += self.press(motion, &mut closing, Half::Closing, slow, h)?;
+        motion.held = closing;
+        motion.over = h;
+        Ok(())
+    }
+
+    /// Move the balls of contacts that have sunk further than `most` into each other apart, and
+    /// return the heat of it, which is the height they lost.
+    ///
+    /// Moved and not pushed: an impulse that has to part two surfaces friction is holding can be
+    /// one no finite load gives.
+    fn part(&self, motion: &mut Motion, most: f64) -> Result<f64, Violation> {
+        let mut heat = 0.0;
+        for _ in 0..SHIFTS {
+            let mut deepest = 0.0f64;
+            for k in 0..motion.held.len() {
+                let hit = motion.held[k].hit;
+                let t = self.touch(motion, hit);
+                if t.gap >= -(most + self.slack(motion, hit)) {
+                    continue;
+                }
+                deepest = deepest.min(t.gap);
+                let share = t.normal * (-t.gap / t.gives);
+                let mut shift = |i: usize, by: DVec3| {
+                    let ball = &mut motion.balls[i];
+                    ball.position += LengthVec::from_si(by / ball.mass.to_si());
+                    heat += self.gravity.dot(by);
+                };
+                match hit {
+                    Hit::Pair(i, j) => {
+                        shift(i, -share);
+                        shift(j, share);
+                    }
+                    Hit::Wall(i, _) => shift(i, share),
+                }
+            }
+            if deepest == 0.0 {
+                return Ok(heat);
+            }
+        }
+        for t in &motion.held {
+            let now = self.touch(motion, t.hit);
+            if now.gap < -SUNK * now.reach {
+                return Err(self.refuse(
+                    "balls pressed into each other faster than they can be parted, m",
+                    -now.gap,
+                ));
+            }
+        }
+        Ok(heat)
+    }
+
+    /// One hit more, or too many.
+    fn tally(&self, motion: &Motion, taken: &mut usize) -> Result<(), Violation> {
+        if *taken == HITS_PER_BALL.saturating_mul(motion.balls.len()) {
+            return Err(self.refuse(
+                "hits in one step and more to come; a shorter step divides them, unless they are \
+                 all at one instant",
+                *taken as f64,
+            ));
+        }
+        *taken += 1;
+        Ok(())
+    }
+
+    /// Resolve one hit where the balls are, returning the heat of it.
+    fn blow(&self, motion: &mut Motion, hit: Hit) -> f64 {
+        // Rounding can put the flight an ulp short, and then the two are not closing yet or not
+        // touching yet. The hit is found again, from nearer.
+        let (closing, lost) = match hit {
+            Hit::Pair(i, j) => {
+                let (head, tail) = motion.balls.split_at_mut(j);
+                let (a, b) = (&mut head[i], &mut tail[0]);
+                let (va, vb) = (a.velocity.to_si(), b.velocity.to_si());
+                let doubt = (ROUNDING * speeds(a, b))
+                    .max(motion.doubt[i])
+                    .max(motion.doubt[j]);
+                motion.doubt[i] = doubt;
+                motion.doubt[j] = doubt;
+                let (impulse, lost) = strike(a, b, self.surface);
+                give(a, va, -impulse, &mut motion.owed[i]);
+                give(b, vb, impulse, &mut motion.owed[j]);
+                (impulse != DVec3::ZERO, lost)
+            }
+            Hit::Wall(i, w) => {
+                let ball = &mut motion.balls[i];
+                let was = ball.momentum();
+                let speed = ball.velocity.to_si().length();
+                motion.doubt[i] = motion.doubt[i].max(ROUNDING * speed);
+                let wall = &self.walls[w];
+                let lost = rebound(ball, wall.plane.normal, wall.surface).to_si();
+                let given = (was - ball.momentum()).to_si();
+                motion.walls[w] += given;
+                (given != DVec3::ZERO, lost)
+            }
+        };
+        motion.hits += u64::from(closing);
+        lost
+    }
+
+    /// Solve one half of the contacts and book it: the heat, and what the walls took.
+    fn press(
+        &self,
+        motion: &mut Motion,
+        touches: &mut [Touch],
+        half: Half,
+        slow: f64,
+        over: f64,
+    ) -> Result<f64, Violation> {
+        // The gap is only known to its rounding, and so the speed that closes it.
+        let rounding = touches
+            .iter()
+            .map(|t| self.slack(motion, t.hit) / over + ROUNDING * self.speed(motion, t.hit))
+            .fold(0.0, f64::max);
+        let (fine, enough) = (FINE * slow + rounding, ENOUGH * slow + rounding);
+        let heat = press(&mut motion.balls, touches, half, fine, enough).map_err(|worst| {
+            self.refuse(
+                "the contacts did not settle on how hard they press; m/s still being corrected",
+                worst,
+            )
+        })?;
+        for t in touches.iter() {
+            if let Hit::Wall(_, w) = t.hit {
+                motion.walls[w] -= t.normal * t.load + t.grip;
+            }
+        }
+        Ok(heat)
+    }
+
+    /// Surfaces that would meet within `left`, closing no faster than `slow`: in the order
+    /// [`HardSpheres::next`] looks for hits.
+    fn touches(&self, motion: &Motion, left: f64, slow: f64, fall: f64) -> Vec<Touch> {
+        let mut found = Vec::new();
+        let n = motion.balls.len();
+        let mut consider = |hit: Hit| {
+            let mut t = self.touch(motion, hit);
+            t.keep = t.gap.min(KEEP * fall + self.slack(motion, hit));
+            t.since = left;
+            let closing = -t.normal.dot(self.parting(motion, hit));
+            // Far from the origin, or over a short time, one can lie on a wall by the rounding of
+            // where it is and be too fast by gravity's measure.
+            let resting = match hit {
+                Hit::Pair(..) => false,
+                Hit::Wall(i, w) => {
+                    let (b, wall) = (&motion.balls[i], &self.walls[w].plane);
+                    time_to_wall(b, wall, self.gravity, motion.doubt[i]) == Meeting::Resting
+                }
+            };
+            let reached = t.gap <= (closing + slow) * left + self.slack(motion, hit);
+            if resting || (closing <= slow && reached) {
+                found.push(t);
+            }
+        };
+        for i in 0..n {
+            for j in i + 1..n {
+                consider(Hit::Pair(i, j));
+            }
+        }
+        for i in 0..n {
+            for w in 0..self.walls.len() {
+                consider(Hit::Wall(i, w));
+            }
+        }
+        found
+    }
+
+    /// The velocity of the second centre from the first, or of a ball from a wall.
+    fn parting(&self, motion: &Motion, hit: Hit) -> DVec3 {
+        let v = |i: usize| motion.balls[i].velocity.to_si();
+        match hit {
+            Hit::Pair(i, j) => v(j) - v(i),
+            Hit::Wall(i, _) => v(i),
+        }
+    }
+
+    fn speed(&self, motion: &Motion, hit: Hit) -> f64 {
+        match hit {
+            Hit::Pair(i, j) => speeds(&motion.balls[i], &motion.balls[j]),
+            Hit::Wall(i, _) => motion.balls[i].velocity.to_si().length(),
+        }
+    }
+
+    fn slack(&self, motion: &Motion, hit: Hit) -> f64 {
+        match hit {
+            Hit::Pair(i, j) => gap_between(&motion.balls[i], &motion.balls[j]).1,
+            Hit::Wall(i, w) => gap_to(&motion.balls[i], &self.walls[w].plane).1,
+        }
+    }
+
+    /// A contact as it is now, with nothing given yet.
+    fn touch(&self, motion: &Motion, hit: Hit) -> Touch {
+        let balls = &motion.balls;
+        let light = |b: &Sphere| 1.0 / b.mass.to_si();
+        let blank = Touch {
+            hit,
+            normal: DVec3::ZERO,
+            apart: DVec3::ZERO,
+            gap: 0.0,
+            keep: 0.0,
+            reach: 0.0,
+            gives: 0.0,
+            slides: 0.0,
+            friction: 0.0,
+            pull: DVec3::ZERO,
+            before: 0.0,
+            before_grip: DVec3::ZERO,
+            since: 0.0,
+            load: 0.0,
+            grip: DVec3::ZERO,
+        };
+        match hit {
+            Hit::Pair(i, j) => {
+                let (a, b) = (&balls[i], &balls[j]);
+                let apart = (b.position - a.position).to_si();
+                let gives = light(a) + light(b);
+                Touch {
+                    normal: apart / apart.length(),
+                    apart,
+                    gap: gap_between(a, b).0,
+                    reach: a.radius.to_si() + b.radius.to_si(),
+                    gives,
+                    slides: gives + turning(a) + turning(b),
+                    friction: self.surface.friction,
+                    ..blank
+                }
+            }
+            Hit::Wall(i, w) => {
+                let (b, wall) = (&balls[i], &self.walls[w]);
+                Touch {
+                    normal: wall.plane.normal,
+                    gap: gap_to(b, &wall.plane).0,
+                    reach: b.radius.to_si(),
+                    gives: light(b),
+                    slides: light(b) + turning(b),
+                    friction: wall.surface.friction,
+                    pull: self.gravity,
+                    ..blank
+                }
+            }
+        }
     }
 }
 
@@ -563,8 +1003,8 @@ impl Domain for HardSpheres {
         Kind::Evolving
     }
 
-    /// None: a step of any length is marched from hit to hit, so the length is only how often
-    /// the caller looks.
+    /// None: a step of any length is marched from hit to hit, and lasting contacts divide it
+    /// themselves, so the length is only how often the caller looks.
     fn max_stable_dt(&self, _now: Time) -> Time {
         Time::from_si(f64::INFINITY)
     }
@@ -580,6 +1020,9 @@ impl Domain for HardSpheres {
         if !(h >= 0.0 && h.is_finite()) {
             return Err(self.refuse("time step", h));
         }
+        if h == 0.0 {
+            return Ok(());
+        }
         let mut motion = self.now.clone();
         let heat = self.march(&mut motion, h)?;
         self.now = motion;
@@ -593,7 +1036,7 @@ impl Domain for HardSpheres {
     /// either the entry would be a claim the system does not make.
     /// [`HardSpheres::impulse_on_wall`] is the other side of that account.
     fn ledger(&self) -> Ledger {
-        let mut ledger = Ledger::new();
+        let mut ledger = Ledger::new().with(quantity::ENERGY, self.now.unsettled);
         let alone = self.gravity == DVec3::ZERO && self.walls.is_empty();
         // One entry a ball, so the scale is a ball's own and not the total, which can be zero.
         for b in &self.now.balls {

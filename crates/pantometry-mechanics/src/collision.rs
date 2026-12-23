@@ -253,7 +253,7 @@ fn contact(
 }
 
 /// How far a unit impulse at the rim moves the rim by turning the body: `r²/I`.
-fn turning(ball: &Sphere) -> f64 {
+pub(crate) fn turning(ball: &Sphere) -> f64 {
     let r = ball.radius.to_si();
     r * r / ball.inertia.max(f64::MIN_POSITIVE)
 }

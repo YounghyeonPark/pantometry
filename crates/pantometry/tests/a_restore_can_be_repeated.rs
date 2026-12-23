@@ -285,7 +285,8 @@ fn claimants() -> Vec<Claimant> {
             HardSpheres::new(
                 "tray",
                 // Two that close at 60 m/s across 4 mm and rub, over a floor 1 mm under them, so
-                // the first steps hit, lose energy and push the wall.
+                // the first steps hit, lose energy and push the wall; and one sliding along it,
+                // whose contact goes from each step into the next.
                 &[
                     Sphere::solid(Mass::kg(0.1), Length::mm(5.0), LengthVec::mm(0.0, 0.0, 6.0))
                         .with_velocity(VelocityVec::m_per_s(30.0, 0.0, -9.0)),
@@ -295,11 +296,18 @@ fn claimants() -> Vec<Claimant> {
                         LengthVec::mm(14.0, 1.0, 6.0),
                     )
                     .with_velocity(VelocityVec::m_per_s(-30.0, 0.0, -11.0)),
+                    Sphere::solid(
+                        Mass::kg(0.1),
+                        Length::mm(5.0),
+                        LengthVec::mm(0.0, 90.0, 5.0),
+                    )
+                    .with_velocity(VelocityVec::m_per_s(0.0, 1.0, 0.0)),
                 ],
                 AccelerationVec::from_si(DVec3::new(0.0, 0.0, -9.81)),
                 Surface::new(0.9, 0.2),
             )
             .with_wall(Wall::new(Ground::floor(), Surface::new(0.8, 0.3)))
+            .with_contact_step(Time::ms(0.05))
         })
         .stepped_by(Time::ms(0.1))
         .showing(|s: &HardSpheres| {

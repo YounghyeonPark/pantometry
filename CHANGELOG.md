@@ -28,8 +28,14 @@ protects nothing.
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two
   balls and a few hits, one step of a second and a thousand of a millisecond agree to `1e-11` m. A
   heavy ball driving a light one against a wall makes 3, 31, 314, 3141 and 31415 hits at mass
-  ratios of `1` to `1e8`, which is `pi`. It has no contact that lasts, so a ball that comes to
-  rest on a floor is refused by name.
+  ratios of `1` to `1e8`, which is `pi`. A ball that comes to rest on a floor is refused by name
+  unless it is given a contact step.
+- **`HardSpheres::with_contact_step`**: contacts that last, so balls roll, slide, come to rest and
+  lie in heaps. A ball rolls down a slope at `5/7 g sin` or slides at `g (sin - mu cos)` to
+  `1e-12`, changing over at `mu = 2/7 tan` to a thousandth; three balls stand on each other if
+  their friction is over `tan 15` degrees and not if it is under; a floor carries the weight of
+  what lies on it. Where a contact turns, one ball rolling over another, the error is second
+  order in the step.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
 
 ### Fixed

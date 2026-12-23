@@ -15,7 +15,8 @@
 //!   and not something optics arranged.
 //!
 //! [`TreeNBody`], [`RigidBody`] and [`Rolling`] follow, and [`HardSpheres`] for many balls that
-//! hit each other and the walls around them, marched from hit to hit rather than by a step.
+//! hit each other and the walls around them, marched from hit to hit rather than by a step,
+//! and rolling, sliding and piling up if they are given a step to do it over.
 //!
 //! # Momentum is exact; energy is not, and that distinction is the interesting one
 //!
@@ -38,6 +39,7 @@
 // paragraph exists somewhere, and not in the sense a reader needs.
 #![deny(missing_docs)]
 pub mod collision;
+mod lasting;
 pub mod rigid;
 pub mod spheres;
 pub mod tree;

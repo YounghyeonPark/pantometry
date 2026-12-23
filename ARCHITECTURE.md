@@ -312,8 +312,9 @@ Rigid bodies are spheres where they collide. `RigidBody` rotates with an applied
 and an arbitrary inertia tensor, but `Sphere`, `Rolling` and `HardSpheres` are the only things
 that touch anything, and a sphere is chosen because its inertia is the same about every axis
 — so a contact does not have to carry the orientation through. Boxes hitting boxes is a
-different module. `HardSpheres` goes from hit to hit, so it has no contact that lasts: a ball
-that comes to rest on a floor is refused.
+different module. `HardSpheres` goes from hit to hit and refuses a ball that comes to rest on a
+floor, unless it is given a contact step to solve lasting contacts over. There is no rolling
+resistance in it, so a ball that rolls on a level floor rolls for ever.
 
 Acoustics is linear. A tube, a room and now a hall — `Hall` is the wave equation in three
 dimensions, which is what the vertical and oblique modes need, and a floor plan does not have
