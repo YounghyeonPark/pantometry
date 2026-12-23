@@ -21,8 +21,23 @@ protects nothing.
 
 ## [Unreleased]
 
+### Added
+
+- **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
+  gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
+  to hit and solves for each one, so the step a caller picks adds no error of its own: for two
+  balls and a few hits, one step of a second and a thousand of a millisecond agree to `1e-11` m. A
+  heavy ball driving a light one against a wall makes 3, 31, 314, 3141 and 31415 hits at mass
+  ratios of `1` to `1e8`, which is `pi`. It has no contact that lasts, so a ball that comes to
+  rest on a floor is refused by name.
+- **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
+
 ### Fixed
 
+- **`resolve` reported a loss for an elastic hit**, because the loss was the kinetic energy before
+  less the kinetic energy after, clamped at zero. Of 199 elastic frictionless hits at up to 74 m/s
+  between balls of 0.2 and 0.7 kg, 83 lost something, up to `5.7e-13` J. It is the work the
+  impulse did now, and such a hit loses exactly nothing.
 - **`pantometry-view`'s HTML report drew bodies, solids and paths as their mirror image with `y`
   up**, while its volume view in the same page drew `y` up the right way round — two copies of the
   camera that disagreed with each other and with every scene, whose `z` is up. Both read one

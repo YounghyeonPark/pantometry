@@ -8,7 +8,7 @@
 //! converged coupling. `Puck` and `Waves` both did it. The puck did not claim
 //! `Domain::supports_restore`, so nothing could reach it; `Waves` did.
 //!
-//! A domain's own tests restore once, which cannot see it. So this holds each of the nineteen
+//! A domain's own tests restore once, which cannot see it. So this holds each of the twenty
 //! domains in the library that claim a restore, one of them twice, to the schedule's use of one:
 //! checkpointed,
 //! stepped, and restored three times, each restore giving back what the checkpoint showed and each
@@ -55,7 +55,7 @@ use std::any::type_name;
 use glam::DVec3;
 use pantometry::elastic::{Axis, Waves};
 use pantometry::forcefield::Bath;
-use pantometry::mechanics::{Rolling, Sphere, Surface};
+use pantometry::mechanics::{Rolling, Sphere, Surface, Wall};
 use pantometry::prelude::*;
 use pantometry::units::VelocityVec;
 
@@ -279,6 +279,41 @@ fn claimants() -> Vec<Claimant> {
                 "dissipated {}",
                 bits(c.dissipated_energy().to_si())
             )]
+        })
+        .listed(),
+        claimant(|| {
+            HardSpheres::new(
+                "tray",
+                // Two that close at 60 m/s across 4 mm and rub, over a floor 1 mm under them, so
+                // the first steps hit, lose energy and push the wall.
+                &[
+                    Sphere::solid(Mass::kg(0.1), Length::mm(5.0), LengthVec::mm(0.0, 0.0, 6.0))
+                        .with_velocity(VelocityVec::m_per_s(30.0, 0.0, -9.0)),
+                    Sphere::solid(
+                        Mass::kg(0.1),
+                        Length::mm(5.0),
+                        LengthVec::mm(14.0, 1.0, 6.0),
+                    )
+                    .with_velocity(VelocityVec::m_per_s(-30.0, 0.0, -11.0)),
+                ],
+                AccelerationVec::from_si(DVec3::new(0.0, 0.0, -9.81)),
+                Surface::new(0.9, 0.2),
+            )
+            .with_wall(Wall::new(Ground::floor(), Surface::new(0.8, 0.3)))
+        })
+        .stepped_by(Time::ms(0.1))
+        .showing(|s: &HardSpheres| {
+            let p = s.impulse_on_wall(0);
+            let mut shown = vec![
+                format!("hits {}", s.hits()),
+                format!("dissipated {}", bits(s.dissipated_energy().to_si())),
+                format!("wall {} {} {}", bits(p.x), bits(p.y), bits(p.z)),
+            ];
+            for i in 0..s.count() {
+                let w = s.ball(i).spin;
+                shown.push(format!("spin {} {} {}", bits(w.x), bits(w.y), bits(w.z)));
+            }
+            shown
         })
         .listed(),
         claimant(|| {
@@ -808,5 +843,5 @@ fn every_claim_in_the_library_is_in_the_list() {
         missing.is_empty() && extra.is_empty(),
         "claimed and not tested here: {missing:?}; listed and not claimed: {extra:?}"
     );
-    assert_eq!(claims.len(), 19, "the count this file's prose states");
+    assert_eq!(claims.len(), 20, "the count this file's prose states");
 }

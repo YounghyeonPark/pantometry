@@ -1,7 +1,7 @@
 //! pantometry-mechanics: motion under force, as a domain on the `pantometry-core` kernel.
 //!
-//! Five systems, chosen for what they prove about the kernel rather than for
-//! completeness:
+//! Chosen for what they prove about the kernel rather than for completeness, and two of them
+//! first:
 //!
 //! - [`NBody`] is conservative and has closed-form answers. Gravity between point
 //!   masses gives Kepler's third law to check against, and pairwise forces that are
@@ -13,6 +13,9 @@
 //!   channel `pantometry-thermal` already consumes from `pantometry-optics`. Neither
 //!   mechanics nor thermal names the other, which is what says the seam is general
 //!   and not something optics arranged.
+//!
+//! [`TreeNBody`], [`RigidBody`] and [`Rolling`] follow, and [`HardSpheres`] for many balls that
+//! hit each other and the walls around them, marched from hit to hit rather than by a step.
 //!
 //! # Momentum is exact; energy is not, and that distinction is the interesting one
 //!
@@ -36,10 +39,12 @@
 #![deny(missing_docs)]
 pub mod collision;
 pub mod rigid;
+pub mod spheres;
 pub mod tree;
 
-pub use collision::{resolve, Rolling, Sphere, Surface};
+pub use collision::{rebound, resolve, Rolling, Sphere, Surface};
 pub use rigid::{Inertia, RigidBody};
+pub use spheres::{HardSpheres, Wall};
 pub use tree::TreeNBody;
 
 use glam::DVec3;

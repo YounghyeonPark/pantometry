@@ -146,7 +146,8 @@ pub mod prelude {
     pub use pantometry_fluid::{Channel, Walls};
     pub use pantometry_forcefield::{Component, Molecule, UffType};
     pub use pantometry_mechanics::{
-        Body, ContactSystem, Coords, Ground, Inertia, NBody, RigidBody, TreeNBody, GRAVITATION,
+        Body, ContactSystem, Coords, Ground, HardSpheres, Inertia, NBody, RigidBody, TreeNBody,
+        GRAVITATION,
     };
     pub use pantometry_molecular::{Fluid, LennardJones, PeriodicBox, Thermostat};
     pub use pantometry_optics::diffraction::{

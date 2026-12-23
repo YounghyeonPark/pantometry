@@ -142,7 +142,7 @@ way to **touch** — are closed; *What is missing, in the order it blocks things
 | `pantometry-core` | The kernel: conservation audits, fixed-step integrators, fields, shared boundaries, multi-domain scheduling, deterministic sampling, parallel ensembles for Monte Carlo, closed-form rigid motion |
 | `pantometry-optics` | Light: spectral radiometry, surface optics, dispersion, ray geometry, diffraction |
 | `pantometry-thermal` | Heat: lumped masses, conduction in one dimension and in three, on whole cells and on cut cells, networks of bodies joined by conductances, radiative and convective loss |
-| `pantometry-mechanics` | Motion under force: N-body, Barnes-Hut, penalty contact, rigid rotation |
+| `pantometry-mechanics` | Motion under force: N-body, Barnes-Hut, penalty contact, rigid rotation, balls colliding |
 | `pantometry-acoustic` | Sound: the wave equation on a staggered grid in one, two and three dimensions, impedance boundaries |
 | `pantometry-molecular` | Matter atom by atom: Lennard-Jones fluids in periodic boxes, cell lists, a Langevin bath, radial distributions |
 | `pantometry-electrical` | Electricity: resistive dissipation into the heat channel, conductors whose resistance moves with temperature, and a **field** formulation where `I²R` is solved out of a shape rather than stated |
@@ -309,10 +309,11 @@ it renamed a field once already and nothing failed, because serde discards unkno
 default — which is how `deny_unknown_fields` came to be on every type in it.
 
 Rigid bodies are spheres where they collide. `RigidBody` rotates with an applied torque
-and an arbitrary inertia tensor, but `Sphere` and `Rolling` are the only things that
-touch anything, and a sphere is chosen because its inertia is the same about every axis
+and an arbitrary inertia tensor, but `Sphere`, `Rolling` and `HardSpheres` are the only things
+that touch anything, and a sphere is chosen because its inertia is the same about every axis
 — so a contact does not have to carry the orientation through. Boxes hitting boxes is a
-different module.
+different module. `HardSpheres` goes from hit to hit, so it has no contact that lasts: a ball
+that comes to rest on a floor is refused.
 
 Acoustics is linear. A tube, a room and now a hall — `Hall` is the wave equation in three
 dimensions, which is what the vertical and oblique modes need, and a floor plan does not have

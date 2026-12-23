@@ -641,7 +641,7 @@ all three sit at a value the physics holds them near, and all three are answers.
 ## What the audit tolerance is really measuring
 
 A conservation audit needs a tolerance, and the right one is a property of the
-*integrator*, not a concession to sloppiness. Three cases in this workspace, all
+*integrator*, not a concession to sloppiness. Four cases in this workspace, all
 different:
 
 - **Momentum under N-body gravity**: 1e-11 and could be tighter. Newton's third law
@@ -657,6 +657,9 @@ different:
   the contact more finely shrinks each step, which is why `ContactSystem` reports a
   stability limit a hundred times smaller than bare stability needs, but no step size
   recovers the bound.
+- **Energy through a hit that is solved for**: 1e-12. `HardSpheres` has the contact and not
+  the spring: it flies exactly to the instant two things touch and applies one impulse, so
+  there is no transition inside a step to pay for. What it gives up is a contact that lasts.
 
 The third is the interesting one, because a tolerance chosen without knowing that
 would either fail on correct code or hide a real leak.

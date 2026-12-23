@@ -203,6 +203,61 @@ impl Surface {
     }
 }
 
+/// The impulse one contact delivers, along `normal`, and what it costs in energy.
+///
+/// `approach` is the speed along the normal, negative when closing; `sliding` is the velocity
+/// across it at the contact point; `inv_mass` and `turning` are how far a unit impulse moves the
+/// contact, by carrying the bodies and by turning them.
+///
+/// **The loss is what the impulse did, not the energy before less the energy after.** The two are
+/// the same number, but a difference of kinetic energies is only good to an ulp of the *whole*
+/// energy, so an elastic hit between fast balls came out as a loss, up to `5.7e-13` J, when the
+/// rounding went one way and, clamped, as nothing when it went the other. Written this way an
+/// elastic frictionless hit loses exactly zero.
+fn contact(
+    normal: DVec3,
+    approach: f64,
+    sliding: DVec3,
+    inv_mass: f64,
+    turning: f64,
+    surface: Surface,
+) -> (DVec3, f64) {
+    let e = surface.restitution;
+    // The angular terms drop out for a central impulse, because `r x n` is zero when `r` is
+    // along `n`.
+    let jn = -(1.0 + e) * approach / inv_mass;
+    let mut impulse = normal * jn;
+    let mut lost = 0.5 * (1.0 - e * e) * approach * approach / inv_mass;
+
+    // Tangential impulse, opposing whatever sliding there is at the contact.
+    let speed = sliding.length();
+    if surface.friction > 0.0 && speed > 0.0 {
+        // The impulse that would stop the sliding entirely, given that an impulse at the rim
+        // also changes the spin.
+        let effective = inv_mass + turning;
+        let stopping = speed / effective;
+        // Coulomb: friction cannot deliver more than mu times the normal impulse, which is
+        // what separates a grip from a slide.
+        let limit = surface.friction * jn;
+        let (jt, left) = if stopping <= limit {
+            (stopping, 0.0)
+        } else {
+            (limit, speed - limit * effective)
+        };
+        impulse -= sliding / speed * jt;
+        // The sliding falls in proportion to the impulse, so the work is the impulse times the
+        // mean of the speeds before and after.
+        lost += 0.5 * jt * (speed + left);
+    }
+    (impulse, lost)
+}
+
+/// How far a unit impulse at the rim moves the rim by turning the body: `r²/I`.
+fn turning(ball: &Sphere) -> f64 {
+    let r = ball.radius.to_si();
+    r * r / ball.inertia.max(f64::MIN_POSITIVE)
+}
+
 /// Resolve a collision between two spheres by an impulse, returning the energy lost.
 ///
 /// The normal impulse comes from the restitution; the tangential one opposes the
@@ -212,57 +267,73 @@ impl Surface {
 /// Both bodies receive the same impulse with opposite signs at the same point, so
 /// linear and angular momentum are conserved by construction rather than by correction.
 pub fn resolve(a: &mut Sphere, b: &mut Sphere, surface: Surface) -> Energy {
+    Energy::from_si(strike(a, b, surface).1)
+}
+
+/// [`resolve`], with the impulse `b` took as well as the energy lost.
+pub(crate) fn strike(a: &mut Sphere, b: &mut Sphere, surface: Surface) -> (DVec3, f64) {
     let separation = (b.position - a.position).to_si();
     let distance = separation.length();
     if distance <= 0.0 {
-        return Energy::from_si(0.0);
+        return (DVec3::ZERO, 0.0);
     }
     let normal = separation / distance;
+
+    // The centres' own velocities: a spin moves the rim across the normal and never along it,
+    // and reading the approach off the rim would add the rounding of a fast spin to it.
+    let approach = (b.velocity - a.velocity).to_si().dot(normal);
+    if approach >= 0.0 {
+        // Already separating; resolving again would add energy.
+        return (DVec3::ZERO, 0.0);
+    }
 
     // Contact point offsets from each centre.
     let ra = normal * a.radius.to_si();
     let rb = -normal * b.radius.to_si();
-
     let relative = b.point_velocity(rb) - a.point_velocity(ra);
-    let approach = relative.dot(normal);
+    let sliding = relative - normal * relative.dot(normal);
+
+    let inv_mass = 1.0 / a.mass.to_si() + 1.0 / b.mass.to_si();
+    let (impulse, lost) = contact(
+        normal,
+        approach,
+        sliding,
+        inv_mass,
+        turning(a) + turning(b),
+        surface,
+    );
+    a.apply_impulse(-impulse, ra);
+    b.apply_impulse(impulse, rb);
+    (impulse, lost)
+}
+
+/// Resolve a collision between a sphere and something that does not move, returning the energy
+/// lost.
+///
+/// `normal` is a unit vector pointing out of the solid side, as [`Ground`](crate::Ground) has it.
+/// The same impulse as [`resolve`] with the other body's mass taken to infinity, so the ball's
+/// momentum is not conserved: what it lost, the wall and whatever holds it took.
+///
+/// A ball that is not moving towards the wall is left alone, and where it is is not asked: this
+/// is what happens at a touch, not whether there is one.
+pub fn rebound(ball: &mut Sphere, normal: DVec3, surface: Surface) -> Energy {
+    let approach = ball.velocity.to_si().dot(normal);
     if approach >= 0.0 {
-        // Already separating; resolving again would add energy.
         return Energy::from_si(0.0);
     }
-
-    let before = (a.kinetic_energy() + b.kinetic_energy()).to_si();
-    let (ma, mb) = (a.mass.to_si(), b.mass.to_si());
-    let inv_mass = 1.0 / ma + 1.0 / mb;
-
-    // Normal impulse. The angular terms drop out for a central impulse, because
-    // `r x n` is zero when `r` is along `n`.
-    let jn = -(1.0 + surface.restitution) * approach / inv_mass;
-    a.apply_impulse(-normal * jn, ra);
-    b.apply_impulse(normal * jn, rb);
-
-    // Tangential impulse, opposing whatever sliding is left at the contact.
-    if surface.friction > 0.0 {
-        let relative = b.point_velocity(rb) - a.point_velocity(ra);
-        let tangential = relative - normal * relative.dot(normal);
-        let speed = tangential.length();
-        if speed > 0.0 {
-            let direction = tangential / speed;
-            // The impulse that would stop the sliding entirely, given that an impulse at
-            // the rim also changes the spin.
-            let effective = inv_mass
-                + a.radius.to_si().powi(2) / a.inertia.max(f64::MIN_POSITIVE)
-                + b.radius.to_si().powi(2) / b.inertia.max(f64::MIN_POSITIVE);
-            let stopping = speed / effective;
-            // Coulomb: friction cannot deliver more than mu times the normal impulse,
-            // which is what separates a grip from a slide.
-            let jt = stopping.min(surface.friction * jn);
-            a.apply_impulse(direction * jt, ra);
-            b.apply_impulse(-direction * jt, rb);
-        }
-    }
-
-    let after = (a.kinetic_energy() + b.kinetic_energy()).to_si();
-    Energy::from_si((before - after).max(0.0))
+    let rim = -normal * ball.radius.to_si();
+    let relative = ball.point_velocity(rim);
+    let sliding = relative - normal * relative.dot(normal);
+    let (impulse, lost) = contact(
+        normal,
+        approach,
+        sliding,
+        1.0 / ball.mass.to_si(),
+        turning(ball),
+        surface,
+    );
+    ball.apply_impulse(impulse, rim);
+    Energy::from_si(lost)
 }
 
 /// A ball on a slope, with friction deciding whether it rolls or slides.
@@ -636,6 +707,64 @@ mod tests {
             "lost {} J, closed form says {expected} J",
             lost.to_si()
         );
+    }
+
+    /// An elastic frictionless hit loses exactly nothing, whatever the numbers: the loss used to
+    /// be a difference of two energies, and one ulp of those is not zero.
+    #[test]
+    fn an_elastic_hit_loses_exactly_zero() {
+        for i in 1..200 {
+            let speed = 0.37 * f64::from(i);
+            let mut a = ball_at(-0.05).with_velocity(VelocityVec::m_per_s(speed, 0.3, -0.1));
+            let mut b = Sphere::solid(
+                Mass::kg(0.7),
+                Length::m(0.06),
+                LengthVec::m(0.05, 0.01, 0.0),
+            )
+            .with_velocity(VelocityVec::m_per_s(-0.2, 0.0, 0.4));
+            let elastic = Surface::frictionless_elastic();
+            assert_eq!(resolve(&mut a, &mut b, elastic).to_si(), 0.0);
+            assert_eq!(rebound(&mut a, DVec3::X, elastic).to_si(), 0.0);
+        }
+    }
+
+    /// A solid ball thrown at a wall that grips it leaves with five sevenths of the speed it had
+    /// along the wall, rolling: `m(v - v') = I w / r` with `w r = v'`. One that slides keeps
+    /// `v - mu (1 + e) u`, and the two meet at `mu = 2 v / 7 (1 + e) u`.
+    #[test]
+    fn a_wall_grips_or_slides_at_the_closed_forms() {
+        let (along, into, e) = (3.0, 2.0, 0.6);
+        let boundary = 2.0 * along / (7.0 * (1.0 + e) * into);
+        let thrown = |mu: f64| {
+            let mut ball = ball_at(0.0).with_velocity(VelocityVec::m_per_s(along, 0.0, -into));
+            let before = ball.kinetic_energy().to_si();
+            let lost = rebound(&mut ball, DVec3::Z, Surface::new(e, mu)).to_si();
+            let after = ball.kinetic_energy().to_si();
+            assert!((before - after - lost).abs() < 1e-14 * before, "mu = {mu}");
+            assert!((ball.velocity.to_si().z - e * into).abs() < 1e-14);
+            ball
+        };
+        for over in [1.001, 2.0, 50.0] {
+            let ball = thrown(boundary * over);
+            let v = ball.velocity.to_si().x;
+            assert!((v - along * 5.0 / 7.0).abs() < 1e-14, "{over}: {v}");
+            assert!((ball.spin.y * 0.05 - v).abs() < 1e-14, "it leaves rolling");
+        }
+        for under in [0.0, 0.3, 0.999] {
+            let mu = boundary * under;
+            let ball = thrown(mu);
+            let v = ball.velocity.to_si().x;
+            assert!((v - (along - mu * (1.0 + e) * into)).abs() < 1e-14);
+            assert!(ball.spin.y * 0.05 < v, "it leaves sliding");
+        }
+        // Leaving already, it is left alone.
+        let mut leaving = ball_at(0.0).with_velocity(VelocityVec::m_per_s(1.0, 0.0, 2.0));
+        let was = leaving;
+        assert_eq!(
+            rebound(&mut leaving, DVec3::Z, Surface::new(0.5, 0.5)).to_si(),
+            0.0
+        );
+        assert_eq!(leaving, was);
     }
 
     /// Bodies already moving apart are left alone. Resolving a separating pair would add
