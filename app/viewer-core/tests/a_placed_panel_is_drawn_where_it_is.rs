@@ -287,6 +287,7 @@ fn bodies(place: Placed) -> Panel {
         values: vec![1.0, 2.0, 3.0, 4.0],
         labels: Vec::new(),
         bonds: Vec::new(),
+        radii: Vec::new(),
     }
 }
 

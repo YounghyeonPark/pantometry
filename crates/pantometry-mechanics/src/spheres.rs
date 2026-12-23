@@ -67,7 +67,7 @@
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
 use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Violation};
-use pantometry_units::{AccelerationVec, Energy, LengthVec, Time, VelocityVec};
+use pantometry_units::{AccelerationVec, Energy, Length, LengthVec, Time, VelocityVec};
 
 use crate::collision::{rebound, strike, turning, Sphere, Surface};
 use crate::lasting::{press, Half, Hit, Touch};
@@ -992,6 +992,9 @@ impl Bodies for HardSpheres {
     fn value_unit(&self) -> &'static str {
         "m/s"
     }
+    fn radius(&self, i: usize) -> Option<Length> {
+        Some(self.now.balls[i].radius)
+    }
 }
 
 impl Domain for HardSpheres {
@@ -1087,7 +1090,7 @@ impl Domain for HardSpheres {
 mod tests {
     use super::*;
     use pantometry_core::{Schedule, Simulation};
-    use pantometry_units::{Length, Mass};
+    use pantometry_units::Mass;
 
     const G: f64 = 9.80665;
 

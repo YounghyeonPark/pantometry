@@ -116,6 +116,7 @@ fn frames() -> Vec<Frame> {
                             boxed: true,
                             labels: Vec::new(),
                             bonds: Vec::new(),
+                            radii: Vec::new(),
                         },
                     },
                 ],

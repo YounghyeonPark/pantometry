@@ -1,0 +1,4 @@
+{"format": 5, "title": "two balls of two sizes", "frames": [{"t": 0.0, "panels": [
+  {"name": "balls", "unit": "m/s", "kind": "points", "boxed": false,
+   "bounds": [-3, -3, -3, 5.5, 3, 3], "positions": [0, 0, 0, 5, 0, 0], "values": [1, 2],
+   "radii": [3, 0.5]}], "readings": []}]}

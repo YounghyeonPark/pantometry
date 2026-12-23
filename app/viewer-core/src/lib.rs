@@ -117,7 +117,7 @@ impl Placed {
 /// in different workspaces on purpose -- this crate does not link the library -- so a constant
 /// each is the only way, and a test comparing them is the only thing that makes it one number.
 /// What each number added is tabled beside the writer's.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// The unit every temperature is shown in once [`Run::in_celsius`] has read it.
 ///
@@ -318,6 +318,10 @@ pub enum Panel {
         /// here, broken where its residue numbering breaks.
         #[serde(default)]
         bonds: Vec<u32>,
+        /// How big each body is, in metres: one per body, or empty when the run gives its bodies
+        /// no size, as every run before format 5 does. See [`Panel::radii`].
+        #[serde(default)]
+        radii: Vec<f64>,
     },
     /// Runs of connected points — rays, trajectories, field lines.
     Paths {
@@ -534,6 +538,19 @@ impl Panel {
             .collect()
     }
 
+    /// How big each body is, in metres, or empty when the run does not say.
+    ///
+    /// **Empty is an answer.** A point mass has no size, and a shell that draws one as a sphere has
+    /// chosen how big. A list that is not empty has one radius per body, finite and above zero:
+    /// [`Run::from_json`] refuses any other. A placement turns and moves and does not scale, so
+    /// these are world metres as they stand.
+    pub fn radii(&self) -> &[f64] {
+        match self {
+            Panel::Points { radii, .. } => radii,
+            _ => &[],
+        }
+    }
+
     /// A path panel's vertices, in the world, in the order the file states them.
     ///
     /// Empty for a panel that is not a set of paths. `starts` indexes this the same way it indexes
@@ -687,7 +704,26 @@ impl Run {
                 stamp.format
             ));
         }
-        serde_json::from_str(text).map_err(|e| format!("not a pantometry run: {e}"))
+        let run: Run =
+            serde_json::from_str(text).map_err(|e| format!("not a pantometry run: {e}"))?;
+        for panel in run.frames.iter().flat_map(|f| &f.panels) {
+            let (radii, bodies) = (panel.radii(), panel.values().len());
+            if !radii.is_empty() && radii.len() != bodies {
+                return Err(format!(
+                    "{} has {} radii for {bodies} bodies",
+                    panel.name(),
+                    radii.len()
+                ));
+            }
+            if let Some(i) = radii.iter().position(|r| !(r.is_finite() && *r > 0.0)) {
+                return Err(format!(
+                    "body {i} of {} has a radius of {} m",
+                    panel.name(),
+                    radii[i]
+                ));
+            }
+        }
+        Ok(run)
     }
 
     /// The same run with every temperature in [`CELSIUS`]: a panel in `K` less 273.15, and a
@@ -1044,6 +1080,16 @@ impl Camera {
             y: y1 * f,
             depth,
         }
+    }
+
+    /// How big a length looks at a depth, in the units of [`Projected::y`]: half the picture's
+    /// height is 1.
+    ///
+    /// For a ball, `length` is its radius and `depth` the [`Projected::depth`] of its centre. The
+    /// outline a camera sees of a ball is a hair larger, by half the square of the radius over the
+    /// distance, which is 1 part in 200 for a ball a tenth of the way to the eye.
+    pub fn looks(&self, length: f64, depth: f64, frame: &Framing) -> f64 {
+        length / frame.span.max(1e-12) * 0.6 * self.scale / depth.max(Camera::NEAR)
     }
 
     /// The line of sight through a point of the screen, in world metres: where the eye is, and
@@ -1522,7 +1568,9 @@ pub fn segments_cut(
     let width = if hi > lo { hi - lo } else { 1.0 };
     let shade_of = |v: f64| ((v - lo) / width).clamp(0.0, 1.0);
 
-    if let Panel::Points { values, .. } = panel {
+    // Not for a body whose size the run says: that one is a ball, which is triangles and the
+    // caller's to draw, and a cross would stick out of a small one.
+    if let (Panel::Points { values, .. }, []) = (panel, panel.radii()) {
         let placed = panel.placed_positions();
         for (at, v) in placed.iter().zip(values) {
             if v.is_finite() {

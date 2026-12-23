@@ -137,3 +137,18 @@ fn a_run_that_states_no_placement_is_drawn_exactly_as_it_was() {
     // The line batch still carries the built-in scene's own box, which is not the run's.
     assert!(lines[5] <= 3.1 + F32_AT_THIRTY, "the paths moved: {line}");
 }
+
+#[test]
+fn a_ball_is_drawn_at_the_size_the_run_says() {
+    // Two balls five metres apart, of 3 m and 0.5 m. A quarter of the distance between them, which
+    // is what a body with no size is drawn at, is 1.25 for both.
+    let line = drawn("balls-with-sizes.json");
+    let solid = box_of(&line, "solid");
+    for (at, want) in [(0, -3.0), (3, 5.5), (1, -3.0), (4, 3.0)] {
+        assert!(
+            (solid[at] - want).abs() < F32_AT_THIRTY,
+            "side {at} of the balls is at {}, not {want}: {line}",
+            solid[at]
+        );
+    }
+}

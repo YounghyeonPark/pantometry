@@ -249,19 +249,23 @@ pub fn usda_with(title: &str, frames: &[Frame], drawing: &mesh::Drawing) -> Stag
                 positions,
                 values,
                 bounds,
+                radii,
                 ..
             } => {
-                let radius = mesh::body_radius(positions, bounds);
-                notes.push(format!(
-                    "{}: bodies drawn as spheres of radius {radius:.4e} m — a size this run does \
-                     **not** carry. A body set records positions and a value, not an extent, so \
-                     the radius is a quarter of the median distance to the nearest neighbour: a \
-                     drawing convention, not a measurement",
-                    panel.name
-                ));
+                let (sizes, said) = mesh::drawn_radii(positions, radii, bounds);
+                let radius = sizes.first().copied().unwrap_or(0.0);
+                if !said {
+                    notes.push(format!(
+                        "{}: bodies drawn as spheres of radius {radius:.4e} m — a size this run \
+                         does **not** carry. These bodies have a position and a value and no \
+                         extent, so the radius is a quarter of the median distance to the nearest \
+                         neighbour: a drawing convention, not a measurement",
+                        panel.name
+                    ));
+                }
                 // Bodies move, so this is the one place topology alone is not enough — the
                 // positions are animated too, which USD does and glTF does not.
-                let surface = mesh::body_spheres(positions, radius);
+                let surface = mesh::sized_spheres(positions, &sizes, mesh::SPHERE);
                 if surface.indices.is_empty() {
                     skipped.push(format!("{} holds no bodies", panel.name));
                     continue;
@@ -520,10 +524,19 @@ fn write_mesh(
             // rebuilt each frame from that frame's centres.
             out.push_str("        point3f[] points.timeSamples = {\n");
             for (t, data) in series.iter().enumerate() {
-                let PanelData::Points { positions, .. } = data else {
+                let PanelData::Points {
+                    positions, radii, ..
+                } = data
+                else {
                     continue;
                 };
-                let s = mesh::body_spheres(positions, radius);
+                // The first frame's convention throughout when the run has no sizes, or a body
+                // would swell as its neighbour moved off.
+                let s = if radii.is_empty() {
+                    mesh::body_spheres(positions, radius)
+                } else {
+                    mesh::sized_spheres(positions, radii, mesh::SPHERE)
+                };
                 out.push_str(&format!("            {t}: ["));
                 write_points(out, &s.positions);
                 out.push_str("],\n");

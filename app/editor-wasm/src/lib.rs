@@ -568,16 +568,22 @@ pub unsafe extern "C" fn pantometry_draw(ptr: *const u8, len: usize) -> *mut u8 
                             }
                         }
                     }
-                    viewer_core::Panel::Points {
-                        positions, values, ..
-                    } => {
-                        for (i, v) in values.iter().enumerate() {
-                            let at = [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]];
-                            if !kept(at) {
+                    viewer_core::Panel::Points { values, .. } => {
+                        // Where the run put them: these were the panel's own coordinates, so a
+                        // placed set was drawn at the origin.
+                        let placed = panel.placed_positions();
+                        let depths: Vec<f64> = placed.iter().map(|p| project(*p).depth).collect();
+                        for i in editor_core::far_to_near(&depths) {
+                            if !kept(placed[i]) {
                                 continue;
                             }
-                            let q = project(at);
-                            dots.push(serde_json::json!([q.x, q.y, 0.012, shade(*v, scale)]));
+                            let q = project(placed[i]);
+                            // The page multiplies by half its **shorter** side and `looks` is in
+                            // half heights, which differ on a page taller than it is wide.
+                            let size = panel.radii().get(i).map_or(0.012, |r| {
+                                camera.looks(*r, q.depth, &framing) / aspect.min(1.0)
+                            });
+                            dots.push(serde_json::json!([q.x, q.y, size, shade(values[i], scale)]));
                         }
                     }
                     viewer_core::Panel::Paths {
@@ -787,7 +793,7 @@ fn bounds_of(s: &State) -> Option<[f64; 6]> {
     if let Some(run) = &s.run {
         if let Some(f) = run.frames.first() {
             for p in &f.panels {
-                bounds = Some(union(bounds, p.bounds()));
+                bounds = Some(union(bounds, p.world_bounds()));
             }
         }
     }

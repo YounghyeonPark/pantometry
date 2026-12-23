@@ -449,7 +449,8 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
     let values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     let bounds = [0.0, 0.0, 0.0, 0.01, 0.02, 0.03];
 
-    // Bodies: a vertex each, a line per bond, and the value on the points.
+    // Bodies: a vertex each, a line per bond, and the value and the size on the points.
+    let radii = vec![0.001, 0.002, 0.003, 0.004, 0.005];
     let bodies = Panel {
         name: "atoms".into(),
         unit: "e",
@@ -462,6 +463,7 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
             boxed: false,
             labels: vec![],
             bonds: vec![[0, 1], [1, 2], [3, 4]],
+            radii: radii.clone(),
         },
     };
     let doc = only(&frame(vec![bodies]));
@@ -479,6 +481,7 @@ fn poly_data_is_posed_and_joins_what_the_panel_joined() {
         "the bodies are not where the pose put them"
     );
     assert_eq!(bits(&named(&all, "atoms [e]").f64s()), bits(&values));
+    assert_eq!(bits(&named(&all, "radius [m]").f64s()), bits(&radii));
     assert!(doc.contains("<PointData "));
     let cells: Vec<&Array> = all
         .iter()
@@ -1178,6 +1181,7 @@ fn writes_the_probe_an_outside_reader_checked() {
             boxed: false,
             labels: vec![],
             bonds: vec![[0, 1], [1, 2], [3, 4]],
+            radii: vec![],
         },
     });
     panels.push(Panel {

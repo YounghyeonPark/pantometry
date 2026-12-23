@@ -39,6 +39,7 @@ fn frame() -> Frame {
                     boxed: true,
                     labels: Vec::new(),
                     bonds: Vec::new(),
+                    radii: Vec::new(),
                 },
             },
             Panel {

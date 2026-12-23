@@ -311,6 +311,7 @@ fn dataset(
             values,
             labels,
             bonds,
+            radii,
             ..
         } => {
             if positions.is_empty() {
@@ -336,7 +337,7 @@ fn dataset(
                     &verts,
                     &lines,
                     &[],
-                    Values::Points(values),
+                    Values::Bodies(values, radii),
                 ),
             ))
         }
@@ -627,6 +628,9 @@ fn vectors(fields: &[&Panel]) -> Vec<(String, Vec<f64>)> {
 enum Values<'a> {
     /// One per point.
     Points(&'a [f64]),
+    /// One per point, and how big each point is, when the run says: a second array to scale a
+    /// sphere glyph by.
+    Bodies(&'a [f64], &'a [f64]),
     /// One per cell, in the order the cells are written.
     Cells(&'a [f64]),
 }
@@ -653,12 +657,16 @@ fn poly(
         polys.len()
     ));
     let name = array_name(panel);
-    let (tag, v) = match values {
-        Values::Points(v) => ("PointData", v),
-        Values::Cells(v) => ("CellData", v),
+    let (tag, v, radii) = match values {
+        Values::Points(v) => ("PointData", v, &[][..]),
+        Values::Bodies(v, radii) => ("PointData", v, radii),
+        Values::Cells(v) => ("CellData", v, &[][..]),
     };
     out.push_str(&format!("      <{tag} Scalars=\"{}\">\n", attr(&name)));
     array(&mut out, "Float64", &name, 1, &f64_bytes(v));
+    if !radii.is_empty() {
+        array(&mut out, "Float64", "radius [m]", 1, &f64_bytes(radii));
+    }
     out.push_str(&format!("      </{tag}>\n"));
     let posed: Vec<f64> = positions
         .iter()

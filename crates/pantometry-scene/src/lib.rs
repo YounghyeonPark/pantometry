@@ -493,6 +493,12 @@ pub enum PanelData {
         /// residue numbering breaks**, because a bond drawn across a gap in a crystal structure is
         /// a bond nobody measured. See [`Bodies::bonds`](pantometry_core::Bodies::bonds).
         bonds: Vec<[u32; 2]>,
+        /// How big each body is, in metres: one per body, or empty when the domain gives its
+        /// bodies no size.
+        ///
+        /// Empty is what tells a viewer that any sphere it draws is its own invention. See
+        /// [`Bodies::radius`](pantometry_core::Bodies::radius).
+        radii: Vec<f64>,
     },
 }
 
@@ -786,6 +792,18 @@ fn points(name: &str, bodies: &dyn pantometry_core::Bodies, pose: Pose) -> Panel
         positions.push([p.x, p.y, p.z]);
         values.push(bodies.value(i));
     }
+    let radii: Vec<f64> = (0..n)
+        .filter_map(|i| bodies.radius(i).map(|r| r.to_si()))
+        .collect();
+    // A list one short would give every body after the gap its neighbour's size.
+    assert!(
+        radii.is_empty() || radii.len() == n,
+        "{} of the {n} bodies in `{name}` have a radius -- all of them or none",
+        radii.len()
+    );
+    if let Some(i) = radii.iter().position(|r| !(r.is_finite() && *r > 0.0)) {
+        panic!("body {i} in `{name}` has a radius of {} m", radii[i]);
+    }
     let (bounds, boxed) = match bodies.cell() {
         Some((lo, hi)) => {
             // **The cell itself, not a box around it.** Posing the two corners and taking the
@@ -820,10 +838,12 @@ fn points(name: &str, bodies: &dyn pantometry_core::Bodies, pose: Pose) -> Panel
             // and the run's own frames are unioned over it later.
             let mut lo = [f64::MAX; 3];
             let mut hi = [f64::MIN; 3];
-            for p in &positions {
+            // Round the bodies and not round their centres, when they have a size.
+            for (i, p) in positions.iter().enumerate() {
+                let r = radii.get(i).copied().unwrap_or(0.0);
                 for a in 0..3 {
-                    lo[a] = lo[a].min(p[a]);
-                    hi[a] = hi[a].max(p[a]);
+                    lo[a] = lo[a].min(p[a] - r);
+                    hi[a] = hi[a].max(p[a] + r);
                 }
             }
             if positions.is_empty() {
@@ -887,6 +907,7 @@ fn points(name: &str, bodies: &dyn pantometry_core::Bodies, pose: Pose) -> Panel
                 }
                 joined
             },
+            radii,
             positions,
             values,
             bounds,

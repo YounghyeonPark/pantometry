@@ -135,6 +135,15 @@ fn format_4() -> std::collections::BTreeMap<String, Vec<String>> {
     table
 }
 
+/// What format 5 is: format 4 and `radii`, how big each body is, on `points`.
+fn format_5() -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut table = format_4();
+    let points = table.get_mut("panel points").expect("a row for points");
+    points.push("radii".to_string());
+    points.sort();
+    table
+}
+
 /// One frame holding one panel of every shape the format has, each with every optional key present.
 ///
 /// **The optional keys are written only when they differ from their default**, so a panel at the
@@ -189,6 +198,7 @@ fn every_shape() -> Vec<pantometry::scene::Frame> {
                     boxed: false,
                     labels: vec!["A:1:GLY".to_string(), "A:2:ALA".to_string()],
                     bonds: vec![[0, 1]],
+                    radii: vec![0.1, 0.2],
                 },
             ),
         ],
@@ -222,10 +232,10 @@ fn the_format_number_moves_whenever_the_shape_does() {
     }
     let format = pantometry::view::data::FORMAT;
     let want = match format {
-        4 => format_4(),
+        5 => format_5(),
         n => panic!(
             "FORMAT is {n} and there is no table of what format {n} is. Write it down beside \
-             format_4, from what this test prints"
+             format_5, from what this test prints"
         ),
     };
     assert_eq!(

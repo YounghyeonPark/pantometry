@@ -152,10 +152,13 @@ fn draw(p: &Panel, x0: f64, y0: f64, size: f64, extent: f64) -> String {
             values,
             bounds,
             boxed,
+            radii,
             // A thumbnail is a few hundred pixels across: a label would be unreadable and a bond
             // a pixel long. What a filmstrip is for is telling one frame from the next.
             ..
-        } => scatter(positions, values, bounds, *boxed, x0, y0, size, extent),
+        } => scatter(
+            positions, values, radii, bounds, *boxed, x0, y0, size, extent,
+        ),
         // A thumbnail is a few hundred pixels across and a filled solid at that size is a blob
         // with a colour. Its edges say what shape it is, which is what a strip of frames is read
         // for -- and it is the same projection every other shape here uses.
@@ -363,10 +366,14 @@ fn strands(
 ///
 /// One `<circle>` each rather than the quantised paths a raster gets, because there are tens
 /// or hundreds of these and not thousands, and because a dot's *position* is the information.
+///
+/// A body whose size the run says is drawn at that size, near or far: this projection is parallel,
+/// so a ball that touches another in the run touches it in the picture.
 #[allow(clippy::too_many_arguments)]
 fn scatter(
     positions: &[[f64; 3]],
     values: &[f64],
+    radii: &[f64],
     bounds: &[f64; 6],
     boxed: bool,
     x0: f64,
@@ -445,7 +452,10 @@ fn scatter(
         let (a, u, d) = project(positions[k]);
         let (x, y) = to_screen(a, u);
         let far = depth_of(d);
-        let r = base * (1.32 - 0.5 * far);
+        let r = match radii.get(k) {
+            Some(r) => r / span * inner,
+            None => base * (1.32 - 0.5 * far),
+        };
         let v = values.get(k).copied().unwrap_or(0.0) / extent;
         s.push_str(&format!(
             "<circle cx='{x:.2}' cy='{y:.2}' r='{r:.2}' fill='{}'/>\n",

@@ -299,6 +299,7 @@ fn json(frames: &[Frame], drawing: &crate::mesh::Drawing) -> String {
                     values,
                     bounds,
                     boxed,
+                    radii,
                     // The report'''s viewer draws bodies and not yet what joins them. The wire
                     // format carries both now, so this is a thing not drawn rather than a thing
                     // not written -- and the JSON beside it has them for anybody who wants them.
@@ -311,6 +312,9 @@ fn json(frames: &[Frame], drawing: &crate::mesh::Drawing) -> String {
                         nums(&flat),
                         nums(values)
                     ));
+                    if !radii.is_empty() {
+                        out.push_str(&format!(",\"q\":{}", nums(radii)));
+                    }
                 }
             }
             out.push('}');
@@ -1167,7 +1171,9 @@ function drawScene(v, f){
   pts.sort(function(a,b2){ return b2.d-a.d; });
   var base = p.v.length > 40 ? 6 : 14;
   pts.forEach(function(q){
-    q.r=Math.max(1.5, base*q.s*44);
+    /* Its own size when the run says one: `q.s` is the picture's share of its side per span, at
+       this body's depth. */
+    q.r=Math.max(1.5, p.q ? p.q[q.i]/s.span*q.s*Math.min(w,h) : base*q.s*44);
     x.beginPath(); x.arc(q.x,q.y,q.r,0,6.2832);
     x.fillStyle=css(R, R.at(q.val)); x.fill();
   });

@@ -638,6 +638,7 @@ fn bodies_are_not_a_field_and_say_so() {
         values: vec![1.0],
         labels: Vec::new(),
         bonds: Vec::new(),
+        radii: Vec::new(),
     };
     let why = Grid::of(&bodies).expect_err("not a field");
     assert!(why.starts_with("crambin is"), "{why}");

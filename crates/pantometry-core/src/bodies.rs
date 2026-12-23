@@ -24,7 +24,7 @@
 //! wants framing computes it from the positions it has — over the whole run, so that a body
 //! moving is a body moving rather than the frame rescaling underneath it.
 
-use pantometry_units::LengthVec;
+use pantometry_units::{Length, LengthVec};
 
 /// A domain that is a finite number of bodies rather than a continuum.
 ///
@@ -59,6 +59,18 @@ pub trait Bodies {
     /// a falling ball, whose extent is a property of the picture and not of the problem — a view
     /// that wants to frame those should measure the positions rather than be told.
     fn cell(&self) -> Option<(LengthVec, LengthVec)> {
+        None
+    }
+
+    /// How big body `i` is, when the physics gives it a size.
+    ///
+    /// `Some` for a ball that is hit at its surface: two of them touch when their centres are the
+    /// sum of these apart, so a picture that draws them at any other size shows a gap or an overlap
+    /// that is not there. `None` for a point mass or an atom, where a sphere on the screen is a
+    /// convention of whoever draws it and has to be said to be one.
+    ///
+    /// Every body of a set has a radius or none has. It is finite and above zero.
+    fn radius(&self, _i: usize) -> Option<Length> {
         None
     }
 

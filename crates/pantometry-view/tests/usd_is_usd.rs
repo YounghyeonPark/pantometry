@@ -57,6 +57,7 @@ fn run() -> Vec<Frame> {
                             boxed: false,
                             labels: Vec::new(),
                             bonds: Vec::new(),
+                            radii: Vec::new(),
                         },
                     },
                     Panel {

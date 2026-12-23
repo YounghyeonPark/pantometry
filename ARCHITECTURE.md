@@ -264,7 +264,8 @@ for when it is not enough.
 The **export** is where the pictures in somebody else's renderer come from, and it stopped being a
 point cloud. A three-dimensional field is the surface of its present cells — one quad per face
 whose neighbour is absent, so 89% of a solid block's faces are culled as unseeable and a void
-inside it produces a real interior surface. Bodies are spheres. Both carry normals, so they take
+inside it produces a real interior surface. Bodies are spheres, of their own size when the run
+says one. Both carry normals, so they take
 light and cast shadows, which a point cloud cannot. Rendered from Blender straight off the export,
 scene 23 is a hot part and a cooled lid with a real gap between them, and scene 16's room shows its
 standing wave's nodal planes as dark bands across a solid.

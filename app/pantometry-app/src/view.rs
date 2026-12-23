@@ -1284,11 +1284,42 @@ impl App {
             }
         }
 
+        // **A ball, when the run says how big it is.** A body with no size is a cross below,
+        // because any sphere drawn for it would be a size nobody computed.
+        if let (viewer_core::Panel::Points { values, .. }, [_, ..]) = (panel, panel.radii()) {
+            let key = [0.35f32, 0.45, 0.82];
+            let balls = pantometry::view::mesh::sized_spheres(
+                &panel.placed_positions(),
+                panel.radii(),
+                pantometry::view::mesh::BALL,
+            );
+            let at = |i: u32| balls.positions[i as usize].map(f64::from);
+            for t in balls.indices.as_chunks::<3>().0 {
+                let v = values[balls.source[t[0] as usize] as usize];
+                if !v.is_finite() || !t.iter().all(|&i| seen(at(i))) {
+                    continue;
+                }
+                let base = bar_colour(v, span);
+                for &i in t {
+                    let c = self.camera.project(at(i), &self.framing, aspect);
+                    let n = balls.normals[i as usize];
+                    let lit = (n[0] * key[0] + n[1] * key[1] + n[2] * key[2])
+                        .abs()
+                        .mul_add(0.65, 0.35);
+                    tris.push(Vertex {
+                        position: [c.x as f32, c.y as f32, c.depth as f32],
+                        colour: [base[0] * lit, base[1] * lit, base[2] * lit],
+                    });
+                }
+            }
+        }
+
         let mut out: Vec<Vertex> = Vec::new();
         // The lines are what is left over: a `Paths` panel, and a point set, which has no surface
         // to build. A field that got a solid above skips them, or every cell would carry a cross
-        // inside the block that is drawn over it.
-        if tris.is_empty() {
+        // inside the block that is drawn over it. Balls do not skip them: what joins two bodies is
+        // a line whatever the bodies are drawn as.
+        if tris.is_empty() || matches!(panel, viewer_core::Panel::Points { .. }) {
             for s in segments_cut(
                 panel,
                 &self.camera,

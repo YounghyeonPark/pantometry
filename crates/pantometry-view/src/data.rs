@@ -61,6 +61,7 @@ pub fn readings_csv(frames: &[Frame]) -> String {
 /// | 2 | `place`: where a panel's own coordinates sit in the world |
 /// | 3 | the `surface` panel kind, and `labels` and `bonds` on `points` |
 /// | 4 | `of`: the panel a panel is another field of, on any kind |
+/// | 5 | `radii` on `points`: how big each body is, when the physics gives it a size |
 ///
 /// The scene format has carried a version since it had consumers; this one did not, and the gap
 /// only mattered once something wanted to add a shape to it. A reader that meets a panel kind it
@@ -72,7 +73,7 @@ pub fn readings_csv(frames: &[Frame]) -> String {
 /// so a format-2 reader, `deny_unknown_fields` on purpose, met them as an unknown variant and an
 /// unknown field: right to refuse, and wrong about why. `the_format_number_moves_whenever_the_shape_does`
 /// holds each key the writer emits against a table of what each number is.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// The frames as JSON, for a viewer this crate does not contain.
 ///
@@ -193,6 +194,7 @@ pub fn to_json(title: &str, frames: &[Frame]) -> String {
                     boxed,
                     labels,
                     bonds,
+                    radii,
                 } => {
                     let flat: Vec<f64> = positions.iter().flatten().copied().collect();
                     out.push_str(&format!(
@@ -220,6 +222,9 @@ pub fn to_json(title: &str, frames: &[Frame]) -> String {
                                 .collect::<Vec<_>>()
                                 .join(",")
                         ));
+                    }
+                    if !radii.is_empty() {
+                        out.push_str(&format!(", \"radii\": {}", numbers(radii)));
                     }
                 }
             }

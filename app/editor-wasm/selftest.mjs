@@ -362,10 +362,11 @@ ok('the report carries the determinism line', (verified.report || '').includes('
 // Shortening the run does not make it clean either -- a one-cell spike trips the window check
 // instead, at every duration and frame count from 0.1 s and 4 frames to 1 s and 16 -- so the claim
 // is the one this path exists for: `pantometry verify` on the same scene, natively, prints digest
-// 4a38ba05ac7bddfa and exactly this one finding, and the page has to say the same.
+// ee2cbba196f05075 and exactly this one finding, and the page has to say the same.
 // The digest is over the run's JSON, so a format number moves it: it was 05c4c2408b996043 at
-// format 3, and that run's bytes with `"format": 4` set back to 3 hash to it exactly.
-ok('verify gives the native digest', (verified.report || '').includes('digest          4a38ba05ac7bddfa'),
+// format 3 and 4a38ba05ac7bddfa at format 4, and that run's bytes with `"format": 5` set back to 4
+// hash to it exactly.
+ok('verify gives the native digest', (verified.report || '').includes('digest          ee2cbba196f05075'),
    (verified.report || '').split('\n').find(l => l.startsWith('digest')));
 ok('and the one finding native verify gives', verified.findings === 1
    && (verified.report || '').includes('the grid is not carrying the answer'),
@@ -841,6 +842,36 @@ console.log('\nsweeping a value, a run at a time');
      JSON.stringify(none));
 }
 
+
+// --- bodies, where the scene puts them ------------------------------------------------------------
+// A fitted camera follows what it frames, so three planets moved as one draw the same dots as the
+// three left where they were. The set was drawn at the origin whatever its pose said, while the
+// camera framed the place it had been moved to.
+{
+  const planets = poses => {
+    const scene = JSON.stringify({
+      title: 'planets', duration_s: 7200.0, frames: 2, ...(poses ? { poses } : {}),
+      domains: [{
+        kind: 'orbit', name: 'planets', central_kg: 1.989e30,
+        radii_m: [5.79e10, 1.082e11, 1.496e11], inclinations_deg: [7.0, 3.4, 0.0],
+        satellite_kg: 3.3e23,
+      }],
+    });
+    const checked = call(w.pantometry_check, scene);
+    if (checked.error) return checked;
+    const ran = take(w.pantometry_run());
+    if (ran.error) return ran;
+    return call(w.pantometry_draw, JSON.stringify({ aspect: 1.6, frame: 99, fit: true }));
+  };
+  const here = planets(null);
+  const moved = planets({ planets: { at_m: [4.0e11, -2.0e11, 1.0e11] } });
+  const apart = (here.dots || []).map((d, i) =>
+    Math.hypot(d[0] - moved.dots?.[i]?.[0], d[1] - moved.dots?.[i]?.[1]));
+  // The positions are of the order of 1e11 m in doubles, and the picture is of the order of one.
+  ok('bodies moved as one draw the same dots under a camera that follows them',
+     apart.length === 4 && apart.every(a => a < 1e-9),
+     here.error || moved.error || JSON.stringify(apart));
+}
 
 // --- the page itself ------------------------------------------------------------------------------
 // Everything above drives the module and runs no line of the page. `pagetest.mjs` runs the page's

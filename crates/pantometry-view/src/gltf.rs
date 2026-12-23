@@ -250,21 +250,29 @@ pub fn gltf_with(title: &str, frame: &Frame, drawing: &mesh::Drawing) -> Exporte
                 positions,
                 values,
                 bounds,
+                radii,
                 ..
             } => {
                 let (lo, hi, signed) = mesh::span(values);
                 coloured = true;
                 if positions.len() <= MAX_SPHERES {
-                    let r = mesh::body_radius(positions, bounds);
-                    notes.push(format!(
-                        "{}: bodies drawn as spheres of radius {r:.4e} m — a **size this run does \
-                         not carry**. A body set records positions and a value, not an extent, so \
-                         the radius is a quarter of the median distance to the nearest neighbour, \
-                         which keeps them apart and is a drawing convention rather than a \
-                         measurement",
-                        panel.name
-                    ));
-                    let surface = mesh::body_spheres(positions, r);
+                    let (sizes, said) = mesh::drawn_radii(positions, radii, bounds);
+                    if !said {
+                        let r = sizes.first().copied().unwrap_or(0.0);
+                        notes.push(format!(
+                            "{}: bodies drawn as spheres of radius {r:.4e} m — a **size this run \
+                             does not carry**. These bodies have a position and a value and no \
+                             extent, so the radius is a quarter of the median distance to the \
+                             nearest neighbour, which keeps them apart and is a drawing convention \
+                             rather than a measurement",
+                            panel.name
+                        ));
+                    }
+                    let surface = mesh::sized_spheres(
+                        positions,
+                        &sizes,
+                        if said { mesh::BALL } else { mesh::SPHERE },
+                    );
                     meshes.push(from_surface(
                         &panel.name,
                         panel.place,

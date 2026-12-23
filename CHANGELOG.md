@@ -37,9 +37,28 @@ protects nothing.
   what lies on it. Where a contact turns, one ball rolling over another, the error is second
   order in the step.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
+- **A run says how big its bodies are, and every picture draws them that big.** `Bodies::radius`
+  is the domain's answer, `PanelData::Points::radii` carries it, and run format **5** writes it as
+  `radii`; `HardSpheres` answers and nothing else does yet. The window drew every body as a cross
+  of one size and the exports drew a sphere of a quarter of the distance to its neighbour, so no
+  picture said whether two balls touched. The box a set is framed by goes round the balls and not
+  round their centres. A body without a size is drawn as it was, and the export still says that
+  size is a convention. A run written before format 5 opens unchanged, and a run whose list is
+  short, or holds a size that is not one, is refused by name.
+
+### Changed
+
+- **`PanelData::Points` has a field more, `radii`**, so a caller that writes one out adds
+  `radii: Vec::new()`.
 
 ### Fixed
 
+- **Every sphere `mesh::body_spheres` made was inside out.** Its triangles were wound clockwise
+  from outside while its normals pointed out, so a renderer that hides back faces showed the far
+  inside of each body. The editor and the exported glTF, which draw both sides, hid it. The
+  volume its facets enclose is held to their closed form now, sign and all.
+- **The browser editor drew a placed set of bodies at the origin**: it read their own coordinates
+  and left the placement out, and so did the box its camera frames for every kind of panel.
 - **`resolve` reported a loss for an elastic hit**, because the loss was the kinetic energy before
   less the kinetic energy after, clamped at zero. Of 199 elastic frictionless hits at up to 74 m/s
   between balls of 0.2 and 0.7 kg, 83 lost something, up to `5.7e-13` J. It is the work the

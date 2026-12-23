@@ -56,6 +56,13 @@ pub const MAX_FACES: usize = 200_000;
 /// the count is `(rings + 1) * (sectors + 1)` — 117, not 96.
 pub const SPHERE: (usize, usize) = (8, 12);
 
+/// Rings and sectors of a ball whose size the run says.
+///
+/// The facets are inside the sphere, so at [`SPHERE`]'s twelve sectors a ball is up to 3.4%
+/// narrower than its radius and two that touch have a gap between them. At thirty-two it is 0.5%.
+/// USD keeps [`SPHERE`]: it writes every vertex again for every frame.
+pub const BALL: (usize, usize) = (16, 32);
+
 /// Triangles, with a note beside each vertex of where its value came from.
 #[derive(Clone, Debug, Default)]
 pub struct Surface {
@@ -817,17 +824,31 @@ pub fn mesh_surface(triangles: &[[[f64; 3]; 3]], source: u32) -> Surface {
     out
 }
 
-/// A sphere for each body.
+/// A sphere of one radius for each body: [`sized_spheres`] with every size the same.
+pub fn body_spheres(positions: &[[f64; 3]], radius: f64) -> Surface {
+    sized_spheres(positions, &vec![radius; positions.len()], SPHERE)
+}
+
+/// A sphere for each body, each of its own radius, in `facets` rings and sectors.
 ///
 /// Smooth-shaded, unlike a voxel face: a sphere *is* round, so the normal is the outward direction
 /// at the vertex and the facets are a budget rather than a shape.
-pub fn body_spheres(positions: &[[f64; 3]], radius: f64) -> Surface {
-    let (rings, sectors) = SPHERE;
+///
+/// # Panics
+///
+/// If there is not one radius per body.
+pub fn sized_spheres(positions: &[[f64; 3]], radii: &[f64], facets: (usize, usize)) -> Surface {
+    assert_eq!(
+        positions.len(),
+        radii.len(),
+        "a radius for each body, or some body is drawn at another's size"
+    );
+    let (rings, sectors) = facets;
     let mut out = Surface {
         stride: 1,
         ..Surface::default()
     };
-    for (b, centre) in positions.iter().enumerate() {
+    for (b, (centre, &radius)) in positions.iter().zip(radii).enumerate() {
         let base = out.positions.len() as u32;
         for r in 0..=rings {
             let phi = std::f64::consts::PI * r as f64 / rings as f64;
@@ -852,18 +873,32 @@ pub fn body_spheres(positions: &[[f64; 3]], radius: f64) -> Surface {
             for s in 0..sectors as u32 {
                 let a = base + r * row + s;
                 let c = a + row;
-                out.indices.extend([a, c, c + 1, a, c + 1, a + 1]);
+                // Counter-clockwise from outside, like every other mesh here. It was the other way
+                // round, so a viewer that hides back faces showed the far inside of each body.
+                out.indices.extend([a, c + 1, c, a, a + 1, c + 1]);
             }
         }
     }
     out
 }
 
-/// The radius to draw a body at, in metres.
+/// The radius to draw each body at, and whether the run says it.
 ///
-/// **Not in the data.** A body set records where each body is and one value to colour it by; it
-/// carries no extent, because nothing in the physics needs one — a point mass has no radius and an
-/// atom's is a convention. So this is a quarter of the median distance to the nearest neighbour,
+/// `radii` is the panel's own list. When it is empty the bodies have no size, and all of them get
+/// [`body_radius`], which is a convention a caller has to own up to.
+pub fn drawn_radii(positions: &[[f64; 3]], radii: &[f64], bounds: &[f64; 6]) -> (Vec<f64>, bool) {
+    if radii.is_empty() {
+        let r = body_radius(positions, bounds);
+        (vec![r; positions.len()], false)
+    } else {
+        (radii.to_vec(), true)
+    }
+}
+
+/// The radius to draw a body at when nothing says how big it is, in metres.
+///
+/// **Not in the data.** A point mass has no radius and an atom's is a convention, so a set of them
+/// records where each body is, one value to colour it by, and no size. So this is a quarter of the median distance to the nearest neighbour,
 /// which keeps spheres apart at any scale from an orbit to a lattice, and every caller states that
 /// it is a drawing convention.
 ///

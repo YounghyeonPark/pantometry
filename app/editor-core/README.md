@@ -534,7 +534,8 @@ not saved with the scene.
 **View → Shaded surfaces** is the default. A field is drawn as the *boundary of the cells that
 hold a value* — one quad per cell face whose neighbour is absent — lit by a key and a fill, depth
 tested against everything else in the scene, with the placed extents as wire boxes that are hidden
-where they are behind a solid. A body is a sphere at the radius the exports use. Paths are lines.
+where they are behind a solid. A body is a sphere at the radius the exports use, which is
+its own when the run says one. Paths are lines.
 
 **A scene's `parts` are drawn as the meshes they are**, flat-shaded, in the place their voxels
 will occupy — which is the only thing in this viewport that is a picture of the *scene* rather

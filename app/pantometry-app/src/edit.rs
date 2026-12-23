@@ -4715,19 +4715,28 @@ impl App {
                     }
                     let _ = positions;
                     // The radius the exports use, so a body is the same size in the viewport, in
-                    // Blender and in usdview. `mesh::body_radius` sizes it from the run's own
-                    // bounds rather than from a constant, which is why an orbit and a block do not
-                    // both get a dot.
+                    // Blender and in usdview: the run's own when it says one. When it does not,
+                    // `mesh::body_radius` sizes it from the run's own bounds rather than from a
+                    // constant, which is why an orbit and a block do not both get a dot.
                     // World positions, so the box paired with them is the world one.
                     // `body_radius` reads the box only as a fallback when there are fewer than two
                     // bodies -- the median nearest-neighbour distance it normally uses is invariant
                     // under a rigid motion -- but pairing a world point set with a local box is the
                     // kind of mismatch this whole change is about.
                     let bounds = panel.world_bounds();
-                    let radius = pantometry::view::mesh::body_radius(&pts, &bounds);
+                    let (radii, said) =
+                        pantometry::view::mesh::drawn_radii(&pts, panel.radii(), &bounds);
                     let colouring = editor_core::Colouring::of(panel.unit(), values, scale);
                     for (i, centre) in pts.iter().enumerate() {
-                        let sphere = pantometry::view::mesh::body_spheres(&[*centre], radius);
+                        let sphere = pantometry::view::mesh::sized_spheres(
+                            &[*centre],
+                            &[radii[i]],
+                            if said {
+                                pantometry::view::mesh::BALL
+                            } else {
+                                pantometry::view::mesh::SPHERE
+                            },
+                        );
                         let colour = colouring.linear(values[i]);
                         let base = solid.vertices();
                         for (p, n) in sphere.positions.iter().zip(&sphere.normals) {
@@ -5935,10 +5944,21 @@ impl App {
                                 continue;
                             }
                             let at = to_screen(pts[i]);
+                            // Its own size when the run says one, and never too small to see.
+                            let size = panel.radii().get(i).map(|r| {
+                                let up = self.camera.looks(*r, depths[i], &framing) as f32;
+                                (up * rect.height() * 0.5).max(1.0)
+                            });
                             if !self.shaded {
-                                painter.circle_filled(at, 3.5, shade(values[i], scale));
+                                painter.circle_filled(
+                                    at,
+                                    size.unwrap_or(3.5),
+                                    shade(values[i], scale),
+                                );
                             }
-                            probe.offer(pointer, at, 6.0, depths[i], &path, || {
+                            // Anywhere on a ball is on the ball, not only near its centre.
+                            let reach = size.unwrap_or(0.0).max(6.0);
+                            probe.offer(pointer, at, reach, depths[i], &path, || {
                                 format!(
                                     "{name} body {i}   {} {unit}",
                                     editor_core::magnitude(values[i])
