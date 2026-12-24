@@ -34,15 +34,39 @@ fn a_key_reads_as_what_it_is() {
         ("hot_spot.above_k", "hot spot · rise above start"),
         ("regions[1].material", "regions 2 · material"),
         ("rate_at_1_mpa_per_s", "rate at 1 MPa"),
+        ("spin_rad_per_s", "spin"),
+        ("contact_step_ms", "contact step"),
     ] {
         assert_eq!(caption(key), want, "{key}");
     }
 }
 
+/// A ball's spin is in radians a second. `_per_s` alone is a creep law's `1/s`, which it read as,
+/// and no shipped scene states a spin for the walk below to find.
+#[test]
+fn a_spin_is_in_radians_a_second() {
+    let text = r#"{ "title": "a top", "duration_s": 1, "frames": 1, "domains": [
+        { "kind": "balls", "name": "top", "radius_mm": 10, "mass_kg": 1,
+          "balls": [ { "at_m": [0, 0, 1], "spin_rad_per_s": [0, 0, 9] } ],
+          "restitution": 1, "friction": 0 } ] }"#;
+    let units: Vec<(String, &str)> = form(text, "/domains/top/balls/0")
+        .rows
+        .iter()
+        .map(|r| match r {
+            Row::One(e) => (e.label.clone(), e.unit),
+            Row::Many { label, unit, .. } => (label.clone(), *unit),
+        })
+        .collect();
+    assert!(
+        units.contains(&("spin_rad_per_s".to_string(), "rad/s")),
+        "{units:?}"
+    );
+}
+
 /// Numbers that carry no unit, and why each: a count, a ratio, a reduced quantity, or a property
 /// whose unit the key cannot tell — `density` is kg/m³ in a declared material and `ρ*` in a box of
 /// atoms.
-const UNITLESS: [&str; 38] = [
+const UNITLESS: [&str; 41] = [
     // A cell's index, or a box of them.
     "from",
     "to",
@@ -50,6 +74,10 @@ const UNITLESS: [&str; 38] = [
     "blocked",
     // A direction, normalised where it is read.
     "axis",
+    "normal",
+    // A ball's bounce and its grip: a ratio of speeds, and a ratio of forces.
+    "restitution",
+    "friction",
     // Counts and numbers of a state.
     "faces",
     "mode",
@@ -149,7 +177,7 @@ fn every_value_on_every_form_is_named_and_labelled() {
     }
     // Every miss at once: one at a time is a loop of runs for what one reading can say.
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(scenes >= 39, "{scenes} scenes read");
+    assert!(scenes >= 43, "{scenes} scenes read");
     assert!(
         seen > 500,
         "only {seen} rows read: the walk missed the forms"

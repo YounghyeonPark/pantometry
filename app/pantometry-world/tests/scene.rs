@@ -4784,6 +4784,199 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                      says {thin_trapezoid}"
                 );
             }
+            // **As many out as went in, at the speed they came.** Two balls cross 0.3 m, the far two
+            // of the three at rest leave with all of it, and a wall 0.3 m on sends them back to
+            // do it the other way: a period of 1.2 s, run twice. Every place at every frame is a
+            // sum of a few numbers, so `1e-12` is rounding.
+            "40-two-balls-in-two-balls-out.json" => {
+                assert_eq!(
+                    frames.len(),
+                    51,
+                    "{name}: the walk below is over every frame"
+                );
+                for frame in &frames {
+                    let PanelData::Points {
+                        positions, values, ..
+                    } = &frame.panels[0].data
+                    else {
+                        panic!("{name}: balls are bodies");
+                    };
+                    let u = frame.time_s % 1.2;
+                    let came = u.min(0.3) - (u - 0.9).max(0.0);
+                    let went = if u < 0.6 { u - 0.3 } else { 0.9 - u }.max(0.0);
+                    let want = [-0.4 + came, -0.35 + came, 0.0, 0.05 + went, 0.1 + went];
+                    for (i, (at, want)) in positions.iter().zip(want).enumerate() {
+                        assert!(
+                            (at[0] - want).abs() < 1e-12,
+                            "{name}: ball {i} at {} s is at {} and not {want}",
+                            frame.time_s,
+                            at[0]
+                        );
+                    }
+                    let still = values.iter().filter(|v| **v < 1e-12).count();
+                    let going = values.iter().filter(|v| (**v - 1.0).abs() < 1e-12).count();
+                    assert_eq!(
+                        (going, still),
+                        (2, 3),
+                        "{name}: at {} s the speeds are {values:?}",
+                        frame.time_s
+                    );
+                }
+            }
+            // **Fifteen balls and no closed form for where they go**, so what is held is what
+            // holds wherever they go. Before the hit the cue ball slides, and that has one.
+            "41-a-break-on-a-pool-table.json" => {
+                let g = 9.80665;
+                let points = |frame: &pantometry_world::Frame| match &frame.panels[0].data {
+                    PanelData::Points { positions, .. } => positions.clone(),
+                    other => panic!("{name}: balls are bodies, got {other:?}"),
+                };
+                for frame in &frames[1..4] {
+                    let t = frame.time_s;
+                    let want = -0.635 + 8.0 * t - 0.5 * 0.2 * g * t * t;
+                    let at = points(frame)[0][0];
+                    assert!(
+                        (at - want).abs() < 1e-9,
+                        "{name}: the cue ball slid to {at} by {t} s and not {want}"
+                    );
+                }
+                // The rack is broken: every ball of it has gone somewhere, and none off the table
+                // or into it.
+                let (r, start, end) = (0.028575, points(&frames[0]), points(last));
+                for (i, (a, b)) in start.iter().zip(&end).enumerate() {
+                    let gone = (a[0] - b[0]).hypot(a[1] - b[1]);
+                    assert!(gone > 1e-3, "{name}: ball {i} is where it was racked");
+                }
+                for frame in &frames {
+                    for (i, p) in points(frame).iter().enumerate() {
+                        assert!(
+                            p[0].abs() < 1.27 - r + 1e-6
+                                && p[1].abs() < 0.635 - r + 1e-6
+                                && p[2] > r - 1e-6,
+                            "{name}: ball {i} is off the table at {} s: {p:?}",
+                            frame.time_s
+                        );
+                    }
+                }
+                // Every joule the cue ball brought is in the balls or in the cloth.
+                let read = |frame: &pantometry_world::Frame, who: &str, label: &str| {
+                    frame
+                        .readings
+                        .iter()
+                        .find(|x| x.domain == who && x.label == label)
+                        .unwrap_or_else(|| panic!("{name}: no {who}/{label}"))
+                        .value
+                };
+                let brought = read(&frames[0], "table", "mechanical energy");
+                for frame in &frames {
+                    let kept = read(frame, "table", "mechanical energy");
+                    let warmed = read(frame, "cloth", "absorbed");
+                    assert!(
+                        (kept + warmed - brought).abs() < 1e-11 * brought,
+                        "{name}: {kept} J kept and {warmed} J given of {brought}"
+                    );
+                }
+                // By the end nothing slides: the cloth has turned every ball until the point it
+                // stands on is still, and rolling costs nothing here.
+                let table = world
+                    .simulation()
+                    .domain_as::<HardSpheres>("table")
+                    .expect("the table is balls");
+                for i in 0..table.count() {
+                    let under = table.ball(i).point_velocity(-glam::DVec3::Z * r);
+                    assert!(
+                        under.length() < 1e-9,
+                        "{name}: ball {i} still slides at {} m/s",
+                        under.length()
+                    );
+                }
+            }
+            // **The slope tells how a ball is filled, and grip costs more than it saves.** From
+            // rest, `g sin / (1 + k)` for the two that roll, `k` being 2/5 solid and 2/3 hollow,
+            // and `g (sin - mu cos)` for the one that cannot; three in four, so 0.6 and 0.8.
+            "42-three-balls-race-down-a-slope.json" => {
+                let (g, sin, cos, mu, t) = (9.80665, 0.6, 0.8, 0.1, last.time_s);
+                assert!((t - 0.8).abs() < 1e-12, "{name}: it ran {t} s");
+                let ran = |panel: usize, ball: usize| match &last.panels[panel].data {
+                    PanelData::Points { positions, .. } => {
+                        (positions[ball][0] - 0.03).hypot(positions[ball][2] - 0.04)
+                    }
+                    other => panic!("{name}: balls are bodies, got {other:?}"),
+                };
+                let fell = |a: f64| 0.5 * a * t * t;
+                let (solid, hollow, sliding) = (ran(0, 0), ran(0, 1), ran(1, 0));
+                for (what, got, want) in [
+                    ("the solid ball", solid, fell(g * sin / 1.4)),
+                    ("the hollow ball", hollow, fell(g * sin / (1.0 + 2.0 / 3.0))),
+                    ("the ball with no grip", sliding, fell(g * (sin - mu * cos))),
+                ] {
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "{name}: {what} ran {got} m and not {want}"
+                    );
+                }
+                assert!(sliding > solid && solid > hollow);
+                // The slope is warmed by the sliding one alone: friction times how far its
+                // surface slid, which is its run less what its own turning covered. It turns at
+                // `mu g cos / k` over its radius.
+                let slid = fell(g * (sin - mu * cos)) - fell(mu * g * cos / 0.4);
+                let want = mu * 0.2 * g * cos * slid;
+                let heat = last
+                    .readings
+                    .iter()
+                    .find(|r| r.domain == "slope" && r.label == "absorbed")
+                    .expect("the slope reads what it took")
+                    .value;
+                assert!(
+                    (heat - want).abs() < 1e-9,
+                    "{name}: the slope took {heat} J and not {want}"
+                );
+            }
+            // **A pile is a load.** Thirty balls let go in four layers settle in four, and over a
+            // run that starts and ends at rest the tray has pushed back exactly the weight times
+            // the time. The balls' own momentum is what is left over, and it is counted.
+            "43-a-pile-settles-and-weighs-what-it-is.json" => {
+                let pile = world
+                    .simulation()
+                    .domain_as::<HardSpheres>("pile")
+                    .expect("the pile is balls");
+                assert_eq!(pile.count(), 30);
+                assert!(
+                    peak < 1e-3,
+                    "{name}: it has not settled, the fastest ball does {peak} m/s"
+                );
+                let height = |i: usize| pile.ball(i).position.to_si().z;
+                for i in 0..16 {
+                    assert!(
+                        (height(i) - 0.02).abs() < 1e-6,
+                        "{name}: ball {i} of the bottom layer is at {}",
+                        height(i)
+                    );
+                }
+                // Each layer sits in the hollows of the one under it, so above it and by less
+                // than a ball: lower than that and it fell through.
+                for (upper, lower) in [(16..25, 0..16), (25..29, 16..25), (29..30, 25..29)] {
+                    let floor = lower.map(height).fold(0.0f64, f64::max);
+                    for i in upper {
+                        assert!(
+                            height(i) > floor + 0.02 && height(i) < floor + 0.04,
+                            "{name}: ball {i} is at {} over a layer at {floor}",
+                            height(i)
+                        );
+                    }
+                }
+                let pushed: f64 = (0..5).map(|w| pile.impulse_on_wall(w).z).sum();
+                let left: f64 = (0..30).map(|i| pile.ball(i).momentum().to_si().z).sum();
+                let weight = 30.0 * 0.09 * 9.80665 * last.time_s;
+                assert!(
+                    (pushed + left + weight).abs() < 1e-9 * weight,
+                    "{name}: the tray took {pushed} N·s of a weight of {weight}, with {left} left"
+                );
+                assert!(
+                    left.abs() < 1e-3 * weight,
+                    "{name}: {left} N·s is not a pile at rest"
+                );
+            }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
         }
 
@@ -4892,7 +5085,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **94** labels the thirty-nine scenes emit, so a new one fails here and has to be decided
+    // **97** labels the forty-three scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -5020,6 +5213,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "free strain []",
             "generated [J]",
             "heavy atoms []",
+            "hits []",
             "housing [C]",
             "in the body [mg]",
             "in the depot [mg]",
@@ -5033,6 +5227,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "magnetic [J]",
             "mean [C]",
             "mean speed [m/s]",
+            "mechanical energy [J]",
             "melted [mm³]",
             "outlet temperature [C]",
             "peak [C]",

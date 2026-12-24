@@ -46,7 +46,7 @@ AREA = {
     "32": "medicine", "34": "medicine",
     "27": "radio",
     "06": "orbits",
-    "07": "contact",
+    "07": "contact", "40": "contact", "41": "contact", "42": "contact", "43": "contact",
     "38": "mechanics", "39": "mechanics",
     "14": "everything",
 }
@@ -65,11 +65,11 @@ AREAS = [
     ("medicine", "A dose in a body", "compartments, a tablet through the liver, and the curves a dose traces"),
     ("radio", "Resonant cavities", "Maxwell's equations on a Yee grid"),
     ("orbits", "Orbits", "bodies under their own gravity"),
-    ("contact", "Contact", "a ball on a floor, losing energy to its dashpot"),
+    ("contact", "Balls and contact", "a cradle, a break, a race down a slope, a pile, and a bounce"),
     ("everything", "All of it at once", "five domains, four crates, one clock and one audit"),
 ]
 
-HEADER = r"""//! The thirty-nine shipped scenes, offered as starting points.
+HEADER = r"""//! The forty-three shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -91,8 +91,8 @@ HEADER = r"""//! The thirty-nine shipped scenes, offered as starting points.
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 37 137 bytes for all thirty-nine as committed, measured
-//! 2026-12-10 with `git ls-tree -l` and the new scene's 1 613 — a working copy can hold more, since
+//! there is no disk to read a scene off. 40 587 bytes for all forty-three as committed, measured
+//! 2026-12-23 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -267,8 +267,8 @@ def strings(value):
 
 def main():
     # `--rust-only` writes `presets.rs` from the tiles already committed, for a change to the
-    # table that is not a change to any picture. Rendering all thirty-four again for it would
-    # put thirty-three PNGs in a diff about something else.
+    # table that is not a change to any picture. Rendering all thirty-eight again for it would
+    # put thirty-seven PNGs in a diff about something else.
     if "--rust-only" in sys.argv[1:]:
         rows = rust(set(p.stem for p in THUMBS.glob("*.png")))
         print("%d presets written from the committed tiles" % len(rows))

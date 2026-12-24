@@ -19,6 +19,8 @@
 #![deny(missing_docs)]
 
 use pantometry::core::mixture::Mix;
+// `Surface` is one of this format's own words already, for what a face radiates or a cut follows.
+use pantometry::mechanics::{Sphere, Surface as Bounciness, Wall};
 use pantometry::prelude::*;
 use pantometry::units::ThermalConductivity;
 // `Reading` belongs below the layers, because it crosses one: a domain produces it and a view
@@ -507,6 +509,114 @@ impl EnvironmentSpec {
             ));
         }
         Ok(())
+    }
+}
+
+/// One ball in a `balls` domain.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BallSpec {
+    /// Where its centre starts.
+    pub at_m: [f64; 3],
+    /// How fast its centre starts.
+    #[serde(default, skip_serializing_if = "at_rest")]
+    pub velocity_m_per_s: [f64; 3],
+    /// How fast it starts turning, about each axis.
+    #[serde(default, skip_serializing_if = "at_rest")]
+    pub spin_rad_per_s: [f64; 3],
+    /// Its own radius, in place of the domain's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_mm: Option<f64>,
+    /// Its own mass, in place of the domain's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f64>,
+    /// How its mass is spread, which is what a slope tells apart.
+    #[serde(default)]
+    pub filled: Filled,
+}
+
+/// How a ball's mass is spread through it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Filled {
+    /// All the way through: a moment of inertia of `2/5 m r²`.
+    #[default]
+    Solid,
+    /// A thin skin: `2/3 m r²`.
+    Shell,
+}
+
+/// Whether a vector is the zero a file leaves out.
+fn at_rest(v: &[f64; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+impl BallSpec {
+    /// The ball, or which size it was never given.
+    fn build(
+        &self,
+        name: &str,
+        index: usize,
+        radius_mm: Option<f64>,
+        mass_kg: Option<f64>,
+    ) -> Result<Sphere, String> {
+        let given = |own: Option<f64>, all: Option<f64>, key: &str| {
+            own.or(all).ok_or_else(|| {
+                format!("{name}: ball {index} has no `{key}`, and the domain states none for all")
+            })
+        };
+        let radius = Length::from_si(given(self.radius_mm, radius_mm, "radius_mm")? * 1e-3);
+        let mass = Mass::kg(given(self.mass_kg, mass_kg, "mass_kg")?);
+        let at = LengthVec::from_si(self.at_m.into());
+        let ball = match self.filled {
+            Filled::Solid => Sphere::solid(mass, radius, at),
+            Filled::Shell => Sphere::shell(mass, radius, at),
+        };
+        Ok(ball
+            .with_velocity(VelocityVec::from_si(self.velocity_m_per_s.into()))
+            .with_spin(self.spin_rad_per_s.into()))
+    }
+}
+
+/// One flat wall of a `balls` domain: a whole plane, solid behind it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallSpec {
+    /// Any point of the plane.
+    #[serde(default, skip_serializing_if = "at_rest")]
+    pub through_m: [f64; 3],
+    /// Out of the solid, toward the balls. Its length does not matter, so a slope of 3 in 4 is
+    /// `[3, 0, 4]`.
+    pub normal: [f64; 3],
+    /// 1 gives back all of the speed a ball arrives at and 0 none of it.
+    pub restitution: f64,
+    /// Coulomb's coefficient, which is what makes a ball roll.
+    pub friction: f64,
+}
+
+impl WallSpec {
+    /// The wall, or that its normal points nowhere.
+    fn build(&self, name: &str, index: usize) -> Result<Wall, String> {
+        let stated = glam::DVec3::from(self.normal);
+        let length = stated.length();
+        // Below the least normal number a division loses the direction it is for.
+        if !(length.is_finite() && length >= f64::MIN_POSITIVE) {
+            return Err(format!(
+                "{name}: the `normal` of wall {index} is {:?}, which points nowhere",
+                self.normal
+            ));
+        }
+        let normal = stated / length;
+        Ok(Wall::new(
+            Ground {
+                normal,
+                offset: Length::from_si(normal.dot(self.through_m.into())),
+            },
+            Bounciness {
+                restitution: self.restitution,
+                friction: self.friction,
+            },
+        ))
     }
 }
 
@@ -1381,6 +1491,37 @@ pub enum DomainSpec {
         stiffness: f64,
         /// Contact damping, in N·s/m. Zero bounces forever.
         damping: f64,
+    },
+    /// Balls of a stated size hitting each other and the flat walls around them.
+    ///
+    /// `pantometry-mechanics`. Marched from hit to hit, each found in closed form, so there is no
+    /// contact stiffness to choose and none of `bounce`'s step. Gravity is the stage's, along −z:
+    /// a slope is a wall whose `normal` leans.
+    ///
+    /// What the hits lose is heat on the bus, so balls that lose any need a domain that takes
+    /// it, a `lump` for one.
+    Balls {
+        /// Domain name.
+        name: String,
+        /// Radius of every ball that does not state its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius_mm: Option<f64>,
+        /// Mass of every ball that does not state its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mass_kg: Option<f64>,
+        /// The balls, in the order the run lists them.
+        balls: Vec<BallSpec>,
+        /// Between two balls: 1 gives back all of the speed they met at and 0 none of it.
+        restitution: f64,
+        /// Coulomb's coefficient between two balls.
+        friction: f64,
+        /// Flat walls, each a whole plane: one is a floor and four more make it a tray.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        walls: Vec<WallSpec>,
+        /// Lets a contact last, solved over stretches no longer than this. Without it a ball that
+        /// comes to rest, or rolls, is refused by name when it does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact_step_ms: Option<f64>,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -2548,6 +2689,7 @@ impl DomainSpec {
             | DomainSpec::Beam { name, .. }
             | DomainSpec::Orbit { name, .. }
             | DomainSpec::Bounce { name, .. }
+            | DomainSpec::Balls { name, .. }
             | DomainSpec::Atoms { name, .. }
             | DomainSpec::Protein { name, .. }
             | DomainSpec::Molecule { name, .. }
@@ -3071,6 +3213,50 @@ impl DomainSpec {
                     Stiffness::from_si(*stiffness),
                     Damping::from_si(*damping),
                 ))
+            }
+            DomainSpec::Balls {
+                name,
+                radius_mm,
+                mass_kg,
+                balls,
+                restitution,
+                friction,
+                walls,
+                contact_step_ms,
+            } => {
+                if balls.is_empty() {
+                    return Err(format!(
+                        "{name}: `balls` is empty, so there is nothing to move"
+                    ));
+                }
+                let g = environment.map_or(G0.to_si(), |e| e.gravity_m_per_s2);
+                let set = balls
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| b.build(name, i, *radius_mm, *mass_kg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // The fields and not `Surface::new`, which clamps: 1.2 has to be refused by the
+                // domain and not run as 1.
+                let mut system = HardSpheres::new(
+                    name.clone(),
+                    &set,
+                    AccelerationVec::from_si(-glam::DVec3::Z * g),
+                    Bounciness {
+                        restitution: *restitution,
+                        friction: *friction,
+                    },
+                );
+                for (w, wall) in walls.iter().enumerate() {
+                    system = system.with_wall(wall.build(name, w)?);
+                }
+                if let Some(ms) = contact_step_ms {
+                    system = system.with_contact_step(Time::from_si(ms * 1e-3));
+                }
+                // The domain would refuse its first step with these words. Here nothing has run.
+                if let Some(why) = system.refusal() {
+                    return Err(why.to_string());
+                }
+                Box::new(system)
             }
             DomainSpec::Atoms {
                 name,
@@ -8234,6 +8420,7 @@ impl DomainSpec {
             // Bodies, which carry their own positions and need no extent.
             DomainSpec::Orbit { .. }
             | DomainSpec::Bounce { .. }
+            | DomainSpec::Balls { .. }
             | DomainSpec::Atoms { .. }
             | DomainSpec::Protein { .. }
             | DomainSpec::Molecule { .. } => Placement::default(),

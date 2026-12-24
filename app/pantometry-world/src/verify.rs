@@ -2054,6 +2054,20 @@ impl DomainSpec {
                     channel_porosity: None,
                 })
             }
+            // Balls are the system too, but contacts that last are solved over a step the scene
+            // chose, and no window halves that: it divides a window and is shorter than one.
+            DomainSpec::Balls {
+                contact_step_ms, ..
+            } => contact_step_ms.map(|ms| {
+                let mut finer = self.clone();
+                if let DomainSpec::Balls {
+                    contact_step_ms, ..
+                } = &mut finer
+                {
+                    *contact_step_ms = Some(ms / 2.0);
+                }
+                finer
+            }),
             // The system, not a discretisation of one. A heater is a tank, an orbit is its
             // radii, a fluid is its atoms, a network is its nodes; twice as many atoms is a
             // different piece of matter.

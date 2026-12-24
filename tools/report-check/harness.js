@@ -19,7 +19,7 @@ function makeCtx(w, h) {
     fillRect: 0, strokeRect: 0, arc: 0, stroke: 0, fill: 0,
     fillText: 0, drawImage: 0, putImageData: 0, moveTo: 0, lineTo: 0,
   };
-  const seen = { fill: new Set(), stroke: new Set(), text: [] };
+  const seen = { fill: new Set(), stroke: new Set(), text: [], arcs: [] };
   let painted = 0;
   const ctx = {
     canvas: { width: w, height: h },
@@ -33,7 +33,7 @@ function makeCtx(w, h) {
     fillRect(x, y, ww, hh) { calls.fillRect++; painted += Math.max(0, ww) * Math.max(0, hh); },
     strokeRect() { calls.strokeRect++; }, clearRect() {},
     beginPath() {}, moveTo() { calls.moveTo++; }, lineTo() { calls.lineTo++; }, closePath() {},
-    arc() { calls.arc++; }, ellipse() {}, rect() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    arc(x, y, r) { calls.arc++; seen.arcs.push([x, y, r]); }, ellipse() {}, rect() {}, quadraticCurveTo() {}, bezierCurveTo() {},
     fill() { calls.fill++; }, stroke() { calls.stroke++; },
     save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, setTransform() {}, clip() {},
     setLineDash() {}, getLineDash() { return []; },

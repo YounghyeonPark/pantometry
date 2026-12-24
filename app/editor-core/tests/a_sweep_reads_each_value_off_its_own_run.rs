@@ -152,7 +152,7 @@ fn the_scenes_own_value_is_the_scenes_own_run() {
 /// specification: the format's rates, by what they are rates of.
 #[test]
 fn a_rate_is_labelled_as_a_rate() {
-    const RATES: [(&str, &str); 19] = [
+    const RATES: [(&str, &str); 21] = [
         ("convection_w_per_m2_k", "W/m²·K"),
         ("contact_w_per_m2_k", "W/m²·K"),
         ("w_per_m2_k", "W/m²·K"),
@@ -169,6 +169,8 @@ fn a_rate_is_labelled_as_a_rate() {
         ("k0_per_nm", "1/nm"),
         ("lower_m_per_s", "m/s"),
         ("upper_m_per_s", "m/s"),
+        ("velocity_m_per_s", "m/s"),
+        ("spin_rad_per_s", "rad/s"),
         ("rate_at_1_mpa_per_s", "1/s"),
         ("activation_kj_per_mol", "kJ/mol"),
         ("toughness_j_per_m2", "J/m²"),

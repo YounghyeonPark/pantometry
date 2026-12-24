@@ -37,6 +37,12 @@ protects nothing.
   what lies on it. Where a contact turns, one ball rolling over another, the error is second
   order in the step.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
+- **Balls can be written in a scene.** The kind `balls` states each ball's place, velocity,
+  spin, size, mass and whether it is solid or a shell, and the flat walls around them; a slope
+  is a wall whose normal leans. What no ball or wall can be is refused at the build by name.
+  `HardSpheres` reads its hits, its mechanical energy and the heat it has made. Four scenes
+  use it, forty-three in all: a cradle (`40`), a pool break (`41`), three balls down a slope
+  (`42`) and a pile that settles (`43`).
 - **A run says how big its bodies are, and every picture draws them that big.** `Bodies::radius`
   is the domain's answer, `PanelData::Points::radii` carries it, and run format **5** writes it as
   `radii`; `HardSpheres` answers and nothing else does yet. The window drew every body as a cross

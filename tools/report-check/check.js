@@ -104,6 +104,57 @@ function checkCamera(r) {
   ok(g[2][2] > 0, 'a positive elevation looks from above', '+z toward the eye by ' + g[2][2]);
 }
 
+// --- how big a ball is ---------------------------------------------------------------------------
+// A body that says its radius is drawn at it. The page works the size out from the share `project`
+// hands back; this works it out from two points: the centre, and the point one radius to the
+// camera's right of it, which is at the centre's own depth. The distance between the two on the page
+// is the radius, whatever the page's formula is. Read off the first drawing, before anything here has
+// moved the camera, so the camera is the one the page starts with.
+//
+// Returns how many bodies were drawn at a size of their own, which is what the count below needs.
+function checkBalls(r) {
+  const scripts = [...r.html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+  const code = scripts[scripts.length - 1];
+  const start = /\nvar cam = (\{[^}]*\})/.exec(code);
+  const grab = (name) =>
+    code.match(new RegExp('\\nfunction ' + name + '\\([^)]*\\)\\{[\\s\\S]*?\\n\\}\\n'))[0];
+  const run = JSON.parse(r.byId.run.textContent);
+  let held = 0;
+  for (const c of r.canvases) {
+    if (c.dataset.kind !== 'scene') continue;
+    const slot = c.dataset.slot;
+    const p = run.frames[0].panels.find((q) => q.name === c.dataset.panel);
+    if (!p || !p.q) continue;
+    if (!ok(start, 'the page says what camera it starts with')) return held;
+    const lib = new Function(grab('basis') + grab('project') + 'var cam = ' + start[1]
+      + '; return { basis: basis, project: project };')();
+    const b = p.b, right = lib.basis().right, rect = c.getBoundingClientRect();
+    const s = { c: [0, 1, 2].map((k) => (b[k] + b[k + 3]) / 2),
+                span: Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) || 1 };
+    const want = p.q.map((radius, i) => {
+      const at = [0, 1, 2].map((k) => p.p[3 * i + k]);
+      const rim = at.map((v, k) => v + radius * right[k]);
+      const a = lib.project(at, s, rect.width, rect.height);
+      const z = lib.project(rim, s, rect.width, rect.height);
+      return { x: a.x, y: a.y, d: a.d, r: Math.hypot(z.x - a.x, z.y - a.y) };
+    }).sort((a, z) => z.d - a.d);
+    const drawn = c._ctx._seen.arcs.slice(-want.length);
+    ok(drawn.length === want.length, slot + ': a circle for every ball',
+       drawn.length + ' circles for ' + want.length);
+    const off = Math.max(...want.map((q, i) => (drawn[i]
+      ? Math.max(Math.abs(drawn[i][0] - q.x), Math.abs(drawn[i][1] - q.y),
+                 Math.abs(drawn[i][2] - Math.max(1.5, q.r))) : Infinity)));
+    ok(off < 1e-6, slot + ': every ball is drawn at its own size, where it is',
+       'the worst is ' + off + ' px out');
+    // A ball under a pixel and a half is drawn at that, as scene 41's are on their table: it says
+    // where the ball is and nothing about its size, so it is not counted.
+    held += want.filter((q) => q.r > 1.5).length;
+  }
+  return held;
+}
+
+let balls = 0;
+
 function checkReport(path) {
   current = path;
   console.log('\n=== ' + path);
@@ -116,6 +167,7 @@ function checkReport(path) {
     return;
   }
   checkCamera(r);
+  balls += checkBalls(r);
 
   // --- the colour table that reached the page -------------------------------------------------
   const maps = JSON.parse(r.byId.maps.textContent);
@@ -340,6 +392,13 @@ if (!paths.length) {
   process.exit(2);
 }
 paths.forEach(checkReport);
+note(balls + ' balls held to their size');
+// The check above is conditional on a run whose bodies say how big they are. CI passes one and says
+// so with this, so that dropping the scene from its list fails instead of checking nothing.
+if (process.env.REPORT_CHECK_BALLS) {
+  ok(balls > 0, 'some report given here has balls that say their size', 'none of '
+     + paths.length + ' did');
+}
 
 console.log('\n' + checks + ' checks, ' + failures + ' failed');
 process.exit(failures ? 1 : 0);

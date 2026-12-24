@@ -873,6 +873,27 @@ console.log('\nsweeping a value, a run at a time');
      here.error || moved.error || JSON.stringify(apart));
 }
 
+// **Balls that touch are drawn touching.** In the cradle two or three balls are always in contact,
+// and seen square on they are all at one depth, so the nearest two centres are two radii apart on the
+// page exactly. A dot is `[x, y, size]` with `x` in half widths and the size in half the page's
+// shorter side, which is why both a wide page and a tall one are asked.
+{
+  const cradle = readFileSync(
+    join(here, '..', 'pantometry-world', 'scenes', '40-two-balls-in-two-balls-out.json'), 'utf8');
+  const checked = call(w.pantometry_check, cradle);
+  const ran = checked.error ? checked : take(w.pantometry_run());
+  for (const aspect of [1.6, 0.625]) {
+    const seen = ran.error ? ran : call(w.pantometry_draw, JSON.stringify({
+      azimuth: 0, elevation: 0, distance: 2.5, scale: 1.0, aspect, frame: 0, fit: true }));
+    const dots = seen.dots || [];
+    const across = dots.map(d => d[0] * aspect / Math.min(aspect, 1)).sort((a, b) => a - b);
+    const nearest = Math.min(...across.slice(1).map((x, i) => x - across[i]));
+    ok(`balls that touch are drawn touching on a page ${aspect} times as wide as it is tall`,
+       dots.length === 5 && dots.every(d => d[2] > 0 && Math.abs(nearest / (2 * d[2]) - 1) < 1e-9),
+       seen.error || `${dots.length} dots, centres ${nearest} apart, sizes ${dots.map(d => d[2])}`);
+  }
+}
+
 // --- the page itself ------------------------------------------------------------------------------
 // Everything above drives the module and runs no line of the page. `pagetest.mjs` runs the page's
 // own script against this module, in a process of its own because it replaces globals the page

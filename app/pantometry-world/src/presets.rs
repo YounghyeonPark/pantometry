@@ -1,4 +1,4 @@
-//! The thirty-nine shipped scenes, offered as starting points.
+//! The forty-three shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,8 +20,8 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 37 137 bytes for all thirty-nine as committed, measured
-//! 2026-12-10 with `git ls-tree -l` and the new scene's 1 613 — a working copy can hold more, since
+//! there is no disk to read a scene off. 40 587 bytes for all forty-three as committed, measured
+//! 2026-12-23 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -119,8 +119,8 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
     ("orbits", "Orbits", "bodies under their own gravity"),
     (
         "contact",
-        "Contact",
-        "a ball on a floor, losing energy to its dashpot",
+        "Balls and contact",
+        "a cradle, a break, a race down a slope, a pile, and a bounce",
     ),
     (
         "everything",
@@ -133,7 +133,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 39] = [
+pub const PRESETS: [Preset; 43] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -484,5 +484,41 @@ pub const PRESETS: [Preset; 39] = [
         files: &[],
         json: include_str!("../scenes/39-a-thick-bond-line-cracks-and-a-thin-one-holds.json"),
         thumb: Some(include_bytes!("../thumbnails/39-a-thick-bond-line-cracks-and-a-thin-one-holds.png")),
+    },
+    Preset {
+        file: "40-two-balls-in-two-balls-out.json",
+        area: "contact",
+        title: "Newton's cradle on a line: two balls arrive, two leave, and the wall sends them back",
+        kinds: &["balls"],
+        files: &[],
+        json: include_str!("../scenes/40-two-balls-in-two-balls-out.json"),
+        thumb: Some(include_bytes!("../thumbnails/40-two-balls-in-two-balls-out.png")),
+    },
+    Preset {
+        file: "41-a-break-on-a-pool-table.json",
+        area: "contact",
+        title: "a break: a cue ball at 8 m/s into fifteen, sliding, rolling and off the cushions",
+        kinds: &["balls", "lump"],
+        files: &[],
+        json: include_str!("../scenes/41-a-break-on-a-pool-table.json"),
+        thumb: Some(include_bytes!("../thumbnails/41-a-break-on-a-pool-table.png")),
+    },
+    Preset {
+        file: "42-three-balls-race-down-a-slope.json",
+        area: "contact",
+        title: "three balls down a slope: solid and hollow roll, and the one with no grip beats both",
+        kinds: &["balls", "lump"],
+        files: &[],
+        json: include_str!("../scenes/42-three-balls-race-down-a-slope.json"),
+        thumb: Some(include_bytes!("../thumbnails/42-three-balls-race-down-a-slope.png")),
+    },
+    Preset {
+        file: "43-a-pile-settles-and-weighs-what-it-is.json",
+        area: "contact",
+        title: "thirty balls dropped into a tray settle to a pile, and the tray holds their weight",
+        kinds: &["balls", "lump"],
+        files: &[],
+        json: include_str!("../scenes/43-a-pile-settles-and-weighs-what-it-is.json"),
+        thumb: Some(include_bytes!("../thumbnails/43-a-pile-settles-and-weighs-what-it-is.png")),
     },
 ];

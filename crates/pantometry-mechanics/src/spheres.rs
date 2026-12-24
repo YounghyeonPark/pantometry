@@ -66,7 +66,7 @@
 
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
-use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Violation};
+use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Reading, Violation};
 use pantometry_units::{AccelerationVec, Energy, Length, LengthVec, Time, VelocityVec};
 
 use crate::collision::{rebound, strike, turning, Sphere, Surface};
@@ -1071,6 +1071,22 @@ impl Domain for HardSpheres {
 
     fn supports_restore(&self) -> bool {
         true
+    }
+
+    /// How many hits there have been, the mechanical energy the balls have, and the heat their
+    /// hits and rubbing have made of the rest. With a contact step a meeting too slow to be a hit
+    /// is not counted, so `hits` depends on that step and the energies hardly do.
+    fn readings(&self) -> Vec<Reading> {
+        vec![
+            Reading::new(&self.name, "hits", self.now.hits as f64, ""),
+            Reading::new(
+                &self.name,
+                "mechanical energy",
+                self.mechanical_energy().to_si(),
+                "J",
+            ),
+            Reading::new(&self.name, "dissipated", self.now.dissipated, "J"),
+        ]
     }
 
     fn as_bodies(&self) -> Option<&dyn Bodies> {

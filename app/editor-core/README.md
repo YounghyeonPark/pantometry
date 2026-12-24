@@ -23,7 +23,7 @@ the format's own complaint, by name.
 
 The duration and frame count a new scene starts from are not chosen: each comes from a shipped
 scene that uses that kind, and a test holds every one of them
-against the thirty-nine scenes on disk.
+against the forty-three scenes on disk.
 
 The viewport is an instrument, not a preview: a colour bar with numbers on it, a scale bar in
 model metres, a probe that names whatever the cursor is over, and a transport — play, step either
@@ -90,7 +90,7 @@ destroyed at bus`. The build now refuses it, naming what the scene exposes.
 
 **An entry is added, copied and taken out.** A list's row has `+ <list>`, which adds the starting
 entry the format keeps for it — `pantometry_world::templates::ENTRIES`, one for each of the
-twenty lists of objects the format has — and a domain's row offers the lists it does not hold
+twenty-two lists of objects the format has — and a domain's row offers the lists it does not hold
 yet. An entry's row has `duplicate` and `delete`. A copy of a named node is renamed, `winding 2`,
 for the reason a second domain of a kind is.
 
@@ -132,7 +132,7 @@ the isosurface's range follow; a click still selects the panel's row. The browse
 the same choice as a menu in its header, through the same `coloured`, with the shown field's
 unit and run-wide range beside it, because that page has no colour bar.
 
-**Domain → Add** puts a new domain in, from a starting example of each of the twenty-two kinds the
+**Domain → Add** puts a new domain in, from a starting example of each of the twenty-three kinds the
 format defines, named so it does not collide with anything already there; **Domain → Delete**
 takes the selected one out along with the comma that held it. The list lives in
 `pantometry_world::templates`, beside the format rather than beside the editor, and a test
@@ -153,7 +153,7 @@ is filled in where it is found; a scene that gains a pose keeps every other byte
 Every one of those is a byte splice rather than a re-serialise, so the file keeps its own
 formatting and key order. `editor_core::set_number`, `set_text`, `set_pose`, `add_domain`,
 `remove_domain`, `add_entry`, `duplicate_entry` and `remove_entry` are where that lives and where
-the tests for it are — including one that adds each of the twenty-two kinds and removes it again,
+the tests for it are — including one that adds each of the twenty-three kinds and removes it again,
 and one that adds to, copies within and removes from every list in every shipped scene, and both
 assert the file is byte-identical to what it started as.
 

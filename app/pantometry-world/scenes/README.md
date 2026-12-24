@@ -1,9 +1,9 @@
 # Scenes
 
-Thirty-nine worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — thirty-eight of them
+Forty-three worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — forty-two of them
 one question at a time, and one that is actually a world. The count above this line used to read
 "twenty-seven of them ... and one", which is twenty-eight and was never the number of files in this
-directory; **twenty-four** state a single kind of domain and fifteen state more, so no split of them
+directory; **twenty-five** state a single kind of domain and eighteen state more, so no split of them
 into "one physics" and "a world" was ever going to be a count of anything. Nothing here is Rust: the
 physics, the resolution, the coupling and the run length are all in the file, and the same
 binary runs all of them.
@@ -20,7 +20,7 @@ pointing at a node the scene defines. It reports a parse failure as `file:line:c
 keys that were expected, which is what an editor puts a squiggle under. CI runs it over every
 scene, because it would otherwise be the one entry point nothing exercises.
 
-Every file carries a `format` number, and **absence means 1** — which is what all thirty-nine here
+Every file carries a `format` number, and **absence means 1** — which is what all forty-three here
 are: nothing has yet changed what an existing key means. A version this build cannot read is refused
 rather than half-run: `deny_unknown_fields` catches a key that was *added*, but not one whose
 meaning changed, and that is what the number is for.
@@ -41,7 +41,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 The editor's **File → Export run…** writes the same files for a run it finished, through the same
 function.
 
-`.csv` is the one that reaches the domains a picture cannot. Fourteen of these thirty-nine scenes have
+`.csv` is the one that reaches the domains a picture cannot. Seventeen of these forty-three scenes have
 a domain with no field and no bodies, and for several the scalar *is* the result: `13` is about a
 winding whose resistance follows its own temperature, and it drew nothing at all. As a table it
 shows the feedback directly — 12.46 W at 25 °C rising to 16.01 W at 99 °C, with the resistance
@@ -70,7 +70,7 @@ simulation could not draw it. `pantometry_view::{html, svg, readings_csv, to_jso
 `pantometry_scene::capture` produces, and everything the table above describes is available to any
 program without going near a scene file.
 
-`.gltf` is the one that leaves this workspace. **Thirty** of the thirty-nine scenes have geometry
+`.gltf` is the one that leaves this workspace. **Thirty-four** of the forty-three scenes have geometry
 to export — bodies, ray paths, a 3D field as its cell centres — and the other **nine** are
 **refused with a reason** rather than written as an empty scene: a 1D or 2D field is a graph, not
 something to put in a 3D viewer, and the message says which panel and why.
@@ -86,7 +86,8 @@ Nothing counts them: `counts_in_prose.rs` guards the
 *total* half of this sentence and says in its own doc why it leaves the numerator alone — a
 numerator is a different count with a different source, and this one needs every scene exported to
 establish. So it is a **release-time** count now, with the command in `RELEASING.md`, rather than a
-number somebody remembers. Measured again 2026-12-19, at 0.25.0.
+number somebody remembers. Measured again 2026-12-19, at 0.25.0, and the four scenes of balls
+exported one by one on 2026-12-23.
 
 The recommendation on record is to export into the rendering tools rather than rebuild them. This
 is that, and it cost no dependency: glTF is JSON with the binary base64'd inside it, which is the
@@ -323,8 +324,12 @@ may consume it.
 | --- | --- |
 | `06-orbits` | Four satellites on circular orbits round one mass, each tilted out of the reference plane. The inner ones lap the outer ones, which is Kepler's third law drawn rather than asserted |
 | `07-bouncing-ball` | A penalty contact with a dashpot, losing height each bounce — and a thermal lump taking the joules it dissipates |
+| `40-two-balls-in-two-balls-out` | **Newton's cradle** laid on a line: two balls arrive at three at rest, two leave, and a wall at each end sends them back. The balls are `balls`, hit at their surfaces at instants found in closed form, and the hits of a touching row are taken a pair at a time, which is what makes as many leave as came. Held at every frame of two periods to `1e-12` m |
+| `41-a-break-on-a-pool-table` | A cue ball at **8 m/s** into fifteen on a nine-foot table, with the cloth's friction and cushions that give back three quarters. There is no closed form for where the balls go, so what is checked is what holds wherever they go: the slide before the hit is `v t - mu g t^2 / 2`, no ball leaves the table, the cloth gets every joule the balls lose, and by the end each ball rolls without slipping |
+| `42-three-balls-race-down-a-slope` | A solid ball and a hollow one roll down a slope of three in four, and a third with a tenth of the friction slides. **The one with no grip wins**, 1.632 m in 0.8 s against 1.345 and 1.130: a ball that rolls has to be turned as well as moved. All three are held to their closed forms at `1e-9` m, and so is the heat the sliding one leaves |
+| `43-a-pile-settles-and-weighs-what-it-is` | **Thirty balls** let go in four layers over a tray they only just fit. They settle in four layers, and over the run the tray has pushed back the weight times the time, to `1e-9` of it |
 
-`07` needs that lump. Without a consumer the contact publishes heat that arrives nowhere and
+`07` needs that lump, and `41` to `43` need theirs. Without a consumer the contact publishes heat that arrives nowhere and
 the kernel refuses the step, which is correct and is worth seeing once.
 
 ## Stretch — `pantometry-elastic` past small strain
@@ -565,7 +570,7 @@ it is not an error estimate; `--deep`'s measured order is what tells the two apa
 ## Every one of them is run by CI
 
 A scene in this repository is a claim, and one that parses and then produces nonsense is worse
-than none at all. `tests/scene.rs` runs all thirty-nine on every commit and asserts one number each —
+than none at all. `tests/scene.rs` runs all forty-three on every commit and asserts one number each —
 chosen to be a property of the physics rather than of the file, so it would change if the
 library broke and not merely if the scene were edited. Adding a scene without a claim fails
 the test rather than passing quietly. CI also runs the real binary on the real files, which is

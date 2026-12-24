@@ -1,0 +1,27 @@
+{
+  "title": "Newton's cradle on a line: two balls arrive, two leave, and the wall sends them back",
+  "duration_s": 2.4,
+  "frames": 50,
+  "environment": {"gravity_m_per_s2": 0.0},
+  "domains": [
+    {
+      "kind": "balls",
+      "name": "cradle",
+      "radius_mm": 25.0,
+      "mass_kg": 0.5,
+      "balls": [
+        { "at_m": [-0.4, 0.0, 0.0], "velocity_m_per_s": [1.0, 0.0, 0.0] },
+        { "at_m": [-0.35, 0.0, 0.0], "velocity_m_per_s": [1.0, 0.0, 0.0] },
+        { "at_m": [0.0, 0.0, 0.0] },
+        { "at_m": [0.05, 0.0, 0.0] },
+        { "at_m": [0.1, 0.0, 0.0] }
+      ],
+      "restitution": 1.0,
+      "friction": 0.0,
+      "walls": [
+        { "through_m": [-0.425, 0, 0], "normal": [1, 0, 0], "restitution": 1.0, "friction": 0.0 },
+        { "through_m": [0.425, 0, 0], "normal": [-1, 0, 0], "restitution": 1.0, "friction": 0.0 }
+      ]
+    }
+  ]
+}

@@ -2011,7 +2011,7 @@ impl App {
         // The chooser, which is the second half of the start screen rather than a window over
         // it: there is still nothing open, and the way back is a button on it.
         //
-        // **Two screens.** New project offers the thirty-nine shipped scenes by what they are a
+        // **Two screens.** New project offers the forty-three shipped scenes by what they are a
         // simulation of; `Custom…` opens the list of kinds. The first screen asked the kind
         // question directly and answered it in the format's vocabulary — `bar`, `block`, `hall` —
         // which is right for a file and wrong for somebody deciding what to make.
@@ -6786,6 +6786,63 @@ mod tests {
             .map(|r| r.path)
             .collect();
         assert_eq!(kept, [scene], "{gone} was put on the list");
+    }
+
+    /// **Balls that touch are drawn touching, in the view a machine with no GPU gets.** In the
+    /// cradle two or three balls are always in contact, and seen square on they are all at one
+    /// depth, so the nearest two centres are exactly two radii apart on the screen — in whatever
+    /// frame, at whatever fit, by no formula of the painter's.
+    #[test]
+    fn balls_that_touch_are_drawn_touching_in_the_flat_view() {
+        fn circles(shape: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
+                egui::Shape::Circle(c) => out.push(*c),
+                _ => {}
+            }
+        }
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pantometry-world/scenes/40-two-balls-in-two-balls-out.json");
+        let mut app = App::new(Some(scene.to_string_lossy().into_owned()));
+        assert!(app.from_disk, "{}", app.status);
+        app.run_here().expect("the cradle runs");
+        app.shaded = false;
+        app.camera.azimuth = 0.0;
+        app.camera.elevation = 0.0;
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1500.0, 950.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input(), |ui| app.ui(ui))
+            .drop_without_applying_deltas();
+        let out = ctx.run_ui(input(), |ui| app.ui(ui));
+        let mut drawn = Vec::new();
+        for s in &out.shapes {
+            circles(&s.shape, &mut drawn);
+        }
+        out.drop_without_applying_deltas();
+
+        // The outliner's bullets and a splitter's grip are circles too, of 2 px and under, and a
+        // body that says no size is a dot of 3.5: none of those is a ball at its size.
+        drawn.retain(|c| c.radius > 3.6);
+        assert_eq!(drawn.len(), 5, "a circle a ball: {drawn:?}");
+        drawn.sort_by(|a, b| a.center.x.total_cmp(&b.center.x));
+        let nearest = drawn
+            .windows(2)
+            .map(|w| w[1].center.x - w[0].center.x)
+            .fold(f32::INFINITY, f32::min);
+        for c in &drawn {
+            // Screen positions are `f32`, near a thousand, so each is good to about 1e-4.
+            assert!(
+                (nearest - 2.0 * c.radius).abs() < 1e-3,
+                "centres {nearest} px apart and a radius of {} px",
+                c.radius
+            );
+        }
     }
 
     /// WCAG 2's contrast ratio between two opaque colours.

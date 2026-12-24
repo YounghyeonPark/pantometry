@@ -1,0 +1,47 @@
+{
+  "title": "three balls down a slope: solid and hollow roll, and the one with no grip beats both",
+  "duration_s": 0.8,
+  "frames": 40,
+  "domains": [
+    {
+      "kind": "balls",
+      "name": "rolling",
+      "radius_mm": 50.0,
+      "mass_kg": 0.2,
+      "balls": [
+        { "at_m": [0.03, 0.0, 0.04] },
+        { "at_m": [0.03, 0.2, 0.04], "filled": "shell" }
+      ],
+      "restitution": 0.0,
+      "friction": 0.5,
+      "walls": [
+        { "normal": [3, 0, 4], "restitution": 0.0, "friction": 0.5 }
+      ],
+      "contact_step_ms": 1.0
+    },
+    {
+      "kind": "balls",
+      "name": "sliding",
+      "radius_mm": 50.0,
+      "mass_kg": 0.2,
+      "balls": [
+        { "at_m": [0.03, 0.4, 0.04] }
+      ],
+      "restitution": 0.0,
+      "friction": 0.1,
+      "walls": [
+        { "normal": [3, 0, 4], "restitution": 0.0, "friction": 0.1 }
+      ],
+      "contact_step_ms": 1.0
+    },
+    {
+      "kind": "lump",
+      "name": "slope",
+      "volume_cm3": 100.0,
+      "thickness_mm": 5.0,
+      "initial_c": 20.0,
+      "ambient_c": 20.0,
+      "area_cm2": 100.0
+    }
+  ]
+}

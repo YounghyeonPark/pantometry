@@ -9,7 +9,7 @@ node tools/report-check/check.js /tmp/w.html
 ```
 
 It needs node and nothing else — no npm, no `package.json`, no install step. CI runs it as its own
-job over eight reports covering all six view kinds; see `.github/workflows/ci.yml`. It is **not**
+job over ten reports covering all six view kinds; see `.github/workflows/ci.yml`. It is **not**
 part of the gate in `CONTRIBUTING.md`, for the same reason `bindings/python` is not:
 the gate is the toolchain a Rust change needs, and this needs another one.
 
@@ -73,5 +73,10 @@ lifts the page's own `basis` and `project` out of the script and calls them at 4
 picture must be right-handed, `+z` must run up the page, and azimuth 0 must look from `-y`. Until
 it did, the bodies view drew every scene as its mirror image with `y` up and the volume view drew
 `y` up the right way round, in the same page, and every assertion above passed.
+
+Circles are recorded too, where they land and how big. `checkBalls` holds every body that says its
+radius to the distance the page's camera puts between its centre and the point one radius to the
+right of it. It needs a run with such a body in it, so CI sets `REPORT_CHECK_BALLS`, which fails a
+set of reports that has none.
 
 For that, open the file.

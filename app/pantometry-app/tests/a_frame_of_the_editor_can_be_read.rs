@@ -407,7 +407,8 @@ fn the_chooser_offers_every_kind_the_format_defines() {
     // and all but one description at twenty-one, and every one of both at twenty. egui 0.37's
     // 13-point text (12.5 before) made each row taller, and `well`'s name followed its description
     // below the edge: the window's row height changing, which is the case this pin names, read
-    // and moved rather than passed. `elided=0` in
+    // and moved rather than passed. `balls` made it twenty-three kinds and put `structure` below
+    // the edge: the list outgrowing the window, the other case. `elided=0` in
     // the dump says nothing was truncated; it is a `ScrollArea`, and a user scrolls. So both sets
     // are pinned at this size — one more is the list outgrowing the window again, one fewer the
     // window or the row height changing — and what is *offered* is read from a frame tall enough
@@ -430,7 +431,10 @@ fn the_chooser_offers_every_kind_the_format_defines() {
         .collect();
     assert_eq!(
         (named_below, described_below),
-        (vec!["well", "winding"], vec!["well", "winding"]),
+        (
+            vec!["structure", "well", "winding"],
+            vec!["structure", "well", "winding"]
+        ),
         "the set of kinds below the bottom of one frame has changed. One more is a list that has \
          outgrown the window again; one fewer is the window or the row height having changed, and \
          both are worth reading rather than passing:

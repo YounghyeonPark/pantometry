@@ -1,0 +1,50 @@
+{
+  "title": "a break: a cue ball at 8 m/s into fifteen, sliding, rolling and off the cushions",
+  "duration_s": 3.0,
+  "frames": 60,
+  "domains": [
+    {
+      "kind": "balls",
+      "name": "table",
+      "radius_mm": 28.575,
+      "mass_kg": 0.17,
+      "balls": [
+        { "at_m": [-0.635, 0.004, 0.028575], "velocity_m_per_s": [8.0, 0.0, 0.0] },
+        { "at_m": [0.635, 0.0, 0.028575] },
+        { "at_m": [0.684537, -0.0286, 0.028575] },
+        { "at_m": [0.684537, 0.0286, 0.028575] },
+        { "at_m": [0.734073, -0.0572, 0.028575] },
+        { "at_m": [0.734073, 0.0, 0.028575] },
+        { "at_m": [0.734073, 0.0572, 0.028575] },
+        { "at_m": [0.78361, -0.0858, 0.028575] },
+        { "at_m": [0.78361, -0.0286, 0.028575] },
+        { "at_m": [0.78361, 0.0286, 0.028575] },
+        { "at_m": [0.78361, 0.0858, 0.028575] },
+        { "at_m": [0.833147, -0.1144, 0.028575] },
+        { "at_m": [0.833147, -0.0572, 0.028575] },
+        { "at_m": [0.833147, 0.0, 0.028575] },
+        { "at_m": [0.833147, 0.0572, 0.028575] },
+        { "at_m": [0.833147, 0.1144, 0.028575] }
+      ],
+      "restitution": 0.95,
+      "friction": 0.05,
+      "walls": [
+        { "normal": [0, 0, 1], "restitution": 0.5, "friction": 0.2 },
+        { "through_m": [-1.27, 0, 0], "normal": [1, 0, 0], "restitution": 0.75, "friction": 0.15 },
+        { "through_m": [1.27, 0, 0], "normal": [-1, 0, 0], "restitution": 0.75, "friction": 0.15 },
+        { "through_m": [0, -0.635, 0], "normal": [0, 1, 0], "restitution": 0.75, "friction": 0.15 },
+        { "through_m": [0, 0.635, 0], "normal": [0, -1, 0], "restitution": 0.75, "friction": 0.15 }
+      ],
+      "contact_step_ms": 1.0
+    },
+    {
+      "kind": "lump",
+      "name": "cloth",
+      "volume_cm3": 100.0,
+      "thickness_mm": 5.0,
+      "initial_c": 20.0,
+      "ambient_c": 20.0,
+      "area_cm2": 100.0
+    }
+  ]
+}

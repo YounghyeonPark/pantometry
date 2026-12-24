@@ -14,9 +14,9 @@
 //! Rust cannot list an enum's variants, so no compiler check can prove this list is complete.
 //! What can be proved is that it agrees with a set maintained somewhere else entirely, and one
 //! exists: **every kind the format defines appears in at least one shipped scene.** Measured, not
-//! assumed — twenty-two variants, twenty-two distinct kinds across the thirty-nine scenes. So the
+//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-three scenes. So the
 //! test compares the two sets **in both directions**, which is the same shape as
-//! `counts_in_prose`: a template with no scene fires one half, a twenty-third domain with a scene
+//! `counts_in_prose`: a template with no scene fires one half, a twenty-fourth domain with a scene
 //! fires the other.
 //!
 //! # Text, not a serialised `DomainSpec`
@@ -88,7 +88,7 @@ impl Template {
 /// The examples, keyed by the `kind` the scene format spells.
 ///
 /// Sorted by kind, so a menu built from this is in a stable order.
-pub const TEMPLATES: [Template; 22] = [
+pub const TEMPLATES: [Template; 23] = [
     Template {
         kind: "atoms",
         about: "A Lennard-Jones fluid in a periodic box",
@@ -96,6 +96,18 @@ pub const TEMPLATES: [Template; 22] = [
         frames: 12,
         json: r#"{ "kind": "atoms", "name": "atoms", "cells": 3, "density": 0.8442, "temperature": 1.4,
           "thermostat_t": 1.4, "seed": 20260808 }"#,
+    },
+    Template {
+        kind: "balls",
+        about: "Balls that hit each other and the walls around them",
+        duration_s: 2.4,
+        frames: 50,
+        json: r#"{ "kind": "balls", "name": "balls", "radius_mm": 20.0, "mass_kg": 0.1,
+          "balls": [ { "at_m": [-0.3, 0.0, 0.02], "velocity_m_per_s": [1.0, 0.0, 0.0] },
+                     { "at_m": [0.0, 0.0, 0.02] } ],
+          "restitution": 1.0, "friction": 0.0,
+          "walls": [ { "normal": [0, 0, 1], "restitution": 1.0, "friction": 0.0 } ],
+          "contact_step_ms": 1.0 }"#,
     },
     Template {
         kind: "bar",
@@ -368,9 +380,9 @@ pub struct Entry {
 
 /// The entries, sorted by kind and then key.
 ///
-/// **Every list in the format, not only the ones a scene uses.** Twenty lists of objects across
-/// four kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use eighteen of them, and `infusions` and `pressed` appear in none. A test holds the shipped
+/// **Every list in the format, not only the ones a scene uses.** Twenty-two lists of objects across
+/// five kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
+/// use twenty of them, and `infusions` and `pressed` appear in none. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -378,7 +390,17 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 20] = [
+pub const ENTRIES: [Entry; 22] = [
+    Entry {
+        kind: "balls",
+        key: "balls",
+        json: r#"{ "at_m": [0.3, 0.0, 0.02], "radius_mm": 20.0, "mass_kg": 0.1 }"#,
+    },
+    Entry {
+        kind: "balls",
+        key: "walls",
+        json: r#"{ "through_m": [0.6, 0.0, 0.0], "normal": [-1, 0, 0], "restitution": 1.0, "friction": 0.0 }"#,
+    },
     Entry {
         kind: "block",
         key: "contact",

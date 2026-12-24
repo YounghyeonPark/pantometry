@@ -168,10 +168,13 @@ jobs:
           # with `parts`, so it is the only report that carries a designed outline. Without it
           # the assertions about that outline never run -- they are conditional on the data
           # being there, which is a check that cannot fail and is therefore also a claim.
-          for scene in 04-heater-and-bar 06-orbits 10-lamp-on-a-mirror 14-a-world                        15-a-hot-spot-in-a-block 16-a-room-with-a-ceiling                        26-poiseuille-in-a-cooling-channel 27-a-cavity-ringing-at-its-own-frequency                        29-a-designed-bracket-becomes-cells; do
+          # Scene 40 for the tenth: the only report here whose bodies say how big they are.
+          for scene in 04-heater-and-bar 06-orbits 10-lamp-on-a-mirror 14-a-world                        15-a-hot-spot-in-a-block 16-a-room-with-a-ceiling                        26-poiseuille-in-a-cooling-channel 27-a-cavity-ringing-at-its-own-frequency                        29-a-designed-bracket-becomes-cells 40-two-balls-in-two-balls-out; do
             (cd app && cargo run --locked --release -- run                 "pantometry-world/scenes/$scene.json" "../target/reports/$scene.html")
           done
       - name: run the viewer and assert on what it drew
+        env:
+          REPORT_CHECK_BALLS: '1'
         run: node tools/report-check/check.js target/reports/*.html
 
   # The Python bindings, built and tested the way somebody would install them.
@@ -225,7 +228,7 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-      # The whole suite, which includes the **thirty-nine** scenes and their closed-form checks.
+      # The whole suite, which includes the **forty-three** scenes and their closed-form checks.
       # Those used to run in the library's `test` job; they moved with `pantometry-world` and this
       # is where they are held now. That count said twenty-eight, then thirty, then thirty-two,
       # then thirty-four, as scenes arrived.

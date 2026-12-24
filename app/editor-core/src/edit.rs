@@ -120,7 +120,7 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 36] = [
+    const SUFFIXES: [(&str, &str); 38] = [
         ("m_per_s2", "m/s²"),
         ("w_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
@@ -131,6 +131,8 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
         ("m_per_s", "m/s"),
         ("_per_nm", "1/nm"),
         ("_per_h", "1/h"),
+        // A ball's spin, before a creep law's strain rate can call it `1/s`.
+        ("rad_per_s", "rad/s"),
         // A creep law's: a strain rate, and an energy per mole.
         ("_per_s", "1/s"),
         ("kj_per_mol", "kJ/mol"),
@@ -150,6 +152,7 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
         ("_kg", "kg"),
         ("_mg", "mg"),
         ("_m", "m"),
+        ("_ms", "ms"),
         ("_s", "s"),
         ("_h", "h"),
         ("_l", "L"),
@@ -1183,8 +1186,8 @@ pub fn pose_of(text: &str, name: &str) -> [f64; 3] {
 /// # The first write that creates rather than replaces
 ///
 /// [`set_number`] and [`set_text`] replace the bytes of a value that already exists, which is
-/// every edit the inspector makes to a domain's own fields. A position is different: **thirty-eight
-/// of the thirty-nine shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
+/// every edit the inspector makes to a domain's own fields. A position is different: **forty-two
+/// of the forty-three shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
 /// placed two busbars — so moving anything usually means writing a key that is not in the file. Three levels of it can be missing, and each is handled where it
 /// is found: the `at_m` array, the domain's entry, or the whole `poses` object.
 ///
