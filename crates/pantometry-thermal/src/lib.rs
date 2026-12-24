@@ -38,7 +38,8 @@
 //!
 //! A face of a [`Solid3D`] loses heat to an [`Environment`], which stays at one temperature, or to
 //! a [`Coolant`], which warms as it goes: what is downstream is cooled by what upstream has
-//! already heated. See [`coolant`].
+//! already heated. See [`coolant`]. [`Passage`] finds that coolant's film, and what it takes to
+//! pump, from the size of the channel it runs in.
 //!
 //! # Where the heat comes from
 //!
@@ -54,7 +55,7 @@
 //! radiative term. There is no implicit solver, no mesh, no natural convection
 //! model — a convective loss is a coefficient the caller supplies, because
 //! computing one honestly means solving a fluid problem and that is a different
-//! crate. The point here is a domain that couples correctly and reports its own
+//! crate. The one exception is laminar flow between plates, which is solved exactly: [`Passage`]. The point here is a domain that couples correctly and reports its own
 //! stability limit, not a competitive thermal solver.
 
 // Every public item carries a doc comment. Denied rather than warned: a public physics API
@@ -65,6 +66,7 @@
 pub mod coolant;
 pub mod cut;
 pub mod network;
+pub mod passage;
 pub mod solid;
 
 pub use coolant::Coolant;
@@ -79,6 +81,7 @@ use pantometry_units::{
     Area, Energy, HeatCapacity, Length, LengthVec, Power, Temperature, Time, Volume,
     STEFAN_BOLTZMANN,
 };
+pub use passage::Passage;
 pub use solid::{Axis, Face, GapPatch, Solid3D, STABLE_FOURIER_3D};
 
 /// The bus channel heat arrives on, in joules.

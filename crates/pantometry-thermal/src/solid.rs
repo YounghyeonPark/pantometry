@@ -2766,6 +2766,7 @@ impl Solid3D {
     ///         mass_flow_kg_per_s: 0.002,
     ///         specific_heat_j_per_kg_k: 4182.0,
     ///         convection_w_per_m2_k: 3000.0,
+    ///         entrance: Length::ZERO,
     ///         area: Area::from_si(0.04 * 0.02),
     ///     },
     /// );
@@ -2932,16 +2933,33 @@ impl Solid3D {
                 .count();
             stream.rate = stream.coolant.capacity_rate_w_per_k() / lines.max(1) as f64;
             let area = self.exposed[face].area.to_si() / self.cells_on(*face).max(1) as f64;
-            let film = if area > 0.0 {
-                self.outward(face, stream.coolant.convection_w_per_m2_k * area, area)
-            } else {
-                0.0
+            // By how far in a cell is, counted from where the coolant comes onto the face: the edge
+            // of the patch if there is one, and past a hole as well as past solid.
+            let end = usize::from(face.axes()[1] == along);
+            let first = match self.patch.get(face) {
+                Some(within) if stream.coolant.forward() => within[end],
+                Some(within) => self.count_along(along).saturating_sub(within[2 + end]),
+                None => 0,
             };
+            let films: Vec<f64> = (0..self.count_along(along))
+                .map(|n| {
+                    if area > 0.0 {
+                        let h = stream.coolant.convection_over_cell(n, dx);
+                        self.outward(face, h * area, area)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
             // A void cell conducts nothing, so its half cell gives it a share of zero.
             stream.shares.clear();
             for cell in face.cells(self.counts) {
                 let c = cell.0 + self.counts.0 * (cell.1 + self.counts.1 * cell.2);
                 stream.shares.push(if self.exposed_at(*face, cell) {
+                    // Saturating for a stream across its own face, whose patch is not along it.
+                    let film = films[self
+                        .upstream_of(&stream.coolant, cell)
+                        .saturating_sub(first)];
                     share_taken(
                         series_with_half_cell(film, self.derived[c].0, area, dx) / stream.rate,
                     )

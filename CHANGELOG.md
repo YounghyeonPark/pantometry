@@ -30,6 +30,13 @@ protects nothing.
   step is no shorter for it. Blocks that touch only through the coolant meet their closed form to
   `1e-9` K marched, and a strip that conducts along the flow meets its own at second order.
   `steady_state` solves it too. The coolant holds no heat of its own and does not mix sideways.
+  Its film is stronger near the inlet, over an `entrance` that can be given as zero.
+- **`pantometry_thermal::Passage`**: that film, its entrance, the pressure drop and the pumping
+  power, from the gap, width and length of a flat channel and the flow through it. Laminar flow
+  between plates, wetted on one side, solved rather than correlated. The entrance is not a detail:
+  a litre a minute of water through 1 mm by 50 mm by 50 mm averages 2.2 times the film it would
+  settle to. Against the exact entry solution the mean film is within 0.8% and each cell's within
+  1%. A width under ten gaps and a Reynolds number past 2300 are refused.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two

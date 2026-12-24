@@ -39,6 +39,7 @@ fn water(towards: Face, rate: f64, h: f64, area: f64) -> Coolant {
         mass_flow_kg_per_s: rate / 4182.0,
         specific_heat_j_per_kg_k: 4182.0,
         convection_w_per_m2_k: h,
+        entrance: Length::ZERO,
         area: Area::from_si(area),
     }
 }
@@ -525,7 +526,7 @@ fn the_books_close_and_a_step_can_be_taken_back() {
 fn a_stream_nothing_can_be_is_refused_by_name() {
     let good = || water(Face::XMax, 0.1, 1000.0, 1e-4);
     type Spoil = fn(&mut Coolant);
-    let cases: [(&str, Spoil); 12] = [
+    let cases: [(&str, Spoil); 14] = [
         ("mass flow", |c| c.mass_flow_kg_per_s = 0.0),
         ("mass flow", |c| c.mass_flow_kg_per_s = -1.0),
         ("mass flow", |c| c.mass_flow_kg_per_s = f64::NAN),
@@ -536,6 +537,8 @@ fn a_stream_nothing_can_be_is_refused_by_name() {
             c.mass_flow_kg_per_s = 1e-200;
             c.specific_heat_j_per_kg_k = 1e-200;
         }),
+        ("entrance", |c| c.entrance = Length::mm(-1.0)),
+        ("entrance", |c| c.entrance = Length::from_si(f64::NAN)),
         ("cannot flow towards ZMax", |c| c.towards = Face::ZMax),
         ("cannot flow towards ZMin", |c| c.towards = Face::ZMin),
         ("convection", |c| c.convection_w_per_m2_k = -1.0),
@@ -557,6 +560,20 @@ fn a_stream_nothing_can_be_is_refused_by_name() {
             assert!(why.contains(what) && why.contains("ZMax"), "{what}: {why}");
         }
         assert_eq!(b.temperature_at(1, 1, 1).to_si(), 320.0);
+    }
+    // On a patch, whose bounds are not along such a stream: built without a panic, then refused.
+    for towards in [Face::ZMax, Face::ZMin] {
+        let bad = Coolant { towards, ..good() };
+        let mut b = block(100.0, (3, 3, 3), 0.002, 320.0).losing_to_coolant_within(
+            Face::ZMax,
+            [1, 1, 2, 2],
+            bad,
+        );
+        let why = b
+            .step(Time::ZERO, Time::from_si(1e-6), &mut Exchange::new())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("cannot flow towards"), "{why}");
     }
     // And the one it is a spoiled copy of runs.
     let mut b = block(100.0, (3, 3, 3), 0.002, 320.0).losing_to_coolant(Face::ZMax, good());
