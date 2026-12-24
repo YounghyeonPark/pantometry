@@ -37,6 +37,12 @@ protects nothing.
   a litre a minute of water through 1 mm by 50 mm by 50 mm averages 2.2 times the film it would
   settle to. Against the exact entry solution the mean film is within 0.8% and each cell's within
   1%. A width under ten gaps and a Reynolds number past 2300 are refused.
+- **A scene can run a coolant along a face.** `coolant` on a block: the face, which way it flows,
+  what it is, its inlet temperature and its litres a minute, and either the channel's gap and the
+  coolant's viscosity or a coefficient. The channel's width and length are read off the block, void
+  lines left out, so no area is stated. `--check` prints the film, the Reynolds number, the pressure
+  drop and the pumping power it found, and the run reads `outlet <face>`. The editor adds one, and
+  pointing it at another face turns the flow when it would run across that face.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two

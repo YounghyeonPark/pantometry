@@ -338,6 +338,15 @@ fn what_a_cut_block_cannot_honour_is_refused_by_name() {
         &["bracket", "`air`", cannot],
     );
     refused(
+        "a coolant",
+        |b| {
+            b["coolant"] = json!([{ "face": "x-min", "towards": "y-max", "material": "water",
+                                    "inlet_c": 20.0, "flow_l_per_min": 0.1,
+                                    "convection_w_per_m2_k": 900.0 }])
+        },
+        &["bracket", "`coolant`", cannot],
+    );
+    refused(
         "a mount under a film",
         |b| b["cooling"][1]["contact_w_per_m2_k"] = json!(5000.0),
         &["bracket/cooling[1]", "`contact_w_per_m2_k`", cannot],

@@ -682,6 +682,7 @@ fn spans(face: FaceSpec, patch: Patch) -> String {
 /// - `face`, always;
 /// - `from` and `to` for a patch, and neither for the whole face — a patch a list does not take is
 ///   dropped and said, since a held face is the whole face;
+/// - `towards`, when the entry states one and it would now be across the face rather than along it;
 /// - `area_cm2`, when the entry states one, as the solid cells it now covers times a cell's face.
 ///   An area was stated for the face it named, and is the wrong number for any other.
 ///
@@ -751,6 +752,23 @@ pub fn set_face(
         None => {
             out = cut_member(&out, &pointer, "to")?;
             out = cut_member(&out, &pointer, "from")?;
+        }
+    }
+    // A coolant flows along its face, so one pointed across the way it flowed has to turn.
+    if let Some(towards) = entry.get("towards").and_then(|t| t.as_str()) {
+        let across = |f: &FaceSpec| f.spelled() == towards && f.normal().0 == face.normal().0;
+        if FaceSpec::ALL.iter().any(across) {
+            let turned = FaceSpec::across(face.axes()[0], true).spelled();
+            out = edit::set_text(&out, &format!("{pointer}/towards"), turned)?;
+            said.push_str(&format!(", flowing towards {turned} (was {towards})"));
+        }
+        // It states no area for the count below to refuse at none.
+        if target.void.is_some() && target.area_cm2(face, patch).1 == 0 {
+            return Err(format!(
+                "{site}: {} has no solid cell of {} there to cool",
+                face.spelled(),
+                target.name
+            ));
         }
     }
     let stated_area = entry.get("area_cm2").and_then(|a| a.as_f64());

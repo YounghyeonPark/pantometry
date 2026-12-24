@@ -348,6 +348,7 @@ fn an_entry_fits_the_grid_it_is_added_to() {
     }
 
     let mut blocks = 0;
+    let mut wet = 0;
     for (file, value) in shipped() {
         let domains = value["domains"].as_array().cloned().unwrap_or_default();
         for (i, d) in domains.iter().enumerate() {
@@ -445,12 +446,24 @@ fn an_entry_fits_the_grid_it_is_added_to() {
             }
             list.as_array_mut().unwrap().push(fitted("cooling"));
             build(&cooled).unwrap_or_else(|why| panic!("{file}: a cooled face added: {why}"));
+
+            // A coolant too, on every block that takes one. A cut one says it does not.
+            let mut wetted = value.clone();
+            wetted["domains"][i]["coolant"] = serde_json::json!([fitted("coolant")]);
+            match build(&wetted) {
+                Ok(()) => wet += 1,
+                Err(why) => assert!(
+                    d["surface"] == "cut" && why.contains("`coolant` cannot be said"),
+                    "{file}: a coolant added: {why}"
+                ),
+            }
             blocks += 1;
         }
     }
     // Every block that ships, which is more than ten; a count near zero would mean the walk found
     // no blocks and checked nothing.
     assert!(blocks >= 10, "only {blocks} blocks found across the scenes");
+    assert!(wet >= 10, "only {wet} of {blocks} blocks took a coolant");
 }
 
 /// **Every face's area, on a grid with three different counts.** The shipped blocks reach only a
@@ -551,7 +564,8 @@ fn every_list_that_says_where_is_one_a_click_can_set() {
         }
         let mut patched = item.clone();
         patched["from"] = serde_json::json!([0, 0]);
-        patched["to"] = serde_json::json!([1, 1]);
+        // Six cells across: a coolant's channel is ten gaps wide or it is refused.
+        patched["to"] = serde_json::json!([6, 6]);
         let json = serde_json::to_string(&patched).expect("serialises");
         let with_patch = Entry {
             kind: entry.kind,
@@ -582,8 +596,8 @@ fn every_list_that_says_where_is_one_a_click_can_set() {
             site.key
         );
     }
-    // Three face lists and three box lists when this was written; none would make it vacuous.
-    assert_eq!((faces, boxes), (3, 3), "face and cells entries");
+    // Four face lists and three box lists; none would make it vacuous.
+    assert_eq!((faces, boxes), (4, 3), "face and cells entries");
     // The words a click writes are the format's, and each face is across the axis it says.
     for (n, face) in pantometry_world::FaceSpec::ALL.into_iter().enumerate() {
         assert_eq!(

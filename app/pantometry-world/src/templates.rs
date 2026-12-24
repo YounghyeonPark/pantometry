@@ -380,9 +380,9 @@ pub struct Entry {
 
 /// The entries, sorted by kind and then key.
 ///
-/// **Every list in the format, not only the ones a scene uses.** Twenty-two lists of objects across
+/// **Every list in the format, not only the ones a scene uses.** Twenty-three lists of objects across
 /// five kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use twenty of them, and `infusions` and `pressed` appear in none. A test holds the shipped
+/// use twenty of them; `coolant`, `infusions` and `pressed` appear in none. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -390,7 +390,7 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 22] = [
+pub const ENTRIES: [Entry; 23] = [
     Entry {
         kind: "balls",
         key: "balls",
@@ -405,6 +405,11 @@ pub const ENTRIES: [Entry; 22] = [
         kind: "block",
         key: "contact",
         json: r#"{ "axis": "z", "at": 5, "w_per_m2_k": 5000.0 }"#,
+    },
+    Entry {
+        kind: "block",
+        key: "coolant",
+        json: r#"{ "face": "z-max", "towards": "x-max", "material": "water", "inlet_c": 20.0, "flow_l_per_min": 0.11, "gap_mm": 0.5, "viscosity_mpa_s": 1.0 }"#,
     },
     Entry {
         kind: "block",
@@ -543,7 +548,12 @@ pub struct Site {
 /// exactly when its type accepts `from` and `to` — `CoolingSpec` does, and a held or pressed face
 /// is refused one by `deny_unknown_fields`. A contact is a plane between cells rather than a face
 /// or a box, and is not here.
-pub const SITES: [Site; 6] = [
+pub const SITES: [Site; 7] = [
+    Site {
+        kind: "block",
+        key: "coolant",
+        placing: Placing::FacePatch,
+    },
     Site {
         kind: "block",
         key: "cooling",
@@ -685,6 +695,21 @@ pub fn entry_for(kind: &str, key: &str, fit: &Fit) -> Option<String> {
         _ => a * b,
     });
     Some(match (kind, key) {
+        // A channel twenty gaps wide or more, half a millimetre deep at the most, with a flow in
+        // proportion to its width: a Reynolds number of 333 on every grid.
+        ("block", "coolant") => {
+            let (towards, wide) = match &face[..1] {
+                "x" => ("y-max", c),
+                "y" => ("x-max", c),
+                _ => ("x-max", b),
+            };
+            let wide = wide as f64 * mm;
+            format!(
+                r#"{{ "face": "{face}", "towards": "{towards}", "material": "water", "inlet_c": 20.0, "flow_l_per_min": {}, "gap_mm": {}, "viscosity_mpa_s": 1.0 }}"#,
+                decimal(wide / 100.0),
+                decimal((wide / 20.0).min(0.5))
+            )
+        }
         ("block", "cooling") => format!(
             r#"{{ "face": "{face}", "ambient_c": 20.0, "convection_w_per_m2_k": 10.0, "area_cm2": {} }}"#,
             decimal(across as f64 * mm * mm / 100.0)

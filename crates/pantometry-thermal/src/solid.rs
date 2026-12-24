@@ -7166,6 +7166,25 @@ impl Domain for Solid3D {
             ),
             Reading::new(&self.name, "absorbed", self.absorbed_energy().to_si(), "J"),
         ];
+        // Where each coolant leaves, for a block that has one.
+        for face in self.streams.keys() {
+            if let Some(out_at) = self.outlet_temperature(*face) {
+                let label = match face {
+                    Face::XMin => "outlet x-min",
+                    Face::XMax => "outlet x-max",
+                    Face::YMin => "outlet y-min",
+                    Face::YMax => "outlet y-max",
+                    Face::ZMin => "outlet z-min",
+                    Face::ZMax => "outlet z-max",
+                };
+                out.push(Reading::new(
+                    &self.name,
+                    label,
+                    out_at.to_si() - 273.15,
+                    "C",
+                ));
+            }
+        }
         // What the block made for itself, and **only** for a block that makes any. A source
         // nobody can see in the report is the shape this workspace calls a silent failure: the
         // run would be right and the reader would have no way to tell 45 W from 45 mW. Conditional

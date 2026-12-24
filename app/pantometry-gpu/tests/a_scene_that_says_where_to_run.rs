@@ -105,19 +105,38 @@ fn the_app_runs_the_block_where_the_scene_said() {
 /// **A block the device cannot run is refused through the accelerator too, with the reason.**
 #[test]
 fn a_cooled_block_on_the_device_is_refused_by_name() {
-    let text = r#"{
+    refused_on_the_device(
+        r#""cooling": [{ "face": "z-max", "ambient_c": 20.0,
+                        "convection_w_per_m2_k": 7.0, "area_cm2": 0.64 }]"#,
+    );
+}
+
+/// **And so is one with a coolant**, which is a film to the device like any other.
+#[test]
+fn a_block_with_a_coolant_on_the_device_is_refused_by_name() {
+    refused_on_the_device(
+        r#""coolant": [{ "face": "z-max", "towards": "x-max", "material": "water",
+                        "inlet_c": 20.0, "flow_l_per_min": 0.1,
+                        "convection_w_per_m2_k": 900.0 }]"#,
+    );
+}
+
+/// A block that sheds heat by `key`, asked of the device.
+fn refused_on_the_device(key: &str) {
+    let text = format!(
+        r#"{{
       "title": "a block that sheds",
       "duration_s": 0.02,
       "frames": 3,
       "conservation_tolerance": 1e-4,
       "domains": [
-        { "kind": "block", "name": "part", "cells": [8, 8, 8], "cell_mm": 1.0,
+        {{ "kind": "block", "name": "part", "cells": [8, 8, 8], "cell_mm": 1.0,
           "material": "aluminium", "initial_c": 200.0, "device": "gpu",
-          "cooling": [{ "face": "z-max", "ambient_c": 20.0,
-                        "convection_w_per_m2_k": 7.0, "area_cm2": 0.64 }] }
+          {key} }}
       ]
-    }"#;
-    let asked: Scene = serde_json::from_str(text).expect("the scene parses");
+    }}"#
+    );
+    let asked: Scene = serde_json::from_str(&text).expect("the scene parses");
     match World::build_with_accelerator(asked, &OnDisk, &OnTheGpu).map(|_| ()) {
         Err(why) => {
             assert!(why.contains("part"), "name the domain: {why}");

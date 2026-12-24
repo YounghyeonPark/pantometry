@@ -90,7 +90,7 @@ destroyed at bus`. The build now refuses it, naming what the scene exposes.
 
 **An entry is added, copied and taken out.** A list's row has `+ <list>`, which adds the starting
 entry the format keeps for it — `pantometry_world::templates::ENTRIES`, one for each of the
-twenty-two lists of objects the format has — and a domain's row offers the lists it does not hold
+twenty-three lists of objects the format has — and a domain's row offers the lists it does not hold
 yet. An entry's row has `duplicate` and `delete`. A copy of a named node is renamed, `winding 2`,
 for the reason a second domain of a kind is.
 

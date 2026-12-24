@@ -1879,6 +1879,7 @@ impl DomainSpec {
                 parts,
                 grid_origin,
                 cooling,
+                coolant,
                 dissipation,
                 contact,
                 air,
@@ -1947,6 +1948,16 @@ impl DomainSpec {
                             from: c.from.map(|f| [f[0] * 2, f[1] * 2]),
                             to: c.to.map(|t| [t[0] * 2, t[1] * 2]),
                             ..*c
+                        })
+                        .collect(),
+                    // The same: its patch is cells, and everything else about it is a length or a
+                    // flow. Its area is counted off the finer grid, which is the same area.
+                    coolant: coolant
+                        .iter()
+                        .map(|c| crate::CoolantSpec {
+                            from: c.from.map(|f| [f[0] * 2, f[1] * 2]),
+                            to: c.to.map(|t| [t[0] * 2, t[1] * 2]),
+                            ..c.clone()
                         })
                         .collect(),
                     // The box doubles with the grid and the **watts do not**: a die dissipating

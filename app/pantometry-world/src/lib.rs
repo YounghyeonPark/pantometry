@@ -22,7 +22,7 @@ use pantometry::core::mixture::Mix;
 // `Surface` is one of this format's own words already, for what a face radiates or a cut follows.
 use pantometry::mechanics::{Sphere, Surface as Bounciness, Wall};
 use pantometry::prelude::*;
-use pantometry::units::ThermalConductivity;
+use pantometry::units::{DynamicViscosity, ThermalConductivity};
 // `Reading` belongs below the layers, because it crosses one: a domain produces it and a view
 // consumes it, and neither should have to depend on this application to name the type.
 pub use pantometry::core::Reading;
@@ -1785,6 +1785,14 @@ pub enum DomainSpec {
         /// designer asks.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cooling: Vec<CoolingSpec>,
+        /// Faces with a liquid or a gas **flowing along** them, which warms as it goes. See
+        /// [`CoolantSpec`].
+        ///
+        /// A `cooling` entry's ambient is one temperature whatever it is given, so three chips in a
+        /// row on one cold plate come out alike. Here the last one is cooled by what the first two
+        /// have warmed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        coolant: Vec<CoolantSpec>,
         /// Boxes that **generate** heat, and how many watts. See [`DissipationSpec`].
         ///
         /// The key without which no real application can be written. Every other source in this
@@ -4210,6 +4218,7 @@ impl DomainSpec {
                 parts,
                 grid_origin,
                 cooling,
+                coolant,
                 dissipation,
                 contact,
                 air,
@@ -4559,6 +4568,31 @@ impl DomainSpec {
                         }
                     }
                 }
+                // After the films and sharing their `seen`: a face has one thing beside it.
+                for (n, cool) in coolant.iter().enumerate() {
+                    let site = format!("{name}/coolant[{n}]");
+                    cool.check(&site, *cells)?;
+                    if !seen.insert(cool.face) {
+                        return Err(format!(
+                            "{site}: {} is already cooled by an earlier entry, and a face has one \
+                             thing beside it",
+                            cool.face.spelled()
+                        ));
+                    }
+                    let fluid = palette.get(&site, &cool.material)?;
+                    let (stream, note) = cool.stream(&site, &fluid, *cells, *cell_mm, |p| {
+                        !block.is_void(p[0], p[1], p[2])
+                    })?;
+                    log.notes.push(note);
+                    let face = cool.face.to_face();
+                    block = match patch_of(cool.from, cool.to) {
+                        Some(within) => block.losing_to_coolant_within(face, within, stream),
+                        None => block.losing_to_coolant(face, stream),
+                    };
+                    if let Some(h) = cool.contact_w_per_m2_k {
+                        block = block.mounted_on(face, h);
+                    }
+                }
                 if let Some(spot) = hot_spot {
                     block.set_temperature(
                         spot.at[0],
@@ -4776,6 +4810,7 @@ fn cut_block(
         parts,
         grid_origin,
         cooling,
+        coolant,
         dissipation,
         contact,
         air,
@@ -4830,6 +4865,12 @@ fn cut_block(
             "air",
             "air over the surface no film names is not modelled for cut cells yet; name the \
              surfaces that lose heat in `cooling`",
+        );
+    }
+    if !coolant.is_empty() {
+        return refused(
+            "coolant",
+            "a stream runs along lines of whole cells, and a cut surface has none",
         );
     }
     if let Some(n) = cooling.iter().position(|c| c.contact_w_per_m2_k.is_some()) {
@@ -6315,36 +6356,280 @@ impl CoolingSpec {
                 ));
             }
         }
-        // A patch has to be a box, and it has to be inside the face. Refused rather than clamped:
-        // a patch silently trimmed to nothing is an insulated block answering a different
-        // question in silence, which is the same failure `area_cm2 = 0` is refused for above.
-        let axes = self.face.axes();
-        match (self.from, self.to) {
-            (Some(lo), Some(hi)) => {
-                for a in 0..2 {
-                    if hi[a] <= lo[a] || hi[a] > cells[axes[a]] {
-                        return Err(format!(
-                            "{site}: {lo:?}..{hi:?} selects no cells of a {}x{} face; `to` is one \
-                             past the last cell, so a single cell is `to = from + 1`",
-                            cells[axes[0]], cells[axes[1]]
-                        ));
-                    }
-                }
-                Ok(())
-            }
-            (None, None) => Ok(()),
-            _ => Err(format!(
-                "{site}: a patch needs both from and to, or neither for the whole face"
-            )),
-        }
+        check_patch(site, self.face, self.from, self.to, cells)
     }
 
     /// The patch as the domain wants it, `[lo0, lo1, hi0, hi1]`.
     fn within(&self) -> Option<[usize; 4]> {
-        match (self.from, self.to) {
-            (Some(lo), Some(hi)) => Some([lo[0], lo[1], hi[0], hi[1]]),
-            _ => None,
+        patch_of(self.from, self.to)
+    }
+}
+
+/// Refuse a patch that is not a box inside its face. Refused rather than clamped: a patch silently
+/// trimmed to nothing is an insulated block answering a different question in silence, which is the
+/// same failure a cooled face with no area is refused for.
+fn check_patch(
+    site: &str,
+    face: FaceSpec,
+    from: Option<[usize; 2]>,
+    to: Option<[usize; 2]>,
+    cells: [usize; 3],
+) -> Result<(), String> {
+    let axes = face.axes();
+    match (from, to) {
+        (Some(lo), Some(hi)) => {
+            for a in 0..2 {
+                if hi[a] <= lo[a] || hi[a] > cells[axes[a]] {
+                    return Err(format!(
+                        "{site}: {lo:?}..{hi:?} selects no cells of a {}x{} face; `to` is one \
+                         past the last cell, so a single cell is `to = from + 1`",
+                        cells[axes[0]], cells[axes[1]]
+                    ));
+                }
+            }
+            Ok(())
         }
+        (None, None) => Ok(()),
+        _ => Err(format!(
+            "{site}: a patch needs both from and to, or neither for the whole face"
+        )),
+    }
+}
+
+/// A stated patch as the domain wants it, `[lo0, lo1, hi0, hi1]`.
+fn patch_of(from: Option<[usize; 2]>, to: Option<[usize; 2]>) -> Option<[usize; 4]> {
+    match (from, to) {
+        (Some(lo), Some(hi)) => Some([lo[0], lo[1], hi[0], hi[1]]),
+        _ => None,
+    }
+}
+
+/// A coolant flowing along one face of a [`DomainSpec::Block`], warming as it goes.
+///
+/// ```json
+/// "coolant": [
+///   { "face": "z-min", "towards": "x-max", "material": "water", "inlet_c": 20.0,
+///     "flow_l_per_min": 1.0, "gap_mm": 1.0, "viscosity_mpa_s": 1.0 }
+/// ]
+/// ```
+///
+/// # How hard it cools
+///
+/// Said one of two ways, and not both:
+///
+/// - **`gap_mm` and `viscosity_mpa_s`**, a flat channel under the face. The film, how much stronger
+///   it is near the inlet, the pressure and the pumping power are worked out from them by
+///   [`pantometry::thermal::Passage`], for laminar flow; a channel under ten gaps wide or a flow
+///   past a Reynolds number of 2300 is refused. What it found is a note, which `--check` prints.
+/// - **`convection_w_per_m2_k`**, one coefficient from end to end: a cold plate's data sheet, a
+///   correlation, a jet. Per area of the **face**, so fins go into the coefficient.
+///
+/// # The channel is where the block is
+///
+/// No area is stated. The channel is as long as the face, or the patch `from`..`to` of it, along
+/// the flow, and as wide as the lines of cells along the flow that have anything solid on them. A
+/// void beside it is passed without taking heat.
+///
+/// The reading `outlet <face>` is what leaves, in celsius.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoolantSpec {
+    /// The face it cools.
+    pub face: FaceSpec,
+    /// The face it flows towards, one of the four beside the one it cools: `x-max` is along `+x`.
+    pub towards: FaceSpec,
+    /// What flows, one of [`MATERIALS`] or a substance the scene declares. Its density, specific
+    /// heat and conductivity are read.
+    pub material: String,
+    /// The temperature it arrives at.
+    pub inlet_c: f64,
+    /// How much of it, litres a minute, over the whole channel.
+    pub flow_l_per_min: f64,
+    /// The channel's depth, from the face to the wall across from it. Stated with
+    /// `viscosity_mpa_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_mm: Option<f64>,
+    /// Its viscosity, mPa·s, which a material here does not carry. Water's is 1.0 at 20 °C and 0.5
+    /// at 55, so give it at the temperature the coolant will be at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viscosity_mpa_s: Option<f64>,
+    /// The coefficient itself, W·m⁻²·K⁻¹, instead of the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convection_w_per_m2_k: Option<f64>,
+    /// A contact resistance between the face and the wall the coolant wets, W·m⁻²·K⁻¹: the grease
+    /// under a module. As a `cooling` entry's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_w_per_m2_k: Option<f64>,
+    /// The first cell of the box on this face the channel is under, in the face's two axes. As a
+    /// `cooling` entry's. Absent is the whole face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<[usize; 2]>,
+    /// One past the last cell of the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[usize; 2]>,
+}
+
+impl CoolantSpec {
+    /// Refuse what no stream along this face can be. The channel's own limits are
+    /// [`pantometry::thermal::Passage`]'s to refuse.
+    fn check(&self, site: &str, cells: [usize; 3]) -> Result<(), String> {
+        if !self.inlet_c.is_finite() || self.inlet_c < -273.15 {
+            return Err(format!(
+                "{site}: inlet_c is {}, which is not a temperature",
+                self.inlet_c
+            ));
+        }
+        for (key, value) in [
+            ("flow_l_per_min", Some(self.flow_l_per_min)),
+            ("gap_mm", self.gap_mm),
+            ("viscosity_mpa_s", self.viscosity_mpa_s),
+            ("convection_w_per_m2_k", self.convection_w_per_m2_k),
+        ] {
+            if let Some(v) = value {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("{site}: {key} is {v}, and it must be above zero"));
+                }
+            }
+        }
+        if let Some(h) = self.contact_w_per_m2_k {
+            if !h.is_finite() || h < 0.0 {
+                return Err(format!(
+                    "{site}: contact_w_per_m2_k is {h}, and a mounting carries zero or more"
+                ));
+            }
+        }
+        if self.towards.normal().0 == self.face.normal().0 {
+            return Err(format!(
+                "{site}: it cools {} and cannot flow towards {} — it flows along the face, towards \
+                 one of the four beside it",
+                self.face.spelled(),
+                self.towards.spelled()
+            ));
+        }
+        match (
+            self.gap_mm,
+            self.viscosity_mpa_s,
+            self.convection_w_per_m2_k,
+        ) {
+            (Some(_), Some(_), None) | (None, None, Some(_)) => {}
+            (None, None, None) => {
+                return Err(format!(
+                    "{site}: nothing says how hard it cools — state the channel, `gap_mm` and \
+                     `viscosity_mpa_s`, or the coefficient, `convection_w_per_m2_k`"
+                ))
+            }
+            (_, _, Some(_)) => {
+                return Err(format!(
+                    "{site}: it states a channel and `convection_w_per_m2_k`, and the channel \
+                     already decides the coefficient — keep one"
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "{site}: a channel needs both `gap_mm` and `viscosity_mpa_s`"
+                ))
+            }
+        }
+        check_patch(site, self.face, self.from, self.to, cells)
+    }
+
+    /// The stream this is to a block whose solid cells `solid` says, and the note about it.
+    fn stream(
+        &self,
+        site: &str,
+        fluid: &Substance,
+        cells: [usize; 3],
+        cell_mm: f64,
+        solid: impl Fn([usize; 3]) -> bool,
+    ) -> Result<(pantometry::thermal::Coolant, String), String> {
+        let axes = self.face.axes();
+        let (lo, hi) = match (self.from, self.to) {
+            (Some(lo), Some(hi)) => (lo, hi),
+            _ => ([0, 0], [cells[axes[0]], cells[axes[1]]]),
+        };
+        // Which of the face's two axes the flow is along, and which it is wide in.
+        let along = usize::from(axes[1] == self.towards.normal().0);
+        let wide = 1 - along;
+        let (normal, high) = self.face.normal();
+        let (mut lines, mut wetted) = (0usize, 0usize);
+        for w in lo[wide]..hi[wide] {
+            let on_line = (lo[along]..hi[along])
+                .filter(|s| {
+                    let mut p = [0; 3];
+                    p[normal] = if high { cells[normal] - 1 } else { 0 };
+                    p[axes[along]] = *s;
+                    p[axes[wide]] = w;
+                    solid(p)
+                })
+                .count();
+            lines += usize::from(on_line > 0);
+            wetted += on_line;
+        }
+        if wetted == 0 {
+            return Err(format!(
+                "{site}: no solid cell is on {} where it flows, so it would cool nothing",
+                self.face.spelled()
+            ));
+        }
+        let side = |cells: usize| Length::mm(cells as f64 * cell_mm);
+        let (width, length) = (side(lines), side(hi[along] - lo[along]));
+        let cell = Length::mm(cell_mm).to_si();
+        let area = Area::from_si(wetted as f64 * cell * cell);
+        let inlet = Temperature::celsius(self.inlet_c);
+        let towards = self.towards.to_face();
+        let mass_flow_kg_per_s = fluid.density.to_si() * self.flow_l_per_min * 1e-3 / 60.0;
+        let said = format!(
+            "{site}: {} l/min of {} along {} towards {}, {} mm wide and {} mm long",
+            self.flow_l_per_min,
+            self.material,
+            self.face.spelled(),
+            self.towards.spelled(),
+            lines as f64 * cell_mm,
+            (hi[along] - lo[along]) as f64 * cell_mm,
+        );
+        let (Some(gap), Some(viscosity)) = (self.gap_mm, self.viscosity_mpa_s) else {
+            let thermal = fluid
+                .thermal
+                .as_ref()
+                .ok_or_else(|| format!("{site}: {:?} has no thermal properties", self.material))?;
+            let coolant = pantometry::thermal::Coolant {
+                inlet,
+                towards,
+                mass_flow_kg_per_s,
+                specific_heat_j_per_kg_k: thermal.specific_heat.to_si(),
+                // `check` let one of the two through.
+                convection_w_per_m2_k: self.convection_w_per_m2_k.unwrap_or(0.0),
+                entrance: Length::ZERO,
+                area,
+            };
+            let warms = coolant.capacity_rate_w_per_k();
+            return Ok((coolant, format!("{said} — {warms:.4} W warm it by 1 K")));
+        };
+        let passage = pantometry::thermal::Passage {
+            gap: Length::mm(gap),
+            width,
+            length,
+            fluid: fluid.clone(),
+            viscosity: DynamicViscosity::from_si(viscosity * 1e-3),
+            mass_flow_kg_per_s,
+        };
+        let named = |e: String| format!("{site}: {e}");
+        let coolant = pantometry::thermal::Coolant {
+            // The cells it touches, where a void on a line is passed and not cooled.
+            area,
+            ..passage.coolant(inlet, towards).map_err(named)?
+        };
+        let note = format!(
+            "{said} — Reynolds {:.0}, a film of {:.0} W/m²K settling to {:.0}, {:.1} Pa and {:.4} mW \
+             to pump, {:.4} W warm it by 1 K",
+            passage.reynolds(),
+            coolant.mean_convection(length),
+            coolant.convection_w_per_m2_k,
+            passage.pressure_drop().map_err(named)?.to_si(),
+            passage.pumping_power().map_err(named)?.to_si() * 1e3,
+            coolant.capacity_rate_w_per_k(),
+        );
+        Ok((coolant, note))
     }
 }
 

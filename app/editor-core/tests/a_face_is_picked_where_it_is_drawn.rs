@@ -364,6 +364,54 @@ fn entry(text: &str, domain: &str, key: &str, j: usize) -> serde_json::Value {
         .clone()
 }
 
+/// **A coolant pointed at another face still flows along it.** Added to scene 21's wax it cools the
+/// top towards `x-max`. On `x-max` itself it cannot flow that way, so the pick turns it and says so;
+/// on a face it can still flow along, its way is left alone. Every one of them builds.
+#[test]
+fn a_coolant_turns_when_it_would_flow_across_its_face() {
+    let start = editor_core::add_entry(&scene("21-"), "wax", "coolant").expect("added");
+    let e = entry(&start, "wax", "coolant", 0);
+    assert_eq!(
+        (&e["face"], &e["towards"]),
+        (&"z-max".into(), &"x-max".into())
+    );
+    assert!(
+        checked(&start).error.is_none(),
+        "{:?}",
+        checked(&start).error
+    );
+    let wax = target(&start, "wax");
+    let mut text = start;
+    for (face, towards, turned) in [
+        (FaceSpec::XMax, "y-max", true),
+        (FaceSpec::ZMin, "y-max", false),
+        (FaceSpec::YMin, "x-max", true),
+    ] {
+        let (next, said) = pick::set_face(&text, &wax, "coolant", 0, face, None)
+            .expect("written")
+            .expect("a change");
+        println!("  {said}");
+        let e = entry(&next, "wax", "coolant", 0);
+        assert_eq!(e["face"], face.spelled());
+        assert_eq!(e["towards"], towards, "on {}", face.spelled());
+        assert_eq!(said.contains("flowing towards"), turned, "{said}");
+        assert!(e.get("area_cm2").is_none(), "{e}");
+        assert!(checked(&next).error.is_none(), "{:?}", checked(&next).error);
+        text = next;
+    }
+
+    // It states no area, and a face with nothing on it is refused all the same.
+    // Added as the editor's button adds it, on a face the bracket reaches.
+    let solid = target(&scene("29-"), "bracket").solid_faces();
+    let bracket =
+        editor_core::edit::add_entry_with(&scene("29-"), "bracket", "coolant", Some(solid))
+            .expect("added");
+    let at = target(&bracket, "bracket");
+    let refused = pick::set_face(&bracket, &at, "coolant", 0, FaceSpec::YMax, None)
+        .expect_err("nothing is on y-max");
+    assert!(refused.contains("no solid cell of bracket"), "{refused}");
+}
+
 /// **Pointing a cooled face somewhere else writes the face and its area, and pointing again at what
 /// is set writes nothing.** Scene 21's wax has no cooling, so it is given the format's new entry on
 /// its top and then pointed at its `x-max`: the face changes, the area is that face's, and the scene
