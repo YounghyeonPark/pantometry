@@ -73,6 +73,7 @@ use pantometry_core::{
     Domain, Exchange, Ledger, ScalarField, Substance, Violation,
 };
 
+use crate::coolant::{share_taken, Coolant};
 use crate::{Environment, HEAT};
 use pantometry_units::STEFAN_BOLTZMANN;
 use std::collections::BTreeMap;
@@ -714,6 +715,34 @@ impl Part {
     }
 }
 
+/// A coolant along a face, and what `run_streams` found of it.
+#[derive(Clone, Debug)]
+struct Stream {
+    coolant: Coolant,
+    /// `ṁc` for one line of cells along the flow, W/K.
+    rate: f64,
+    /// For each cell of the face, the share of the way to its temperature the coolant goes over
+    /// it: `1 − e^(−G/rate)`, and zero for a cell it does not wet.
+    shares: Vec<f64>,
+}
+
+impl Stream {
+    fn of(coolant: Coolant) -> Stream {
+        Stream {
+            coolant,
+            rate: 0.0,
+            shares: Vec::new(),
+        }
+    }
+}
+
+/// `cell` with its place along axis `along` made `p`.
+fn moved_along(cell: (usize, usize, usize), along: usize, p: usize) -> (usize, usize, usize) {
+    let mut at = [cell.0, cell.1, cell.2];
+    at[along] = p;
+    (at[0], at[1], at[2])
+}
+
 /// One outer face of a block.
 ///
 /// Named rather than indexed because a caller says which side of a part is exposed, and
@@ -986,6 +1015,10 @@ pub struct Solid3D {
     /// Which faces lose heat, and to what. Empty is the adiabatic block every scene had until
     /// now: six insulated faces and no steady state to reach.
     exposed: BTreeMap<Face, Environment>,
+    /// The coolant along a face, for the faces that have one. **Each is in `exposed` too**, as the
+    /// film it is at its inlet, which is what every reader that asks only whether a face loses heat,
+    /// over what area and to how cold a thing at most, needs of it.
+    streams: BTreeMap<Face, Stream>,
     /// A contact conductance between an outer face and whatever cools it, W·m⁻²·K⁻¹ — see
     /// [`Solid3D::mounted_on`]. Absent is a face bolted to its film with nothing in between.
     ///
@@ -1400,6 +1433,7 @@ impl Solid3D {
             gap_end_pairs: Vec::new(),
             face_sum: Vec::new(),
             exposed: BTreeMap::new(),
+            streams: BTreeMap::new(),
             mounted: BTreeMap::new(),
             patch: BTreeMap::new(),
             air: None,
@@ -1977,6 +2011,7 @@ impl Solid3D {
         self.derived = mixed;
         self.find_gaps();
         self.find_facing_air();
+        self.run_streams();
     }
 
     /// One cell's conductivity, capacity and emissivity, as `resolve` mixes them by its melted
@@ -2072,6 +2107,11 @@ impl Solid3D {
         let (i, j, k) = (c % nx, (c / nx) % ny, c / (nx * ny));
         let here = self.mixed_at(c);
         let was = std::mem::replace(&mut self.derived[c], here).2;
+        // Only a cell the coolant wets is in a stream's shares, and a region set a cell at a time
+        // still costs what its cells do.
+        if self.streams.keys().any(|f| self.exposed_at(*f, (i, j, k))) {
+            self.run_streams();
+        }
         if here.2.to_bits() != was.to_bits() {
             self.regap(c);
         }
@@ -2644,6 +2684,7 @@ impl Solid3D {
     /// refused by [`step`](Domain::step), naming the face. A coefficient of `+∞` is a surface
     /// held at the ambient behind its half cell, and is not refused.
     pub fn losing_from(mut self, face: Face, environment: Environment) -> Solid3D {
+        self.streams.remove(&face);
         self.exposed.insert(face, environment);
         self.resolve();
         self
@@ -2676,6 +2717,7 @@ impl Solid3D {
         within: [usize; 4],
         environment: Environment,
     ) -> Solid3D {
+        self.streams.remove(&face);
         self.patch.insert(face, within);
         self.exposed.insert(face, environment);
         self.resolve();
@@ -2685,6 +2727,239 @@ impl Solid3D {
     /// The box on a face that is exposed, if it is not the whole face.
     pub fn patch_on(&self, face: Face) -> Option<[usize; 4]> {
         self.patch.get(&face).copied()
+    }
+
+    /// Cool a face with a stream that **warms as it goes**, rather than with a room that does not.
+    ///
+    /// Each line of cells along the flow is its own stream. Coolant reaching a cell leaves it
+    /// `1 − e^(−G/ṁc)` of the way to that cell's temperature, `G` the film in series with whatever
+    /// the face is [mounted on](Solid3D::mounted_on) and the half cell behind it, and what it
+    /// gained is what the cell lost. See [`coolant`](crate::coolant) for the model and what it
+    /// leaves out.
+    ///
+    /// A wetted surface does not radiate: water is opaque to what a part at these temperatures
+    /// sends.
+    ///
+    /// Replaces whatever the face was exposed to, and any patch it had. A flow or a specific heat
+    /// that is not above zero, a stream towards the face it cools or the one behind it, and
+    /// anything an [`Environment`] is refused for are taken here and refused by
+    /// [`step`](Domain::step), naming the face.
+    ///
+    /// ```
+    /// use pantometry_core::units::{Area, Length, Temperature, Time};
+    /// use pantometry_core::{Domain, Exchange, Substance};
+    /// use pantometry_thermal::{Coolant, Face, Solid3D};
+    ///
+    /// // A plate 40 mm long at 60 °C, with water along its underside.
+    /// let mut plate = Solid3D::new(
+    ///     "plate",
+    ///     Substance::copper(),
+    ///     (20, 10, 2),
+    ///     Length::mm(2.0),
+    ///     Temperature::celsius(60.0),
+    /// )
+    /// .losing_to_coolant(
+    ///     Face::ZMin,
+    ///     Coolant {
+    ///         inlet: Temperature::celsius(20.0),
+    ///         towards: Face::XMax,
+    ///         mass_flow_kg_per_s: 0.002,
+    ///         specific_heat_j_per_kg_k: 4182.0,
+    ///         convection_w_per_m2_k: 3000.0,
+    ///         area: Area::from_si(0.04 * 0.02),
+    ///     },
+    /// );
+    /// let outlet = plate.outlet_temperature(Face::ZMin).unwrap().to_si() - 273.15;
+    /// assert!(outlet > 29.0 && outlet < 31.0, "{outlet}");
+    /// // The upstream end is cooled harder than the downstream one.
+    /// let dt = plate.max_stable_dt(Time::ZERO);
+    /// plate.step(Time::ZERO, dt, &mut Exchange::new()).unwrap();
+    /// assert!(plate.temperature_at(0, 5, 0) < plate.temperature_at(19, 5, 0));
+    /// ```
+    pub fn losing_to_coolant(mut self, face: Face, coolant: Coolant) -> Solid3D {
+        self.patch.remove(&face);
+        self.exposed.insert(face, coolant.at_the_inlet());
+        self.streams.insert(face, Stream::of(coolant));
+        self.resolve();
+        self
+    }
+
+    /// [`losing_to_coolant`](Solid3D::losing_to_coolant) over a **box on a face**, `[lo0, lo1, hi0,
+    /// hi1]` over [`Face::axes`] and half-open, as
+    /// [`losing_from_within`](Solid3D::losing_from_within) takes one.
+    ///
+    /// The coolant enters at the box's edge, and all of the flow stays inside it: the area and the
+    /// mass flow are the box's.
+    pub fn losing_to_coolant_within(
+        mut self,
+        face: Face,
+        within: [usize; 4],
+        coolant: Coolant,
+    ) -> Solid3D {
+        self.patch.insert(face, within);
+        self.exposed.insert(face, coolant.at_the_inlet());
+        self.streams.insert(face, Stream::of(coolant));
+        self.resolve();
+        self
+    }
+
+    /// The coolant along a face, if that is what cools it.
+    pub fn coolant_on(&self, face: Face) -> Option<&Coolant> {
+        self.streams.get(&face).map(|s| &s.coolant)
+    }
+
+    /// The temperature a face's coolant leaves at with the block as it stands: the mean of its
+    /// lines, which share the flow equally. `None` for a face no coolant is on, and for one with no
+    /// solid cell to cool.
+    pub fn outlet_temperature(&self, face: Face) -> Option<Temperature> {
+        let stream = self.streams.get(&face)?;
+        let along = stream.coolant.along();
+        let n = self.count_along(along);
+        let (mut sum, mut lines) = (0.0, 0usize);
+        for cell in face.cells(self.counts) {
+            if [cell.0, cell.1, cell.2][along] == 0 && self.wetted_line(face, along, cell) {
+                sum += self.down_the_stream(face, cell, n, stream.coolant.inlet.to_si(), |c| {
+                    self.cells[c]
+                });
+                lines += 1;
+            }
+        }
+        (lines > 0).then(|| Temperature::from_si(sum / lines as f64))
+    }
+
+    /// How many cells the block has along axis `along`.
+    fn count_along(&self, along: usize) -> usize {
+        [self.counts.0, self.counts.1, self.counts.2][along]
+    }
+
+    /// Whether the line of `face`'s cells through `cell` along axis `along` has a solid cell in it
+    /// that the face's patch does not leave out.
+    fn wetted_line(&self, face: Face, along: usize, cell: (usize, usize, usize)) -> bool {
+        (0..self.count_along(along)).any(|p| {
+            let at = moved_along(cell, along, p);
+            let c = at.0 + self.counts.0 * (at.1 + self.counts.1 * at.2);
+            self.exposed_at(face, at) && !self.void[c]
+        })
+    }
+
+    /// Where a cell of `face` sits in a stream's shares: `[a, b]` over [`Face::axes`].
+    fn on_plane(&self, face: Face, cell: (usize, usize, usize)) -> usize {
+        let [a, b] = face.axes();
+        let at = [cell.0, cell.1, cell.2];
+        at[a] + self.count_along(a) * at[b]
+    }
+
+    /// `start` carried through the first `passed` cells of the line through `cell`, from the inlet:
+    /// towards what `wall` says of each cell by the share that cell takes the coolant. One it does
+    /// not wet, void or outside the patch, takes it by none and is not asked.
+    ///
+    /// **One walk, three readers**: the flux, the outlet, and the slope the steady solve steps a
+    /// body's level by. Every cell walks its own line from the inlet, so a face costs the square of
+    /// the line's length: measured, a step of a plate eight cells thick takes 1.15 times what one
+    /// cooled by a room does with 32 cells along the flow, 1.5 times with 64 and 2.1 with 128.
+    fn down_the_stream(
+        &self,
+        face: Face,
+        cell: (usize, usize, usize),
+        passed: usize,
+        start: f64,
+        wall: impl Fn(usize) -> f64,
+    ) -> f64 {
+        let stream = &self.streams[&face];
+        let along = stream.coolant.along();
+        let n = self.count_along(along);
+        let mut t = start;
+        for p in 0..passed {
+            let p = if stream.coolant.forward() {
+                p
+            } else {
+                n - 1 - p
+            };
+            let at = moved_along(cell, along, p);
+            let share = stream.shares[self.on_plane(face, at)];
+            if share > 0.0 {
+                t += share * (wall(at.0 + self.counts.0 * (at.1 + self.counts.1 * at.2)) - t);
+            }
+        }
+        t
+    }
+
+    /// How many cells of its line the coolant passes before `cell`.
+    fn upstream_of(&self, coolant: &Coolant, cell: (usize, usize, usize)) -> usize {
+        let along = coolant.along();
+        let place = [cell.0, cell.1, cell.2][along];
+        if coolant.forward() {
+            place
+        } else {
+            self.count_along(along) - 1 - place
+        }
+    }
+
+    /// The coolant's temperature as it reaches `cell`, K, read off `field` like every other term of
+    /// a sweep.
+    fn coolant_reaching(
+        &self,
+        field: &[f64],
+        face: Face,
+        coolant: &Coolant,
+        cell: (usize, usize, usize),
+    ) -> f64 {
+        let passed = self.upstream_of(coolant, cell);
+        self.down_the_stream(face, cell, passed, coolant.inlet.to_si(), |c| field[c])
+    }
+
+    /// `ṁc(1 − e^(−G/ṁc))` for a cell of a face with a coolant, W/K: what the cell loses per kelvin
+    /// above the coolant **reaching** it. At most `G`.
+    fn stream_conductance(&self, face: Face, cell: (usize, usize, usize)) -> Option<f64> {
+        let stream = self.streams.get(&face)?;
+        Some(stream.rate * stream.shares[self.on_plane(face, cell)])
+    }
+
+    /// Each stream's flow to a line, and the share of the way to its temperature each cell takes the
+    /// coolant. Called wherever `derived` is written, since a cell's half is in its share.
+    fn run_streams(&mut self) {
+        if self.streams.is_empty() {
+            return;
+        }
+        let mut streams = std::mem::take(&mut self.streams);
+        let dx = self.dx.to_si();
+        for (face, stream) in &mut streams {
+            let along = stream.coolant.along();
+            // A stream across its own face has no lines and is refused; see `Coolant::fault`.
+            let lines = face
+                .cells(self.counts)
+                .filter(|c| [c.0, c.1, c.2][along] == 0 && self.wetted_line(*face, along, *c))
+                .count();
+            stream.rate = stream.coolant.capacity_rate_w_per_k() / lines.max(1) as f64;
+            let area = self.exposed[face].area.to_si() / self.cells_on(*face).max(1) as f64;
+            let film = if area > 0.0 {
+                self.outward(face, stream.coolant.convection_w_per_m2_k * area, area)
+            } else {
+                0.0
+            };
+            // A void cell conducts nothing, so its half cell gives it a share of zero.
+            stream.shares.clear();
+            for cell in face.cells(self.counts) {
+                let c = cell.0 + self.counts.0 * (cell.1 + self.counts.1 * cell.2);
+                stream.shares.push(if self.exposed_at(*face, cell) {
+                    share_taken(
+                        series_with_half_cell(film, self.derived[c].0, area, dx) / stream.rate,
+                    )
+                } else {
+                    0.0
+                });
+            }
+        }
+        self.streams = streams;
+    }
+
+    /// The emissivity a cell shows an outer face: its own, and none under a coolant.
+    fn shown_to(&self, face: Face, emissivity: f64) -> f64 {
+        if self.streams.contains_key(&face) {
+            0.0
+        } else {
+            emissivity
+        }
     }
 
     /// Fill this block's **void with air**, so the surfaces inside it convect.
@@ -3180,7 +3455,12 @@ impl Solid3D {
                             }
                             for (face, env) in &self.exposed {
                                 if self.exposed_at(*face, (i, j, k)) {
-                                    reach(env.ambient.to_si());
+                                    reach(match self.streams.get(face) {
+                                        Some(s) => {
+                                            self.coolant_reaching(&t, *face, &s.coolant, (i, j, k))
+                                        }
+                                        None => env.ambient.to_si(),
+                                    });
                                 }
                             }
                             if let Some((air, _)) = self.air {
@@ -3292,6 +3572,21 @@ impl Solid3D {
                             shed[b] += self.film_flux(&t, (i, j, k), c) * dx;
                         }
                         resist[b] += self.loss_slope_at(t[c], (i, j, k), c);
+                        // Raised together with this cell, the cells of its body upstream of it
+                        // warm the coolant that reaches it, so it sheds less of the raise than
+                        // it would alone: a stream that comes up to the wall takes `ṁc` a kelvin
+                        // however much film it passes. Without this the step on a body's level is
+                        // that much too short.
+                        for (face, s) in &self.streams {
+                            if self.exposed_at(*face, (i, j, k)) {
+                                let g = s.rate * s.shares[self.on_plane(*face, (i, j, k))];
+                                let passed = self.upstream_of(&s.coolant, (i, j, k));
+                                resist[b] -=
+                                    g * self.down_the_stream(*face, (i, j, k), passed, 0.0, |u| {
+                                        f64::from(u8::from(body[u] == Some(b)))
+                                    });
+                            }
+                        }
                     }
                 }
             }
@@ -4405,7 +4700,8 @@ impl Solid3D {
                 .filter(|(face, _)| self.exposed_at(**face, cell))
                 .any(|(face, env)| {
                     let share = env.area.to_si() / self.cells_on(*face).max(1) as f64;
-                    let acts = env.convection_w_per_m2_k > 0.0 || emissivity > 0.0;
+                    let acts =
+                        env.convection_w_per_m2_k > 0.0 || self.shown_to(*face, emissivity) > 0.0;
                     // A film of one watt per square metre and kelvin in place of the one it has:
                     // what is asked here is whether the path behind it carries.
                     acts && series_with_half_cell(
@@ -4582,6 +4878,11 @@ impl Solid3D {
         }
         for (face, environment) in &self.exposed {
             if let Some((what, value)) = crate::environment_fault(environment, true) {
+                return refuse(format!("{face:?}: {what}"), value);
+            }
+        }
+        for (face, stream) in &self.streams {
+            if let Some((what, value)) = stream.coolant.fault(*face) {
                 return refuse(format!("{face:?}: {what}"), value);
             }
         }
@@ -4938,7 +5239,8 @@ impl Solid3D {
         Energy::from_si(self.lost)
     }
 
-    /// Which faces are exposed, and to what.
+    /// Which faces are exposed, and to what. A face with a coolant is listed as the film it is at
+    /// its inlet; [`coolant_on`](Solid3D::coolant_on) says which those are.
     pub fn exposed_faces(&self) -> impl Iterator<Item = (Face, &Environment)> + '_ {
         self.exposed.iter().map(|(f, e)| (*f, e))
     }
@@ -5294,9 +5596,12 @@ impl Solid3D {
         let here = Temperature::from_si(self.cells[c]);
         for (face, env) in &self.exposed {
             if self.exposed_at(*face, cell)
-                && self.face_loss(face, env, here, conductivity, emissivity) > 0.0
+                && self.face_loss(face, env, here, cell, conductivity, emissivity) > 0.0
             {
-                meet(env.ambient.to_si());
+                meet(match self.streams.get(face) {
+                    Some(s) => self.coolant_reaching(&self.cells, *face, &s.coolant, cell),
+                    None => env.ambient.to_si(),
+                });
             }
         }
         if let Some((ambient, _)) = self.air {
@@ -5460,6 +5765,13 @@ impl Solid3D {
         let mut out = 0.0;
         for (face, env) in &self.exposed {
             if !self.exposed_at(*face, cell) {
+                continue;
+            }
+            if let (Some(s), Some(g)) =
+                (self.streams.get(face), self.stream_conductance(*face, cell))
+            {
+                let reaching = self.coolant_reaching(old, *face, &s.coolant, cell);
+                out += g * (old[c] - reaching) / dx;
                 continue;
             }
             let share = env.area.to_si() / self.cells_on(*face).max(1) as f64;
@@ -5713,7 +6025,7 @@ impl Solid3D {
                 .exposed
                 .iter()
                 .filter(|(face, _)| self.exposed_at(**face, cell))
-                .map(|(face, env)| self.face_loss(face, env, at, conductivity, emissivity))
+                .map(|(face, env)| self.face_loss(face, env, at, cell, conductivity, emissivity))
                 .sum::<f64>()
     }
 
@@ -5738,8 +6050,8 @@ impl Solid3D {
                 .iter()
                 .filter(|(face, _)| self.exposed_at(**face, cell))
                 .map(|(face, env)| {
-                    if emissivity == 0.0 {
-                        return self.face_loss(face, env, at, conductivity, emissivity);
+                    if self.shown_to(*face, emissivity) == 0.0 {
+                        return self.face_loss(face, env, at, cell, conductivity, emissivity);
                     }
                     let share = env.area.to_si() / self.cells_on(*face).max(1) as f64;
                     let half = 2.0 * conductivity * share / dx;
@@ -5770,9 +6082,13 @@ impl Solid3D {
         face: &Face,
         env: &Environment,
         at: Temperature,
+        cell: (usize, usize, usize),
         conductivity: f64,
         emissivity: f64,
     ) -> f64 {
+        if let Some(g) = self.stream_conductance(*face, cell) {
+            return g;
+        }
         let share = env.area.to_si() / self.cells_on(*face).max(1) as f64;
         let hot = at.to_si().max(env.ambient.to_si());
         let h =
@@ -8036,7 +8352,14 @@ mod tests {
                         .iter()
                         .filter(|(face, _)| block.exposed_at(**face, (i, j, k)))
                         .fold(block.air_conductance((i, j, k)), |sum, (face, env)| {
-                            sum + block.face_loss(face, env, at, conductivity, emissivity)
+                            sum + block.face_loss(
+                                face,
+                                env,
+                                at,
+                                (i, j, k),
+                                conductivity,
+                                emissivity,
+                            )
                         });
                     let limit = block.loss_conductance_at(at, (i, j, k));
                     if other.to_bits() != limit.to_bits() {

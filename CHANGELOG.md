@@ -23,6 +23,13 @@ protects nothing.
 
 ### Added
 
+- **`pantometry_thermal::Coolant`** and `Solid3D::losing_to_coolant`: a stream along a face that
+  warms as it goes. A film's ambient was one temperature however much heat it was given, so three
+  chips in a row on one cold plate came out alike. Over each cell the coolant's warming is solved
+  exactly, so a wall at one temperature gives `e^(-G/mc)` on any grid to `1e-11` K, and the stable
+  step is no shorter for it. Blocks that touch only through the coolant meet their closed form to
+  `1e-9` K marched, and a strip that conducts along the flow meets its own at second order.
+  `steady_state` solves it too. The coolant holds no heat of its own and does not mix sideways.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two

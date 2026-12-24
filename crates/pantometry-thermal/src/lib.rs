@@ -36,6 +36,10 @@
 //!   nearer its closed form than the staircase's. A scene builds it under `"surface": "cut"`.
 //!   It takes no heat off the bus: its source is spread over chosen cells by the solid each holds.
 //!
+//! A face of a [`Solid3D`] loses heat to an [`Environment`], which stays at one temperature, or to
+//! a [`Coolant`], which warms as it goes: what is downstream is cooled by what upstream has
+//! already heated. See [`coolant`].
+//!
 //! # Where the heat comes from
 //!
 //! Neither domain generates any. They consume [`HEAT`] from the kernel's
@@ -58,10 +62,12 @@
 // paragraph exists somewhere, and not in the sense a reader needs.
 #![deny(missing_docs)]
 
+pub mod coolant;
 pub mod cut;
 pub mod network;
 pub mod solid;
 
+pub use coolant::Coolant;
 pub use cut::{CutGeometry, CutSolid, Wall, WallPiece};
 use glam::DVec3;
 pub use network::{Node, SteadyState, ThermalNetwork};
