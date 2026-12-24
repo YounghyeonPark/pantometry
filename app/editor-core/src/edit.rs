@@ -1456,6 +1456,384 @@ fn indent_of(text: &str, at: usize) -> String {
         .collect()
 }
 
+/// How many states a [`History`] keeps.
+///
+/// A scene is a few kilobytes and sixty-four of them is a few hundred, which is nothing beside
+/// the run this editor holds in memory. The bound exists so a long session cannot grow without
+/// one, not because the memory matters.
+pub const HISTORY: usize = 64;
+
+/// The sequence of texts the scene has been, so an edit can be taken back.
+///
+/// # Why the shell cannot own this
+///
+/// Every edit in this module is a **whole new string**: a splice returns the text it produced
+/// rather than mutating one in place. So the history of a scene is a list of strings and undo is
+/// an index into it, and the only interesting part is the bookkeeping — which is exactly the
+/// kind of thing that is wrong in one direction until somebody writes a test that walks it both
+/// ways.
+///
+/// # The buffer changes two ways and only one of them comes through here
+///
+/// The shell binds the text pane straight to its buffer, so **typing mutates the scene without
+/// passing any function in this crate**. A history that recorded only the splices would take a
+/// snapshot from before the typing, and undoing a deleted domain would silently discard whatever
+/// had been typed since.
+///
+/// So [`History::commit`] is called with the current text *before* an edit as well as after it.
+/// The first call folds any typing into a state of its own and is a no-op when there was none;
+/// the second records the edit. Undo then walks back through the typing rather than over it.
+///
+/// egui's text widget keeps its own fine-grained undo for what it has focus over, and that is
+/// left alone: a focused text field owning its own undo is what every editor does, and fighting
+/// it would mean reimplementing keystroke coalescing to no benefit.
+#[derive(Clone, Debug)]
+pub struct History {
+    states: Vec<String>,
+    at: usize,
+}
+
+impl History {
+    /// A history holding one state and nothing to undo to.
+    pub fn new(initial: impl Into<String>) -> History {
+        History {
+            states: vec![initial.into()],
+            at: 0,
+        }
+    }
+
+    /// The text now.
+    pub fn current(&self) -> &str {
+        &self.states[self.at]
+    }
+
+    /// Record that the text is now `next`.
+    ///
+    /// **Committing the same text again is not a step.** The shell calls this before every edit
+    /// to fold in typing, and on a scene nobody typed into that call must not leave an undo that
+    /// appears to do nothing — an undo that does nothing is indistinguishable from an undo that
+    /// is broken.
+    ///
+    /// A commit after an undo discards the redo tail, which is what a linear history means: the
+    /// future you did not take stops existing the moment you do something else.
+    pub fn commit(&mut self, next: impl Into<String>) {
+        let next = next.into();
+        if next == self.states[self.at] {
+            return;
+        }
+        self.states.truncate(self.at + 1);
+        self.states.push(next);
+        self.at += 1;
+        // Drop from the front, oldest first, and move the cursor with the window. Trimming
+        // without moving `at` would leave it pointing at somebody else's state.
+        if self.states.len() > HISTORY {
+            let over = self.states.len() - HISTORY;
+            self.states.drain(..over);
+            self.at -= over;
+        }
+    }
+
+    /// Step back, returning the text to show.
+    pub fn undo(&mut self) -> Option<&str> {
+        if self.at == 0 {
+            return None;
+        }
+        self.at -= 1;
+        Some(&self.states[self.at])
+    }
+
+    /// Step forward again.
+    pub fn redo(&mut self) -> Option<&str> {
+        if self.at + 1 >= self.states.len() {
+            return None;
+        }
+        self.at += 1;
+        Some(&self.states[self.at])
+    }
+
+    /// Whether there is anything to step back to.
+    pub fn can_undo(&self) -> bool {
+        self.at > 0
+    }
+
+    /// Whether there is anything to step forward to.
+    pub fn can_redo(&self) -> bool {
+        self.at + 1 < self.states.len()
+    }
+
+    /// Start again from `text`, forgetting everything.
+    ///
+    /// For a **load**, which is not an edit: the file on disk is a different document, and
+    /// letting undo walk from one scene back into another would offer a text that belongs to no
+    /// file and no history that explains it.
+    pub fn reset(&mut self, text: impl Into<String>) {
+        self.states = vec![text.into()];
+        self.at = 0;
+    }
+
+    /// How many states are held, for a test to reason about the bound.
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    /// How many steps back are available.
+    pub fn steps_back(&self) -> usize {
+        self.at
+    }
+
+    /// How many steps forward are available.
+    pub fn steps_forward(&self) -> usize {
+        self.states.len() - self.at - 1
+    }
+
+    /// Whether the history holds nothing but its initial state.
+    pub fn is_empty(&self) -> bool {
+        self.states.len() <= 1
+    }
+}
+
+/// Which way an undo shortcut asks the history to step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Back, towards what the scene used to be.
+    Back,
+    /// Forward again, into what an undo took away.
+    Forward,
+}
+
+/// What a key press means for [`History`], as a decision separated from the toolkit.
+///
+/// # Why this is not left in the event handler
+///
+/// The shell's `Ctrl+Z` cannot be checked without a window, a compositor and a person, and the
+/// attempt to check it by driving the real desktop grabbed three unrelated windows and answered
+/// nothing. So the part that is *this* repository's to get right is pulled out here, where a
+/// test reaches it: which chord means which direction, and that a focused widget keeps its own
+/// undo.
+///
+/// What that leaves unverified is whether the toolkit delivers the press at all — egui's
+/// contract, not this crate's. Stated rather than implied, because a function that tests the
+/// easy half and reads as testing both is worse than no function.
+///
+/// `command` is egui's name for the platform's accelerator: control on Windows and Linux, the
+/// command key on macOS. Taking `Ctrl+Y` as redo too costs nothing and is what half of the
+/// editors a person arrives from use.
+pub fn shortcut(command: bool, shift: bool, z: bool, y: bool, focused: bool) -> Option<Step> {
+    // **A focused widget owns its undo.** egui keeps a fine-grained history for the text it has
+    // focus over, and two undos on one chord would take back different things depending on where
+    // the caret happened to be. The same guard the frame-stepping keys use.
+    if focused || !command {
+        return None;
+    }
+    match (z, y, shift) {
+        (true, _, false) => Some(Step::Back),
+        (true, _, true) => Some(Step::Forward),
+        (false, true, _) => Some(Step::Forward),
+        _ => None,
+    }
+}
+
+/// How far a drag on a rotation ring turns the thing, in **radians** about `axis`.
+///
+/// The companion to [`drag_along_axis`], and deliberately the same shape: the screen displacement
+/// per unit of the motion being asked for, taken as a **derivative** rather than as a secant.
+/// That distinction is not stylistic — the whole-unit version of the translate handle moved
+/// things 77% of the way at every drag size, and nothing about a rotation makes it less prone to
+/// the same error.
+///
+/// # The tangent, not the axis
+///
+/// A point `grip` on the ring moves, under rotation about `axis` through the origin, with
+/// velocity `axis × (grip − origin)`. So the question "how much rotation does this drag ask for"
+/// is the same question `drag_along_axis` answers, with that tangent in place of the axis — and
+/// the answer comes out in radians because the tangent's length is the ring's radius.
+///
+/// # What it refuses
+///
+/// A degenerate axis, a grip **on** the axis — where the tangent is zero and no rotation moves
+/// it — and a ring seen edge-on, where the tangent projects to nothing and a pixel of drag would
+/// mean an unbounded angle. All three return zero rather than a number, for the reason the
+/// translate handle does: a control that resists is a control a person tries again, and one that
+/// spins the part into the next county is a scene somebody has to reconstruct.
+pub fn turn_about_axis(
+    camera: &viewer_core::Camera,
+    frame: &viewer_core::Framing,
+    aspect: f64,
+    origin: [f64; 3],
+    axis: [f64; 3],
+    grip: [f64; 3],
+    screen: [f64; 2],
+) -> f64 {
+    let length = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if length < 1e-30 {
+        return 0.0;
+    }
+    let unit = [axis[0] / length, axis[1] / length, axis[2] / length];
+    let arm = [
+        grip[0] - origin[0],
+        grip[1] - origin[1],
+        grip[2] - origin[2],
+    ];
+    // The velocity of `grip` per radian: `axis × arm`. Its length is the distance from the
+    // axis, which is what makes the result radians rather than an arbitrary scale.
+    let tangent = [
+        unit[1] * arm[2] - unit[2] * arm[1],
+        unit[2] * arm[0] - unit[0] * arm[2],
+        unit[0] * arm[1] - unit[1] * arm[0],
+    ];
+    let radius =
+        (tangent[0] * tangent[0] + tangent[1] * tangent[1] + tangent[2] * tangent[2]).sqrt();
+    if radius < 1e-12 * frame.span.max(1e-12) {
+        return 0.0;
+    }
+    // A ten-thousandth of a radian, scaled so the step is the same fraction of the framed span
+    // that `drag_along_axis` uses. Small enough to be the derivative, large enough that the
+    // projection's own rounding is far below it.
+    let eps = 1e-4;
+    let turned = [
+        grip[0] + tangent[0] * eps,
+        grip[1] + tangent[1] * eps,
+        grip[2] + tangent[2] * eps,
+    ];
+    let here = camera.project(grip, frame, aspect);
+    let there = camera.project(turned, frame, aspect);
+    let s = [(there.x - here.x) / eps, (there.y - here.y) / eps];
+    let len2 = s[0] * s[0] + s[1] * s[1];
+    // Edge-on: a radian of turn draws less than a thousandth of the screen, so a pixel of drag
+    // would ask for an angle nobody meant.
+    if len2 < 1e-6 {
+        return 0.0;
+    }
+    (screen[0] * s[0] + screen[1] * s[1]) / len2
+}
+
+/// Apply a turn of `degrees` about `axis` **on top of** an existing one, as a single axis and
+/// angle.
+///
+/// # Why this is not addition
+///
+/// The scene format states a turn as one axis and one angle, which is all a `Pose` is. Dragging
+/// a ring asks for a rotation about a *world* axis applied to whatever the domain is already
+/// turned by, and rotations do not commute: a quarter turn about x then about y is not the same
+/// placement as the other order, and no pair of angles added componentwise says which was meant.
+///
+/// So the two are composed as rotations — quaternions, because they compose by multiplication
+/// and come back to an axis and an angle without a matrix to be wrong about — and the result is
+/// the one turn that does what both did, in order.
+///
+/// `first` is applied first and `second` on top of it, which is the order a drag means: the part
+/// is already placed, and the ring turns it from there.
+///
+/// # The identity is a choice, and the hazard is narrower than it looks
+///
+/// A composition that comes out to no rotation has **no axis** — every axis is correct and none
+/// is meaningful — so it returns `([0, 0, 1], 0.0)`.
+///
+/// The guard matters only where the cancellation is **exact**, which is the ordinary case rather
+/// than an exotic one: two turns of zero degrees, or a drag that asked for nothing on a domain
+/// that is not turned. There `sin_half` is exactly zero and the division is `0/0`, so the axis
+/// reaches the file as `NaN` and the builder refuses it with a message nobody can act on.
+///
+/// Near-cancellation does not need it, and it was measured rather than assumed: undoing a 63°
+/// turn with a −63° one leaves `sin_half` at about `8e-16` and the axis comes out finite and
+/// unit, with an angle of `8e-16` degrees. The first draft of this comment claimed a `NaN` there
+/// and the test written from it passed with the guard removed.
+pub fn compose_turns(first: ([f64; 3], f64), second: ([f64; 3], f64)) -> ([f64; 3], f64) {
+    /// Axis and degrees to a unit quaternion `(w, x, y, z)`.
+    fn quat((axis, degrees): ([f64; 3], f64)) -> [f64; 4] {
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if n < 1e-30 || degrees == 0.0 {
+            return [1.0, 0.0, 0.0, 0.0];
+        }
+        let half = degrees.to_radians() * 0.5;
+        let (s, c) = (half.sin(), half.cos());
+        [c, axis[0] / n * s, axis[1] / n * s, axis[2] / n * s]
+    }
+
+    let a = quat(second);
+    let b = quat(first);
+    // Hamilton product, `second * first`: the right-hand one is applied first.
+    let q = [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ];
+
+    // `Placed::axis_angle` and not a second copy here. Same arithmetic, one place: the report
+    // needs it too, and two copies of one extraction is how a placement came to have four
+    // different readers.
+    //
+    // The comment that used to sit here said `acos(w)` loses precision *near a half turn*. It is
+    // backwards -- at a half turn `w` is zero and `acos` is at its best-conditioned point -- and
+    // the case that actually hurts is the small angle, which is a nudge of this very ring. The
+    // measured table is on `Placed::axis_angle`.
+    //
+    // `Placed` orders a quaternion `[x, y, z, w]`, glTF's order; `q` above is `(w, x, y, z)`.
+    pantometry::scene::Placed {
+        at_m: [0.0; 3],
+        turn: [q[1], q[2], q[3], q[0]],
+    }
+    .axis_angle()
+}
+
+/// How many segments a rotation ring is drawn and hit-tested with.
+///
+/// Forty-eight reads as a circle at the size a gizmo is drawn and costs nothing. It is the same
+/// number for both because a ring hit-tested more finely than it is drawn would grab where there
+/// is no line, and one drawn more finely than it is tested would miss where there is.
+pub const RING: usize = 48;
+
+/// The points of a rotation ring about `axis`, in world coordinates.
+///
+/// A closed loop of [`RING`] points at `radius` from `origin`, in the plane the axis is normal
+/// to. The shell projects them for both the picture and the hit test, from this one list, for
+/// the reason the translate handles share their endpoints: a control drawn somewhere other than
+/// where it is grabbed is a control that works everywhere except under the pointer.
+///
+/// The first basis vector is chosen away from the axis rather than fixed, because a fixed one
+/// collapses when the axis happens to be parallel to it — and the axes a gizmo draws are exactly
+/// the ones that would.
+pub fn ring_points(origin: [f64; 3], axis: [f64; 3], radius: f64) -> Vec<[f64; 3]> {
+    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if n < 1e-30 || !radius.is_finite() || radius <= 0.0 {
+        return Vec::new();
+    }
+    let k = [axis[0] / n, axis[1] / n, axis[2] / n];
+    // Anything not parallel to the axis. Picking the *smallest* component to build from is what
+    // makes the cross product well conditioned for every axis rather than for most of them.
+    let seed = if k[0].abs() <= k[1].abs() && k[0].abs() <= k[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if k[1].abs() <= k[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let u0 = cross(k, seed);
+    let un = (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]).sqrt();
+    let u = [u0[0] / un, u0[1] / un, u0[2] / un];
+    let v = cross(k, u);
+
+    (0..RING)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / RING as f64;
+            let (s, c) = (t.sin(), t.cos());
+            [
+                origin[0] + (u[0] * c + v[0] * s) * radius,
+                origin[1] + (u[1] * c + v[1] * s) * radius,
+                origin[2] + (u[2] * c + v[2] * s) * radius,
+            ]
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2559,382 +2937,4 @@ mod tests {
             r#"{ "title": "a } and a { and a \" quote", "frames": 4 }"#
         );
     }
-}
-
-/// How many states a [`History`] keeps.
-///
-/// A scene is a few kilobytes and sixty-four of them is a few hundred, which is nothing beside
-/// the run this editor holds in memory. The bound exists so a long session cannot grow without
-/// one, not because the memory matters.
-pub const HISTORY: usize = 64;
-
-/// The sequence of texts the scene has been, so an edit can be taken back.
-///
-/// # Why the shell cannot own this
-///
-/// Every edit in this module is a **whole new string**: a splice returns the text it produced
-/// rather than mutating one in place. So the history of a scene is a list of strings and undo is
-/// an index into it, and the only interesting part is the bookkeeping — which is exactly the
-/// kind of thing that is wrong in one direction until somebody writes a test that walks it both
-/// ways.
-///
-/// # The buffer changes two ways and only one of them comes through here
-///
-/// The shell binds the text pane straight to its buffer, so **typing mutates the scene without
-/// passing any function in this crate**. A history that recorded only the splices would take a
-/// snapshot from before the typing, and undoing a deleted domain would silently discard whatever
-/// had been typed since.
-///
-/// So [`History::commit`] is called with the current text *before* an edit as well as after it.
-/// The first call folds any typing into a state of its own and is a no-op when there was none;
-/// the second records the edit. Undo then walks back through the typing rather than over it.
-///
-/// egui's text widget keeps its own fine-grained undo for what it has focus over, and that is
-/// left alone: a focused text field owning its own undo is what every editor does, and fighting
-/// it would mean reimplementing keystroke coalescing to no benefit.
-#[derive(Clone, Debug)]
-pub struct History {
-    states: Vec<String>,
-    at: usize,
-}
-
-impl History {
-    /// A history holding one state and nothing to undo to.
-    pub fn new(initial: impl Into<String>) -> History {
-        History {
-            states: vec![initial.into()],
-            at: 0,
-        }
-    }
-
-    /// The text now.
-    pub fn current(&self) -> &str {
-        &self.states[self.at]
-    }
-
-    /// Record that the text is now `next`.
-    ///
-    /// **Committing the same text again is not a step.** The shell calls this before every edit
-    /// to fold in typing, and on a scene nobody typed into that call must not leave an undo that
-    /// appears to do nothing — an undo that does nothing is indistinguishable from an undo that
-    /// is broken.
-    ///
-    /// A commit after an undo discards the redo tail, which is what a linear history means: the
-    /// future you did not take stops existing the moment you do something else.
-    pub fn commit(&mut self, next: impl Into<String>) {
-        let next = next.into();
-        if next == self.states[self.at] {
-            return;
-        }
-        self.states.truncate(self.at + 1);
-        self.states.push(next);
-        self.at += 1;
-        // Drop from the front, oldest first, and move the cursor with the window. Trimming
-        // without moving `at` would leave it pointing at somebody else's state.
-        if self.states.len() > HISTORY {
-            let over = self.states.len() - HISTORY;
-            self.states.drain(..over);
-            self.at -= over;
-        }
-    }
-
-    /// Step back, returning the text to show.
-    pub fn undo(&mut self) -> Option<&str> {
-        if self.at == 0 {
-            return None;
-        }
-        self.at -= 1;
-        Some(&self.states[self.at])
-    }
-
-    /// Step forward again.
-    pub fn redo(&mut self) -> Option<&str> {
-        if self.at + 1 >= self.states.len() {
-            return None;
-        }
-        self.at += 1;
-        Some(&self.states[self.at])
-    }
-
-    /// Whether there is anything to step back to.
-    pub fn can_undo(&self) -> bool {
-        self.at > 0
-    }
-
-    /// Whether there is anything to step forward to.
-    pub fn can_redo(&self) -> bool {
-        self.at + 1 < self.states.len()
-    }
-
-    /// Start again from `text`, forgetting everything.
-    ///
-    /// For a **load**, which is not an edit: the file on disk is a different document, and
-    /// letting undo walk from one scene back into another would offer a text that belongs to no
-    /// file and no history that explains it.
-    pub fn reset(&mut self, text: impl Into<String>) {
-        self.states = vec![text.into()];
-        self.at = 0;
-    }
-
-    /// How many states are held, for a test to reason about the bound.
-    pub fn len(&self) -> usize {
-        self.states.len()
-    }
-
-    /// How many steps back are available.
-    pub fn steps_back(&self) -> usize {
-        self.at
-    }
-
-    /// How many steps forward are available.
-    pub fn steps_forward(&self) -> usize {
-        self.states.len() - self.at - 1
-    }
-
-    /// Whether the history holds nothing but its initial state.
-    pub fn is_empty(&self) -> bool {
-        self.states.len() <= 1
-    }
-}
-
-/// Which way an undo shortcut asks the history to step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// Back, towards what the scene used to be.
-    Back,
-    /// Forward again, into what an undo took away.
-    Forward,
-}
-
-/// What a key press means for [`History`], as a decision separated from the toolkit.
-///
-/// # Why this is not left in the event handler
-///
-/// The shell's `Ctrl+Z` cannot be checked without a window, a compositor and a person, and the
-/// attempt to check it by driving the real desktop grabbed three unrelated windows and answered
-/// nothing. So the part that is *this* repository's to get right is pulled out here, where a
-/// test reaches it: which chord means which direction, and that a focused widget keeps its own
-/// undo.
-///
-/// What that leaves unverified is whether the toolkit delivers the press at all — egui's
-/// contract, not this crate's. Stated rather than implied, because a function that tests the
-/// easy half and reads as testing both is worse than no function.
-///
-/// `command` is egui's name for the platform's accelerator: control on Windows and Linux, the
-/// command key on macOS. Taking `Ctrl+Y` as redo too costs nothing and is what half of the
-/// editors a person arrives from use.
-pub fn shortcut(command: bool, shift: bool, z: bool, y: bool, focused: bool) -> Option<Step> {
-    // **A focused widget owns its undo.** egui keeps a fine-grained history for the text it has
-    // focus over, and two undos on one chord would take back different things depending on where
-    // the caret happened to be. The same guard the frame-stepping keys use.
-    if focused || !command {
-        return None;
-    }
-    match (z, y, shift) {
-        (true, _, false) => Some(Step::Back),
-        (true, _, true) => Some(Step::Forward),
-        (false, true, _) => Some(Step::Forward),
-        _ => None,
-    }
-}
-
-/// How far a drag on a rotation ring turns the thing, in **radians** about `axis`.
-///
-/// The companion to [`drag_along_axis`], and deliberately the same shape: the screen displacement
-/// per unit of the motion being asked for, taken as a **derivative** rather than as a secant.
-/// That distinction is not stylistic — the whole-unit version of the translate handle moved
-/// things 77% of the way at every drag size, and nothing about a rotation makes it less prone to
-/// the same error.
-///
-/// # The tangent, not the axis
-///
-/// A point `grip` on the ring moves, under rotation about `axis` through the origin, with
-/// velocity `axis × (grip − origin)`. So the question "how much rotation does this drag ask for"
-/// is the same question `drag_along_axis` answers, with that tangent in place of the axis — and
-/// the answer comes out in radians because the tangent's length is the ring's radius.
-///
-/// # What it refuses
-///
-/// A degenerate axis, a grip **on** the axis — where the tangent is zero and no rotation moves
-/// it — and a ring seen edge-on, where the tangent projects to nothing and a pixel of drag would
-/// mean an unbounded angle. All three return zero rather than a number, for the reason the
-/// translate handle does: a control that resists is a control a person tries again, and one that
-/// spins the part into the next county is a scene somebody has to reconstruct.
-pub fn turn_about_axis(
-    camera: &viewer_core::Camera,
-    frame: &viewer_core::Framing,
-    aspect: f64,
-    origin: [f64; 3],
-    axis: [f64; 3],
-    grip: [f64; 3],
-    screen: [f64; 2],
-) -> f64 {
-    let length = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-    if length < 1e-30 {
-        return 0.0;
-    }
-    let unit = [axis[0] / length, axis[1] / length, axis[2] / length];
-    let arm = [
-        grip[0] - origin[0],
-        grip[1] - origin[1],
-        grip[2] - origin[2],
-    ];
-    // The velocity of `grip` per radian: `axis × arm`. Its length is the distance from the
-    // axis, which is what makes the result radians rather than an arbitrary scale.
-    let tangent = [
-        unit[1] * arm[2] - unit[2] * arm[1],
-        unit[2] * arm[0] - unit[0] * arm[2],
-        unit[0] * arm[1] - unit[1] * arm[0],
-    ];
-    let radius =
-        (tangent[0] * tangent[0] + tangent[1] * tangent[1] + tangent[2] * tangent[2]).sqrt();
-    if radius < 1e-12 * frame.span.max(1e-12) {
-        return 0.0;
-    }
-    // A ten-thousandth of a radian, scaled so the step is the same fraction of the framed span
-    // that `drag_along_axis` uses. Small enough to be the derivative, large enough that the
-    // projection's own rounding is far below it.
-    let eps = 1e-4;
-    let turned = [
-        grip[0] + tangent[0] * eps,
-        grip[1] + tangent[1] * eps,
-        grip[2] + tangent[2] * eps,
-    ];
-    let here = camera.project(grip, frame, aspect);
-    let there = camera.project(turned, frame, aspect);
-    let s = [(there.x - here.x) / eps, (there.y - here.y) / eps];
-    let len2 = s[0] * s[0] + s[1] * s[1];
-    // Edge-on: a radian of turn draws less than a thousandth of the screen, so a pixel of drag
-    // would ask for an angle nobody meant.
-    if len2 < 1e-6 {
-        return 0.0;
-    }
-    (screen[0] * s[0] + screen[1] * s[1]) / len2
-}
-
-/// Apply a turn of `degrees` about `axis` **on top of** an existing one, as a single axis and
-/// angle.
-///
-/// # Why this is not addition
-///
-/// The scene format states a turn as one axis and one angle, which is all a `Pose` is. Dragging
-/// a ring asks for a rotation about a *world* axis applied to whatever the domain is already
-/// turned by, and rotations do not commute: a quarter turn about x then about y is not the same
-/// placement as the other order, and no pair of angles added componentwise says which was meant.
-///
-/// So the two are composed as rotations — quaternions, because they compose by multiplication
-/// and come back to an axis and an angle without a matrix to be wrong about — and the result is
-/// the one turn that does what both did, in order.
-///
-/// `first` is applied first and `second` on top of it, which is the order a drag means: the part
-/// is already placed, and the ring turns it from there.
-///
-/// # The identity is a choice, and the hazard is narrower than it looks
-///
-/// A composition that comes out to no rotation has **no axis** — every axis is correct and none
-/// is meaningful — so it returns `([0, 0, 1], 0.0)`.
-///
-/// The guard matters only where the cancellation is **exact**, which is the ordinary case rather
-/// than an exotic one: two turns of zero degrees, or a drag that asked for nothing on a domain
-/// that is not turned. There `sin_half` is exactly zero and the division is `0/0`, so the axis
-/// reaches the file as `NaN` and the builder refuses it with a message nobody can act on.
-///
-/// Near-cancellation does not need it, and it was measured rather than assumed: undoing a 63°
-/// turn with a −63° one leaves `sin_half` at about `8e-16` and the axis comes out finite and
-/// unit, with an angle of `8e-16` degrees. The first draft of this comment claimed a `NaN` there
-/// and the test written from it passed with the guard removed.
-pub fn compose_turns(first: ([f64; 3], f64), second: ([f64; 3], f64)) -> ([f64; 3], f64) {
-    /// Axis and degrees to a unit quaternion `(w, x, y, z)`.
-    fn quat((axis, degrees): ([f64; 3], f64)) -> [f64; 4] {
-        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-        if n < 1e-30 || degrees == 0.0 {
-            return [1.0, 0.0, 0.0, 0.0];
-        }
-        let half = degrees.to_radians() * 0.5;
-        let (s, c) = (half.sin(), half.cos());
-        [c, axis[0] / n * s, axis[1] / n * s, axis[2] / n * s]
-    }
-
-    let a = quat(second);
-    let b = quat(first);
-    // Hamilton product, `second * first`: the right-hand one is applied first.
-    let q = [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ];
-
-    // `Placed::axis_angle` and not a second copy here. Same arithmetic, one place: the report
-    // needs it too, and two copies of one extraction is how a placement came to have four
-    // different readers.
-    //
-    // The comment that used to sit here said `acos(w)` loses precision *near a half turn*. It is
-    // backwards -- at a half turn `w` is zero and `acos` is at its best-conditioned point -- and
-    // the case that actually hurts is the small angle, which is a nudge of this very ring. The
-    // measured table is on `Placed::axis_angle`.
-    //
-    // `Placed` orders a quaternion `[x, y, z, w]`, glTF's order; `q` above is `(w, x, y, z)`.
-    pantometry::scene::Placed {
-        at_m: [0.0; 3],
-        turn: [q[1], q[2], q[3], q[0]],
-    }
-    .axis_angle()
-}
-
-/// How many segments a rotation ring is drawn and hit-tested with.
-///
-/// Forty-eight reads as a circle at the size a gizmo is drawn and costs nothing. It is the same
-/// number for both because a ring hit-tested more finely than it is drawn would grab where there
-/// is no line, and one drawn more finely than it is tested would miss where there is.
-pub const RING: usize = 48;
-
-/// The points of a rotation ring about `axis`, in world coordinates.
-///
-/// A closed loop of [`RING`] points at `radius` from `origin`, in the plane the axis is normal
-/// to. The shell projects them for both the picture and the hit test, from this one list, for
-/// the reason the translate handles share their endpoints: a control drawn somewhere other than
-/// where it is grabbed is a control that works everywhere except under the pointer.
-///
-/// The first basis vector is chosen away from the axis rather than fixed, because a fixed one
-/// collapses when the axis happens to be parallel to it — and the axes a gizmo draws are exactly
-/// the ones that would.
-pub fn ring_points(origin: [f64; 3], axis: [f64; 3], radius: f64) -> Vec<[f64; 3]> {
-    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-    if n < 1e-30 || !radius.is_finite() || radius <= 0.0 {
-        return Vec::new();
-    }
-    let k = [axis[0] / n, axis[1] / n, axis[2] / n];
-    // Anything not parallel to the axis. Picking the *smallest* component to build from is what
-    // makes the cross product well conditioned for every axis rather than for most of them.
-    let seed = if k[0].abs() <= k[1].abs() && k[0].abs() <= k[2].abs() {
-        [1.0, 0.0, 0.0]
-    } else if k[1].abs() <= k[2].abs() {
-        [0.0, 1.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
-    let u0 = cross(k, seed);
-    let un = (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]).sqrt();
-    let u = [u0[0] / un, u0[1] / un, u0[2] / un];
-    let v = cross(k, u);
-
-    (0..RING)
-        .map(|i| {
-            let t = std::f64::consts::TAU * i as f64 / RING as f64;
-            let (s, c) = (t.sin(), t.cos());
-            [
-                origin[0] + (u[0] * c + v[0] * s) * radius,
-                origin[1] + (u[1] * c + v[1] * s) * radius,
-                origin[2] + (u[2] * c + v[2] * s) * radius,
-            ]
-        })
-        .collect()
 }

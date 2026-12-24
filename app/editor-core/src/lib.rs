@@ -744,158 +744,6 @@ pub fn verify(text: &str, deep: bool, files: &dyn Parts) -> Result<(String, usiz
     Ok((battery.render(), battery.findings.len()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ROOM: &str = r#"{
-  "title": "a room",
-  "duration_s": 0.005,
-  "frames": 2,
-  "domains": [
-    { "kind": "room", "name": "room", "width_m": 4.0, "height_m": 2.0,
-      "cells_across": 21 }
-  ]
-}"#;
-
-    /// The check mirrors `--check`: a valid scene has no error, a summary, and geometry.
-    #[test]
-    fn a_valid_scene_checks_clean_and_lays_out() {
-        let c = check(ROOM, &OnDisk);
-        assert!(c.error.is_none(), "{:?}", c.error);
-        assert_eq!(c.boxes.len(), 1);
-        let b = c.bounds.expect("a room has geometry");
-        assert_eq!(b[3] - b[0], 4.0, "the box spans the stated width");
-        assert_eq!(b[4] - b[1], 2.0);
-    }
-
-    /// A parse error carries `line:column`, which is what an editor puts a squiggle under —
-    /// and the failure must not blank the rest of the state, it IS the state.
-    #[test]
-    fn a_parse_error_names_its_line_and_column() {
-        let c = check("{ \"title\": ", &OnDisk);
-        let e = c.error.expect("truncated JSON is an error");
-        assert!(
-            e.starts_with("1:"),
-            "no position an editor could squiggle: {e}"
-        );
-        assert!(c.boxes.is_empty() && c.bounds.is_none());
-    }
-
-    /// A build error keeps the parsed geometry, because a cross-domain disagreement is
-    /// exactly when a person wants to be looking at the boxes.
-    #[test]
-    fn a_build_error_keeps_the_geometry() {
-        let two_names = ROOM.replace(
-            "\"domains\": [",
-            r#""domains": [
-    { "kind": "room", "name": "room", "width_m": 1.0, "height_m": 1.0, "cells_across": 5 },"#,
-        );
-        let c = check(&two_names, &OnDisk);
-        assert!(
-            c.error
-                .as_deref()
-                .is_some_and(|e| e.contains("both called")),
-            "{:?}",
-            c.error
-        );
-        assert_eq!(c.boxes.len(), 2, "the boxes survive the refusal");
-    }
-
-    /// Every edge joins corners differing in exactly one bit — an edge, not a diagonal.
-    #[test]
-    fn the_edges_are_edges_and_cover_the_box() {
-        for (a, b) in EDGES {
-            assert_eq!((a ^ b).count_ones(), 1, "{a}-{b} is a diagonal");
-        }
-        // Each corner is touched by exactly three edges, as a cube's corners are.
-        for corner in 0..8 {
-            let touching = EDGES
-                .iter()
-                .filter(|(a, b)| *a == corner || *b == corner)
-                .count();
-            assert_eq!(touching, 3);
-        }
-    }
-
-    /// The run's JSON is the wire format: `viewer-core` — which never links `pantometry` — reads
-    /// it back whole. This is the editor standing on the same contract the viewer proved.
-    #[test]
-    fn a_run_round_trips_through_the_wire_format() {
-        let json = run(ROOM, &OnDisk).expect("the room runs");
-        let run = viewer_core::Run::from_json(&json).expect("the viewer's reader accepts it");
-        assert_eq!(run.frames.len(), 3, "two frames plus the initial capture");
-        assert!(run.frames[0].panels.iter().any(|p| p.name() == "room"));
-    }
-
-    /// The verify pass returns the same report the CLI prints, findings counted.
-    #[test]
-    fn verify_reports_and_counts_findings() {
-        let (report, findings) = verify(ROOM, false, &OnDisk).expect("the battery runs");
-        assert_eq!(findings, 0, "{report}");
-        assert!(report.contains("determinism     two runs, identical bytes"));
-    }
-
-    /// Streaming emits one readable frame per capture, and its last payload is the whole run,
-    /// byte-identical to [`run`]'s — the stream lands exactly where the batch does, so watching
-    /// a run happen and reading it afterwards are the same run.
-    #[test]
-    fn a_streamed_run_is_watchable_and_lands_on_the_batch_answer() {
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let mut payloads = Vec::new();
-        let end = run_streaming(ROOM, &OnDisk, &stop, |j| payloads.push(j)).expect("the room runs");
-        assert_eq!(end, RunEnd::Finished);
-        // The initial capture, one per frame, and the settled final.
-        assert_eq!(payloads.len(), 4);
-        let (last, frames) = payloads.split_last().expect("payloads");
-        let mut appended = 0;
-        for p in frames {
-            let Streamed::Frame(json) = p else {
-                panic!("a payload before the last was not a frame: {p:?}")
-            };
-            let one = viewer_core::Run::from_json(json).expect("every payload is a readable run");
-            // **One frame each**, not the run so far: that was 31 GB for the cavity scene.
-            assert_eq!(
-                one.frames.len(),
-                1,
-                "a streamed frame carried {}",
-                one.frames.len()
-            );
-            appended += 1;
-        }
-        assert_eq!(
-            last,
-            &Streamed::Whole(run(ROOM, &OnDisk).unwrap()),
-            "the stream must land on the batch answer to the byte"
-        );
-        let Streamed::Whole(whole) = last else {
-            unreachable!()
-        };
-        let whole = viewer_core::Run::from_json(whole).expect("the whole run reads");
-        assert_eq!(
-            appended,
-            whole.frames.len(),
-            "a frame was streamed twice or not at all"
-        );
-    }
-
-    /// The stop flag ends a run between frames, and the ending says Stopped — a prefix must
-    /// never be confusable with the run.
-    #[test]
-    fn a_stopped_run_says_so() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let stop = AtomicBool::new(false);
-        let mut emitted = 0;
-        let end = run_streaming(ROOM, &OnDisk, &stop, |_| {
-            emitted += 1;
-            stop.store(true, Ordering::Relaxed);
-        })
-        .expect("stopping is not a violation");
-        assert_eq!(end, RunEnd::Stopped);
-        assert_eq!(emitted, 1, "stopped after the first capture");
-    }
-}
-
 /// One drawn cell of a field: where it is in the world, and what colour it is.
 ///
 /// World space and no camera, deliberately. Two shells draw these now — the native window and
@@ -2310,4 +2158,156 @@ pub fn corners_of(extent: [f64; 6]) -> [[f64; 3]; 8] {
         }
     };
     std::array::from_fn(|i| [pick(i, 0), pick(i, 1), pick(i, 2)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: &str = r#"{
+  "title": "a room",
+  "duration_s": 0.005,
+  "frames": 2,
+  "domains": [
+    { "kind": "room", "name": "room", "width_m": 4.0, "height_m": 2.0,
+      "cells_across": 21 }
+  ]
+}"#;
+
+    /// The check mirrors `--check`: a valid scene has no error, a summary, and geometry.
+    #[test]
+    fn a_valid_scene_checks_clean_and_lays_out() {
+        let c = check(ROOM, &OnDisk);
+        assert!(c.error.is_none(), "{:?}", c.error);
+        assert_eq!(c.boxes.len(), 1);
+        let b = c.bounds.expect("a room has geometry");
+        assert_eq!(b[3] - b[0], 4.0, "the box spans the stated width");
+        assert_eq!(b[4] - b[1], 2.0);
+    }
+
+    /// A parse error carries `line:column`, which is what an editor puts a squiggle under —
+    /// and the failure must not blank the rest of the state, it IS the state.
+    #[test]
+    fn a_parse_error_names_its_line_and_column() {
+        let c = check("{ \"title\": ", &OnDisk);
+        let e = c.error.expect("truncated JSON is an error");
+        assert!(
+            e.starts_with("1:"),
+            "no position an editor could squiggle: {e}"
+        );
+        assert!(c.boxes.is_empty() && c.bounds.is_none());
+    }
+
+    /// A build error keeps the parsed geometry, because a cross-domain disagreement is
+    /// exactly when a person wants to be looking at the boxes.
+    #[test]
+    fn a_build_error_keeps_the_geometry() {
+        let two_names = ROOM.replace(
+            "\"domains\": [",
+            r#""domains": [
+    { "kind": "room", "name": "room", "width_m": 1.0, "height_m": 1.0, "cells_across": 5 },"#,
+        );
+        let c = check(&two_names, &OnDisk);
+        assert!(
+            c.error
+                .as_deref()
+                .is_some_and(|e| e.contains("both called")),
+            "{:?}",
+            c.error
+        );
+        assert_eq!(c.boxes.len(), 2, "the boxes survive the refusal");
+    }
+
+    /// Every edge joins corners differing in exactly one bit — an edge, not a diagonal.
+    #[test]
+    fn the_edges_are_edges_and_cover_the_box() {
+        for (a, b) in EDGES {
+            assert_eq!((a ^ b).count_ones(), 1, "{a}-{b} is a diagonal");
+        }
+        // Each corner is touched by exactly three edges, as a cube's corners are.
+        for corner in 0..8 {
+            let touching = EDGES
+                .iter()
+                .filter(|(a, b)| *a == corner || *b == corner)
+                .count();
+            assert_eq!(touching, 3);
+        }
+    }
+
+    /// The run's JSON is the wire format: `viewer-core` — which never links `pantometry` — reads
+    /// it back whole. This is the editor standing on the same contract the viewer proved.
+    #[test]
+    fn a_run_round_trips_through_the_wire_format() {
+        let json = run(ROOM, &OnDisk).expect("the room runs");
+        let run = viewer_core::Run::from_json(&json).expect("the viewer's reader accepts it");
+        assert_eq!(run.frames.len(), 3, "two frames plus the initial capture");
+        assert!(run.frames[0].panels.iter().any(|p| p.name() == "room"));
+    }
+
+    /// The verify pass returns the same report the CLI prints, findings counted.
+    #[test]
+    fn verify_reports_and_counts_findings() {
+        let (report, findings) = verify(ROOM, false, &OnDisk).expect("the battery runs");
+        assert_eq!(findings, 0, "{report}");
+        assert!(report.contains("determinism     two runs, identical bytes"));
+    }
+
+    /// Streaming emits one readable frame per capture, and its last payload is the whole run,
+    /// byte-identical to [`run`]'s — the stream lands exactly where the batch does, so watching
+    /// a run happen and reading it afterwards are the same run.
+    #[test]
+    fn a_streamed_run_is_watchable_and_lands_on_the_batch_answer() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut payloads = Vec::new();
+        let end = run_streaming(ROOM, &OnDisk, &stop, |j| payloads.push(j)).expect("the room runs");
+        assert_eq!(end, RunEnd::Finished);
+        // The initial capture, one per frame, and the settled final.
+        assert_eq!(payloads.len(), 4);
+        let (last, frames) = payloads.split_last().expect("payloads");
+        let mut appended = 0;
+        for p in frames {
+            let Streamed::Frame(json) = p else {
+                panic!("a payload before the last was not a frame: {p:?}")
+            };
+            let one = viewer_core::Run::from_json(json).expect("every payload is a readable run");
+            // **One frame each**, not the run so far: that was 31 GB for the cavity scene.
+            assert_eq!(
+                one.frames.len(),
+                1,
+                "a streamed frame carried {}",
+                one.frames.len()
+            );
+            appended += 1;
+        }
+        assert_eq!(
+            last,
+            &Streamed::Whole(run(ROOM, &OnDisk).unwrap()),
+            "the stream must land on the batch answer to the byte"
+        );
+        let Streamed::Whole(whole) = last else {
+            unreachable!()
+        };
+        let whole = viewer_core::Run::from_json(whole).expect("the whole run reads");
+        assert_eq!(
+            appended,
+            whole.frames.len(),
+            "a frame was streamed twice or not at all"
+        );
+    }
+
+    /// The stop flag ends a run between frames, and the ending says Stopped — a prefix must
+    /// never be confusable with the run.
+    #[test]
+    fn a_stopped_run_says_so() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = AtomicBool::new(false);
+        let mut emitted = 0;
+        let end = run_streaming(ROOM, &OnDisk, &stop, |_| {
+            emitted += 1;
+            stop.store(true, Ordering::Relaxed);
+        })
+        .expect("stopping is not a violation");
+        assert_eq!(end, RunEnd::Stopped);
+        assert_eq!(emitted, 1, "stopped after the first capture");
+    }
 }
