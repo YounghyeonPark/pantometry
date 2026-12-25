@@ -315,15 +315,25 @@ pub struct ProbeSpec {
 ///
 /// # A block's watts
 ///
-/// A block's stage sets the watts of its one [`dissipation`](DomainSpec::Block) entry, spread over
-/// that entry's box as the builder spreads them: a die under a duty cycle. Below zero is a sink,
-/// as the entry's own watts may be; a heater's stage below zero is refused. A staged block is
-/// refused by name when it has no entry or several (a stage names one number of watts), when it
-/// runs on the accelerator (which copies the source once, when it is built), when it is cut (a cut
-/// block's source is fixed when it is cut), and when its entry declares 0 W — a block reports
+/// A block's stage sets the watts of its [`dissipation`](DomainSpec::Block) entries together,
+/// spread over each entry's box as the builder spreads them: a die under a duty cycle. Below zero
+/// is a sink, as an entry's own watts may be; a heater's stage below zero is refused.
+///
+/// **A block with several entries shares the stage's watts between them in the proportion it
+/// declares.** Three dice declared at 30 W each and staged to 45 W run at 15 W each, and declared
+/// at 10, 20 and 30 W at 7.5, 15 and 22.5. So a stage names what the whole block makes, whether it
+/// has one source or ten, and the dice of one module switch together. A stage of what the entries
+/// already add up to leaves each at its declared watts, to the bit. Dice switched one at a time are
+/// what this does not say.
+///
+/// A staged block is refused by name when it has no entry, when its entries are not all sources or
+/// all sinks (a share of a total that cancels is no share), when it runs on the accelerator (which
+/// copies the source once, when it is built), when it is cut (a cut block's source is fixed when
+/// it is cut), and when an entry declares 0 W. With one entry that is because a block reports
 /// `generated` from the first watts it is given, so one declared off and staged on would gain a
 /// reading mid-run, and a table that takes its columns from the first frame would put every later
-/// value a column early. Declare the watts it runs at and stage `0` at `0.0` to start it off.
+/// value a column early. Declare the watts it runs at and stage `0` at `0.0` to start it off. With
+/// several, an entry at 0 W has no share, and would be a source no stage could ever switch on.
 ///
 /// # Every `at_s` lands on a step
 ///
@@ -336,8 +346,8 @@ pub struct ProbeSpec {
 pub struct StageSpec {
     /// When this drive takes effect, in seconds from the start of the run.
     pub at_s: f64,
-    /// Element, beam or lamp power, for a `heater`; the watts of its one `dissipation` box, for a
-    /// `block`.
+    /// Element, beam or lamp power, for a `heater`; the watts of its `dissipation` boxes together,
+    /// for a `block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watts: Option<f64>,
     /// Terminal voltage, for a `conductor`.
@@ -796,11 +806,10 @@ impl Scene {
                 ..
             } = spec
             {
-                if dissipation.len() != 1 {
+                if dissipation.is_empty() {
                     return Err(format!(
-                        "{who}: a stage sets a block's watts over the box of its one \
-                         `dissipation` entry, and it has {}. State exactly one",
-                        dissipation.len()
+                        "{who}: a stage sets a block's watts over the boxes of its `dissipation` \
+                         entries, and it has none. State at least one"
                     ));
                 }
                 if *device != Device::Cpu {
@@ -816,13 +825,35 @@ impl Scene {
                          change it; leave `surface` at \"staircase\" to stage it"
                     ));
                 }
-                if dissipation.first().is_some_and(|e| e.watts == 0.0) {
+                if let (true, Some(n)) = (
+                    dissipation.len() > 1,
+                    dissipation.iter().position(|e| e.watts == 0.0),
+                ) {
+                    return Err(format!(
+                        "{who}: dissipation[{n}] declares 0 W, and a stage shares its watts \
+                         between a block's sources in the proportion they declare, so that one \
+                         would never be switched on. Declare the watts it runs at"
+                    ));
+                }
+                if dissipation.iter().any(|e| e.watts == 0.0) {
                     return Err(format!(
                         "{who}: a staged block declares 0 W, and a block reports `generated` from \
                          the first watts it is given, so the reading would appear mid-run and a \
                          table that takes its columns from the first frame would put every later \
                          value a column early. Declare the watts it runs at and stage 0 at 0 s \
                          to start it off"
+                    ));
+                }
+                // Written so that watts that are not a number, or that add up to none, fail too.
+                let one_sign = dissipation.iter().all(|e| e.watts > 0.0)
+                    || dissipation.iter().all(|e| e.watts < 0.0);
+                let total = declared_watts(dissipation);
+                if !(one_sign && total.is_finite()) {
+                    return Err(format!(
+                        "{who}: a stage shares its watts between a block's sources in the \
+                         proportion they declare, and these declare {:?} W: that is a proportion \
+                         only where all of them are sources or all of them are sinks",
+                        dissipation.iter().map(|e| e.watts).collect::<Vec<_>>()
                     ));
                 }
             }
@@ -1802,8 +1833,9 @@ pub enum DomainSpec {
         /// a winding, a brake disc or a laser absorber. All of them dissipate *somewhere*, and
         /// the gradient between there and the heatsink is the question.
         ///
-        /// A block with exactly one entry, not 0 W, on the cpu and not cut can have its watts
-        /// changed while it runs by a [`stages`](Scene::stages) profile — see [`StageSpec`].
+        /// A block whose entries are all sources or all sinks, none of them 0 W, on the cpu and
+        /// not cut can have their watts changed together while it runs by a
+        /// [`stages`](Scene::stages) profile — see [`StageSpec`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dissipation: Vec<DissipationSpec>,
         /// Interior faces that carry a **contact resistance** — a bolted joint, a thermal
@@ -5802,6 +5834,22 @@ pub struct CreepSpec {
 /// constants, and every element with those is read, the way the `creep` key gives the body its
 /// law.
 ///
+/// # One life for each joint
+///
+/// ```json
+/// "fatigue": { "material": "sac305", "law": "zhang-snagcu", "cycle_s": 60.0,
+///              "joints": [ { "name": "chip 1", "from": [4, 2, 5], "to": [14, 12, 6] },
+///                          { "name": "chip 2", "from": [19, 2, 5], "to": [29, 12, 6] } ] }
+/// ```
+///
+/// **A mean over three joints is the life of none of them.** A module fails when its worst joint
+/// does, and the work under a hot die averaged with the work under two cooler ones reads a life
+/// longer than the hot one has. `joints` names boxes of elements, and each is read as a body of
+/// its own: the material's elements inside its box, their mean, the worst of them and a life. A box
+/// can also be the band along an interface a law was fitted over. Elements of the material in no
+/// box are read by nothing, and the build says how many there are. Without `joints` every element
+/// of the material is one joint.
+///
 /// **What work is counted is the law's.** Syed's, `syed-snagcu`, counts creep work only, because
 /// it is a creep law: its `ΔW` is the creep energy density of a constitutive model in which creep
 /// is the only inelastic strain. The plastic work the same elements did is reported beside it,
@@ -5821,6 +5869,8 @@ pub struct CreepSpec {
 ///   a solder that cannot creep and not of this one.
 /// - A `cycle_s` that is not a positive number, that does not begin a step of the scene's own
 ///   window, or that the run does not complete twice.
+/// - A joint with no name, or with another's; one whose box holds no element or reaches past the
+///   body; and one with no element of the material in it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FatigueSpec {
@@ -5831,6 +5881,28 @@ pub struct FatigueSpec {
     pub law: FatigueLaw,
     /// The period of the load the body repeats, in seconds — a power cycle's on and off together.
     pub cycle_s: f64,
+    /// The joints to read a life of, each by itself. Empty reads one over the whole material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<JointSpec>,
+}
+
+/// One joint a [`FatigueSpec`] reads a life of: a name, and the box of elements it is in.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointSpec {
+    /// What its life is reported under.
+    pub name: String,
+    /// The first element of the box, inclusive.
+    pub from: [usize; 3],
+    /// One past the last element, so a single element is `to = from + 1`.
+    pub to: [usize; 3],
+}
+
+impl JointSpec {
+    /// Whether the box holds element `p`.
+    fn holds(&self, p: [usize; 3]) -> bool {
+        (0..3).all(|a| p[a] >= self.from[a] && p[a] < self.to[a])
+    }
 }
 
 /// An energy-based fatigue law, by name.
@@ -5913,14 +5985,18 @@ pub struct FatigueCycle {
     pub worst_at: [usize; 3],
 }
 
-/// A structure's fatigue reading: every cycle the run completed, and the life the last one gives.
+/// A structure's fatigue reading, or one of its joints': every cycle the run completed, and the
+/// life the last one gives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fatigue {
     /// The structure.
     pub structure: String,
+    /// The joint, where the scene names [`joints`](FatigueSpec::joints); `None` for a life read
+    /// over the whole material.
+    pub joint: Option<String>,
     /// What it was asked of.
     pub spec: FatigueSpec,
-    /// How many elements are made of the material, and so how much volume `creep` is a mean over.
+    /// How many elements of the material it reads, and so how much volume `creep` is a mean over.
     pub elements: usize,
     /// Each completed cycle, in order.
     pub cycles: Vec<FatigueCycle>,
@@ -5959,10 +6035,13 @@ impl Fatigue {
 /// writes: `ΔW` in MJ/m³, which is MPa. What the `verify` report and a CLI run print.
 impl std::fmt::Display for Fatigue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "  {}", self.structure)?;
+        if let Some(joint) = &self.joint {
+            write!(f, " / {joint}")?;
+        }
         writeln!(
             f,
-            "  {} — {:?} over {} elements, a cycle of {} s, {}",
-            self.structure,
+            " — {:?} over {} elements, a cycle of {} s, {}",
             self.spec.material,
             self.elements,
             self.spec.cycle_s,
@@ -6143,7 +6222,8 @@ pub struct WallsSpec {
 /// two files saying the same thing have to mean the same thing.
 ///
 /// The watts stated are the ones the block runs at until a [`stages`](Scene::stages) profile
-/// changes them, which a block with this as its only entry may have — see [`StageSpec`].
+/// changes them, and where a block has several entries they are also each one's share of what a
+/// stage sets — see [`StageSpec`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DissipationSpec {
@@ -6153,6 +6233,30 @@ pub struct DissipationSpec {
     pub from: [usize; 3],
     /// One past the last cell, so a single cell is `to = from + 1`.
     pub to: [usize; 3],
+}
+
+/// What a block's sources declare together, which is what a stage's watts are shared against.
+fn declared_watts(dissipation: &[DissipationSpec]) -> f64 {
+    dissipation.iter().map(|e| e.watts).sum()
+}
+
+/// Each entry of `dissipation` at its share of `watts`, the entries' own watts being the shares.
+///
+/// `watts · (w / Σw)`, and a stage of `Σw` itself is what the block declares, to the bit: a third
+/// of three entries of 14.6 W comes back as 14.600000000000001.
+fn shared_watts(dissipation: &[DissipationSpec], watts: f64) -> Vec<DissipationSpec> {
+    let total = declared_watts(dissipation);
+    dissipation
+        .iter()
+        .map(|e| DissipationSpec {
+            watts: if watts == total {
+                e.watts
+            } else {
+                watts * (e.watts / total)
+            },
+            ..e.clone()
+        })
+        .collect()
 }
 
 /// One face of a [`DomainSpec::Block`] losing heat to still or moving air.
@@ -7101,9 +7205,9 @@ pub struct World {
     /// solve past yield "returns a displacement that is arithmetically correct and physically
     /// meaningless, and nothing in the answer says which". This is what says which.
     past_yield: BTreeMap<String, (f64, [usize; 3])>,
-    /// Each structure's fatigue reading so far, and what it reads the next cycle against. See
-    /// [`World::fatigue`].
-    fatigue: BTreeMap<String, FatigueTrack>,
+    /// Each structure's fatigue readings so far, one a joint, and what each reads the next cycle
+    /// against. See [`World::fatigue`].
+    fatigue: BTreeMap<String, Vec<FatigueTrack>>,
     /// The cycles each structure's crack has been grown through by its [`ParisSpec`], kept once
     /// they are taken: at the build, and never again. Each frame reads it as `fatigue cycles`.
     cycled: BTreeMap<String, f64>,
@@ -7114,6 +7218,8 @@ pub struct World {
 #[derive(Debug, Clone)]
 struct FatigueTrack {
     reading: Fatigue,
+    /// The box it is read in, or the whole body.
+    joint: Option<JointSpec>,
     elements: Vec<[usize; 3]>,
     volume: f64,
     began: Vec<[f64; 2]>,
@@ -7323,7 +7429,7 @@ impl World {
         let mut log = BuildLog::default();
         let mut expansion: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         let mut yield_strength: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        let mut fatigue: BTreeMap<String, FatigueTrack> = BTreeMap::new();
+        let mut fatigue: BTreeMap<String, Vec<FatigueTrack>> = BTreeMap::new();
         for spec in &scene.domains {
             let built = spec.build(&mut palette, scene.environment.as_ref(), files, &mut log)?;
             // **Where the scene said, or an error naming why not.** The library has no device and
@@ -7509,21 +7615,73 @@ impl World {
                     ));
                 }
                 let side = cell_mm * 1e-3;
-                fatigue.insert(
-                    name.clone(),
-                    FatigueTrack {
-                        reading: Fatigue {
-                            structure: name.clone(),
-                            spec: f.clone(),
-                            elements: elements.len(),
-                            cycles: Vec::new(),
-                        },
-                        elements,
-                        volume: side * side * side,
-                        began: Vec::new(),
-                        lost: false,
+                let track = |joint: Option<&JointSpec>, elements: Vec<[usize; 3]>| FatigueTrack {
+                    reading: Fatigue {
+                        structure: name.clone(),
+                        joint: joint.map(|j| j.name.clone()),
+                        spec: f.clone(),
+                        elements: elements.len(),
+                        cycles: Vec::new(),
                     },
-                );
+                    joint: joint.cloned(),
+                    elements,
+                    volume: side * side * side,
+                    began: Vec::new(),
+                    lost: false,
+                };
+                let mut tracks = Vec::new();
+                for (n, joint) in f.joints.iter().enumerate() {
+                    let site = format!("{name}/fatigue/joints[{n}]");
+                    if joint.name.trim().is_empty() {
+                        return Err(format!(
+                            "{site}: a joint with no name, and its life is reported under one"
+                        ));
+                    }
+                    if let Some(first) = f.joints[..n].iter().position(|j| j.name == joint.name) {
+                        return Err(format!(
+                            "{site}: {:?} is the name of joints[{first}] too, and two lives under \
+                             one name could not be told apart",
+                            joint.name
+                        ));
+                    }
+                    if (0..3).any(|a| joint.from[a] >= joint.to[a] || joint.to[a] > cells[a]) {
+                        return Err(format!(
+                            "{site}: {:?} is the box {:?} to {:?}, and a box holds at least one \
+                             element along each axis and stays inside the body's {cells:?}",
+                            joint.name, joint.from, joint.to
+                        ));
+                    }
+                    let inside: Vec<_> = elements
+                        .iter()
+                        .copied()
+                        .filter(|&p| joint.holds(p))
+                        .collect();
+                    if inside.is_empty() {
+                        return Err(format!(
+                            "{site}: no element of {:?} is written as {:?}, so there is no volume \
+                             to read a life over",
+                            joint.name, f.material
+                        ));
+                    }
+                    tracks.push(track(Some(joint), inside));
+                }
+                if f.joints.is_empty() {
+                    tracks.push(track(None, elements));
+                } else {
+                    let unread = elements
+                        .iter()
+                        .filter(|&&p| !f.joints.iter().any(|j| j.holds(p)))
+                        .count();
+                    if unread > 0 {
+                        log.notes.push(format!(
+                            "{name}/fatigue: {unread} of the {} elements written as {:?} are in \
+                             none of its joints, and no life here is read from them",
+                            elements.len(),
+                            f.material
+                        ));
+                    }
+                }
+                fatigue.insert(name.clone(), tracks);
             }
         }
 
@@ -8003,7 +8161,11 @@ impl World {
     /// is never read twice: the count of cycles read is the one it must exceed.
     fn read_fatigue(&mut self) {
         let slack = 1e-9 * self.scene.duration_s.max(1.0);
-        for (name, track) in self.fatigue.iter_mut() {
+        for (name, track) in self
+            .fatigue
+            .iter_mut()
+            .flat_map(|(name, tracks)| tracks.iter_mut().map(move |t| (name, t)))
+        {
             let Some(body) = self.sim.domain_as::<pantometry::elastic::Block>(name) else {
                 continue;
             };
@@ -8019,6 +8181,7 @@ impl World {
                     track.elements = (0..nz)
                         .flat_map(|k| (0..ny).flat_map(move |j| (0..nx).map(move |i| [i, j, k])))
                         .filter(|&[i, j, k]| body.material_at(i, j, k) == made_of)
+                        .filter(|&p| track.joint.as_ref().is_none_or(|j| j.holds(p)))
                         .collect();
                     track.reading.elements = track.elements.len();
                 }
@@ -8100,10 +8263,15 @@ impl World {
         }
     }
 
-    /// Each structure's [`fatigue`](FatigueSpec) reading: every cycle completed so far and the
-    /// life the last gives. Empty for a scene that asks for none.
+    /// Each structure's [`fatigue`](FatigueSpec) readings: every cycle completed so far and the
+    /// life the last gives, one for each [joint](FatigueSpec::joints) in the order the scene names
+    /// them, or one for the whole material. Empty for a scene that asks for none.
     pub fn fatigue(&self) -> Vec<Fatigue> {
-        self.fatigue.values().map(|t| t.reading.clone()).collect()
+        self.fatigue
+            .values()
+            .flatten()
+            .map(|t| t.reading.clone())
+            .collect()
     }
 
     /// Hand each structure the stress-free strain its block's temperature implies.
@@ -8146,10 +8314,9 @@ impl World {
         let slack = 1e-9 * self.scene.duration_s.max(1.0);
         let now = self.elapsed + slack;
         // Collected because applying reaches `self.sim` mutably while `self.scene` is borrowed.
-        // A block's stage carries the box its one `dissipation` entry names, read off the scene
-        // the world was built from — the refined one, under `verify`'s sweep.
-        type Box3 = Option<([usize; 3], [usize; 3])>;
-        let mut profile: Vec<(String, f64, &'static str, Box3)> = Vec::new();
+        // A block's stage carries its `dissipation` entries at their shares of it, the boxes read
+        // off the scene the world was built from — the refined one, under `verify`'s sweep.
+        let mut profile: Vec<(String, f64, &'static str, Vec<DissipationSpec>)> = Vec::new();
         for (who, stages) in &self.scene.stages {
             let done = self.staged.get(who).copied().unwrap_or(0);
             let mut next = done;
@@ -8163,29 +8330,38 @@ impl World {
             // three stages in one step means the third, and setting all three in order would put
             // the same value there after two wasted solves.
             if let Some((field, value)) = stages[next - 1].drive() {
-                let at = self.scene.domains.iter().find_map(|d| match d {
-                    DomainSpec::Block {
-                        name, dissipation, ..
-                    } if name == who => dissipation.first().map(|e| (e.from, e.to)),
-                    _ => None,
-                });
-                profile.push((who.clone(), value, field, at));
+                let sources = self
+                    .scene
+                    .domains
+                    .iter()
+                    .find_map(|d| match d {
+                        DomainSpec::Block {
+                            name, dissipation, ..
+                        } if name == who => Some(shared_watts(dissipation, value)),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                profile.push((who.clone(), value, field, sources));
             }
             self.staged.insert(who.clone(), next);
         }
-        for (who, value, field, at) in profile {
+        for (who, value, field, sources) in profile {
             match field {
                 "watts" => {
                     if let Some(h) = self.sim.domain_as_mut::<crate::heater::Heater>(&who) {
                         h.set_watts(value);
-                    } else if let (Some(block), Some((from, to))) = (
+                    } else if let (Some(block), false) = (
                         self.sim.domain_as_mut::<pantometry::thermal::Solid3D>(&who),
-                        at,
+                        sources.is_empty(),
                     ) {
-                        block.set_dissipation(value, |i, j, k| {
-                            let p = [i, j, k];
-                            (0..3).all(|a| p[a] >= from[a] && p[a] < to[a])
-                        });
+                        // In the order written, so where two boxes overlap the later has the cell,
+                        // as it does in the block the scene builds.
+                        for DissipationSpec { watts, from, to } in sources {
+                            block.set_dissipation(watts, |i, j, k| {
+                                let p = [i, j, k];
+                                (0..3).all(|a| p[a] >= from[a] && p[a] < to[a])
+                            });
+                        }
                     } else {
                         // Loud for the reason the `_` below is: a heater or a staircase block on
                         // the cpu is all `check_stages` lets through, and a stage that found

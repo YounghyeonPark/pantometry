@@ -649,3 +649,166 @@ fn a_life_that_could_not_be_read_is_refused_by_name() {
         .expect_err("a misspelled key must not parse");
     assert!(e.to_string().contains("unknown field `period_s`"), "{e}");
 }
+
+/// The bar's `fatigue` with a joint for each `(name, from, to)`.
+fn jointed(joints: &str) -> String {
+    COPPER_LIFE.replace(
+        r#""cycle_s": 10.0"#,
+        &format!(r#""cycle_s": 10.0, "joints": [{joints}]"#),
+    )
+}
+
+const TWO_HALVES: &str = r#"{ "name": "near", "from": [0, 0, 0], "to": [1, 2, 2] },
+                            { "name": "far", "from": [1, 0, 0], "to": [4, 2, 2] }"#;
+
+/// A bar heated at one end only, so that no two slices of it do the same work.
+fn heated_at_one_end(fatigue: &str) -> Scene {
+    edited(bar("", fatigue, 30.0), |v| {
+        v["domains"][0]["dissipation"][0]["to"] = serde_json::json!([1, 2, 2]);
+    })
+}
+
+/// **Each joint is read as a body of its own**: the works of its own elements, against the body's
+/// per-element account, over its own volume; the worst of its own elements; and the law's life at
+/// its own mean. The two are unequal, 4 elements and 12, and the bar is heated at one end, so the
+/// mean of either is neither the other's nor the bar's.
+///
+/// **And together they are the bar**: the means weighted by their elements add up to the reading
+/// with no joints, which is how a joint that dropped an element, or read one twice, shows.
+#[test]
+fn each_joint_reads_its_own_elements() {
+    let mut world = World::build(heated_at_one_end(&jointed(TWO_HALVES))).expect("it builds");
+    assert!(
+        !world.notes().iter().any(|n| n.contains("fatigue")),
+        "every element is in a joint: {:?}",
+        world.notes()
+    );
+    let taken = run_taking(&mut world, 30.0);
+    let read = world.fatigue();
+    let names: Vec<_> = read.iter().map(|f| f.joint.as_deref()).collect();
+    assert_eq!(names, [Some("near"), Some("far")]);
+    assert_eq!([read[0].elements, read[1].elements], [4, 12]);
+    for (f, slices) in read.iter().zip([0..1usize, 1..4]) {
+        assert_eq!(f.cycles.len(), 3);
+        for (n, c) in f.cycles.iter().enumerate() {
+            let (a, b) = (&taken[n], &taken[n + 1]);
+            let of = |t: &Taken| -> f64 {
+                (0..16)
+                    .filter(|e| slices.contains(&(e % CELLS[0])))
+                    .map(|e| t.each[e])
+                    .sum()
+            };
+            let (before, after) = (of(a), of(b));
+            let got = c.creep * f.elements as f64 * ELEMENT;
+            assert!(
+                earned(got, after - before, before, after, 30),
+                "{:?} cycle {}: {got:e} J against its elements' {:e} J",
+                f.joint,
+                n + 1,
+                after - before
+            );
+            let (_, at) = most(a, b, |p| slices.contains(&p[0]));
+            assert_eq!(c.worst_at, at, "{:?} cycle {}", f.joint, n + 1);
+        }
+        let life = f.life().expect("a life");
+        assert!(close(life, syed(f.cycles[2].creep), 1e-12), "{f}");
+    }
+    let (near, far) = (read[0].cycles[2].creep, read[1].cycles[2].creep);
+    assert!(
+        (near - far).abs() > 0.01 * near.max(far),
+        "the two joints do the same work, {near:e} and {far:e}, and could be read as one another"
+    );
+
+    let mut whole = World::build(heated_at_one_end(COPPER_LIFE)).expect("it builds");
+    let _ = run_taking(&mut whole, 30.0);
+    let whole = &whole.fatigue()[0];
+    assert_eq!((whole.joint.as_deref(), whole.elements), (None, 16));
+    for (n, c) in whole.cycles.iter().enumerate() {
+        let parts = (4.0 * read[0].cycles[n].creep + 12.0 * read[1].cycles[n].creep) / 16.0;
+        // The same sixteen differences added in two orders.
+        assert!(
+            close(parts, c.creep, 32.0 * f64::EPSILON),
+            "cycle {}: {parts:e} from the joints and {:e} from the bar",
+            n + 1,
+            c.creep
+        );
+    }
+    let printed = format!("{}", read[0]);
+    assert!(printed.contains("body / near"), "{printed}");
+}
+
+/// **The sweep's finer scene reads the same joints**, the same boxes of twice the elements a side.
+#[test]
+fn a_refined_scene_reads_the_same_joints() {
+    let finer = heated_at_one_end(&jointed(TWO_HALVES))
+        .refined()
+        .expect("it refines");
+    let world = World::build(finer).expect("it builds");
+    let read: Vec<_> = world
+        .fatigue()
+        .iter()
+        .map(|f| (f.joint.clone().expect("a joint"), f.elements))
+        .collect();
+    assert_eq!(read, [("near".to_string(), 32), ("far".to_string(), 96)]);
+}
+
+/// **Elements in no joint are counted and said**, because a joint left out of the list is a joint
+/// whose life nobody reads.
+#[test]
+fn elements_in_no_joint_are_said() {
+    let world = World::build(heated_at_one_end(&jointed(
+        r#"{ "name": "near", "from": [0, 0, 0], "to": [1, 2, 2] }"#,
+    )))
+    .expect("it builds");
+    assert!(
+        world
+            .notes()
+            .iter()
+            .any(|n| n.contains("body/fatigue: 12 of the 16 elements")),
+        "{:?}",
+        world.notes()
+    );
+}
+
+/// A joint that could not be read, or whose life could not be told from another's, is refused by
+/// name. The bad one is second each time, so a check of the first alone passes nothing here.
+#[test]
+fn a_joint_that_cannot_be_read_is_refused() {
+    let ok = r#"{ "name": "near", "from": [0, 0, 0], "to": [1, 2, 2] }"#;
+    for (bad, says) in [
+        (
+            r#"{ "name": " ", "from": [1, 0, 0], "to": [4, 2, 2] }"#,
+            "no name",
+        ),
+        (
+            r#"{ "name": "near", "from": [1, 0, 0], "to": [4, 2, 2] }"#,
+            "the name of joints[0] too",
+        ),
+        (
+            r#"{ "name": "far", "from": [1, 0, 0], "to": [1, 2, 2] }"#,
+            "at least one element",
+        ),
+        (
+            r#"{ "name": "far", "from": [1, 0, 0], "to": [5, 2, 2] }"#,
+            "stays inside the body's",
+        ),
+    ] {
+        let why = World::build(heated_at_one_end(&jointed(&format!("{ok}, {bad}"))))
+            .err()
+            .unwrap_or_else(|| panic!("this should be refused: {bad}"));
+        assert!(
+            why.contains("body/fatigue/joints[1]") && why.contains(says),
+            "expected {says:?} in: {why}"
+        );
+    }
+    // The far half made of something else, which leaves the second joint no copper.
+    let silicon = edited(heated_at_one_end(&jointed(TWO_HALVES)), |v| {
+        v["domains"][1]["regions"] =
+            serde_json::json!([{ "material": "silicon", "from": [1, 0, 0], "to": [4, 2, 2] }]);
+    });
+    let why = World::build(silicon).err().expect("no copper to read");
+    assert!(
+        why.contains("joints[1]") && why.contains("no volume"),
+        "{why}"
+    );
+}

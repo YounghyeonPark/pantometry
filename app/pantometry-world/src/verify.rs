@@ -1651,8 +1651,20 @@ impl DomainSpec {
             plastic: plastic.clone(),
             creep: creep.clone(),
             // A material and a period, neither of which is a grid: the same layer is read over
-            // twice the elements per side, each an eighth of the volume.
-            fatigue: fatigue.clone(),
+            // twice the elements per side, each an eighth of the volume. A joint is a box of
+            // elements, and the same box is twice as many of them along each side.
+            fatigue: fatigue.as_ref().map(|f| crate::FatigueSpec {
+                joints: f
+                    .joints
+                    .iter()
+                    .map(|j| crate::JointSpec {
+                        name: j.name.clone(),
+                        from: j.from.map(|c| c * 2),
+                        to: j.to.map(|c| c * 2),
+                    })
+                    .collect(),
+                ..f.clone()
+            }),
             // How each element reads its strain and its volume change: what an element is, at
             // any size.
             kinematics: *kinematics,

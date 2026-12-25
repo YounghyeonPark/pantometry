@@ -212,8 +212,10 @@ fn a_streamed_block_follows_the_same_profile() {
 
 /// Every block a stage cannot drive is refused by name, and none is a stage that does nothing.
 ///
-/// - **Several sources**, or none: a stage names one number of watts and a block with two boxes
-///   would have to be told which.
+/// - **No source**, for the watts to be generated in.
+/// - **A source and a sink, or two that cancel**: a stage's watts are shared in the proportion the
+///   sources declare, and of a total that cancels there is no share.
+/// - **One of several declared at zero**: its share is none of whatever a stage sets.
 /// - **On the accelerator**: the device copies a block's source once, when it is built, so a stage
 ///   would change a copy the device never reads.
 /// - **Cut**: a cut block's source is fixed when it is cut.
@@ -222,15 +224,7 @@ fn a_streamed_block_follows_the_same_profile() {
 #[test]
 fn a_block_a_stage_cannot_drive_is_refused_by_name() {
     let on = r#","stages": { "die": [ { "at_s": 5.0, "watts": 1.0 } ] }"#;
-    let two = r#"{
-  "title": "two sources", "duration_s": 20.0, "frames": 20,
-  "domains": [
-    { "kind": "block", "name": "die", "cells": [3, 2, 2], "cell_mm": 10.0, "initial_c": 20.0,
-      "dissipation": [ { "watts": 5.0, "from": [0, 0, 0], "to": [1, 2, 2] },
-                       { "watts": 5.0, "from": [2, 0, 0], "to": [3, 2, 2] } ] }
-  ],
-  "stages": { "die": [ { "at_s": 5.0, "watts": 1.0 } ] }
-}"#;
+    let two = |a: f64, b: f64| dice(&[(a, 0, 1), (b, 2, 3)], 3, on);
     let none = r#"{
   "title": "no source", "duration_s": 20.0, "frames": 20,
   "domains": [
@@ -247,8 +241,11 @@ fn a_block_a_stage_cannot_drive_is_refused_by_name() {
   "stages": { "die": [ { "at_s": 5.0, "watts": 1.0 } ] }
 }"#;
     let cases: Vec<(String, &str)> = vec![
-        (two.to_string(), "has 2"),
-        (none.to_string(), "has 0"),
+        (two(5.0, -3.0), "all of them are sources or all"),
+        (two(5.0, -5.0), "all of them are sources or all"),
+        (two(5.0, 0.0), "dissipation[1] declares 0 W"),
+        (two(0.0, 5.0), "dissipation[0] declares 0 W"),
+        (none.to_string(), "it has none"),
         (
             die(r#", "device": "gpu""#, on),
             "copies a block's source once",
@@ -271,6 +268,103 @@ fn a_block_a_stage_cannot_drive_is_refused_by_name() {
         assert!(why.contains("die"), "the refusal names no block: {why}");
         assert!(why.contains(says), "expected {says:?} in: {why}");
     }
+}
+
+/// An insulated block `cells` long with a source over each `(watts, from, to)` of its length.
+fn dice(sources: &[(f64, usize, usize)], cells: usize, stages: &str) -> String {
+    let list: Vec<String> = sources
+        .iter()
+        .map(|(w, a, b)| format!(r#"{{ "watts": {w:?}, "from": [{a}, 0, 0], "to": [{b}, 2, 2] }}"#))
+        .collect();
+    format!(
+        r#"{{
+  "title": "dice switched together", "duration_s": 20.0, "frames": 20,
+  "domains": [
+    {{ "kind": "block", "name": "die", "cells": [{cells}, 2, 2], "cell_mm": 10.0,
+      "initial_c": 20.0, "dissipation": [ {} ] }}
+  ]{stages}
+}}"#,
+        list.join(", ")
+    )
+}
+
+/// Every reading of every frame, in bits.
+fn bits(text: &str) -> Vec<Vec<u64>> {
+    World::build(scene(text))
+        .expect("it builds")
+        .run()
+        .expect("it conserves")
+        .iter()
+        .map(|f| f.readings.iter().map(|r| r.value.to_bits()).collect())
+        .collect()
+}
+
+/// **Several sources share a stage's watts in the proportion the block declares.**
+///
+/// 10, 20 and 30 W staged at 0 s to 90 W is the block that declares 15, 30 and 45, to the bit:
+/// the shares 1/6, 1/3 and 1/2 of 90 round to those three. Unequal, so that a stage split evenly,
+/// or given to the first source alone, is another block.
+#[test]
+fn several_sources_share_a_stage_in_the_proportion_they_declare() {
+    let to = r#","stages": { "die": [ { "at_s": 0.0, "watts": 90.0 } ] }"#;
+    let staged = bits(&dice(&[(10.0, 0, 1), (20.0, 2, 3), (30.0, 4, 5)], 6, to));
+    let declared = bits(&dice(&[(15.0, 0, 1), (30.0, 2, 3), (45.0, 4, 5)], 6, ""));
+    assert_eq!(staged.len(), 21);
+    assert_eq!(staged, declared);
+}
+
+/// **A stage of what the sources add up to is the block as declared, to the bit.** A third of
+/// three at 14.6 W comes back as 14.600000000000001, and a die switched back on is not a different
+/// die.
+#[test]
+fn a_stage_of_the_declared_total_is_the_block_as_declared() {
+    let sources = [(14.6, 0, 1), (14.6, 2, 3), (14.6, 4, 5)];
+    let total: f64 = sources.iter().map(|s| s.0).sum();
+    assert_ne!(
+        total * (14.6 / total),
+        14.6,
+        "these watts would not tell the two apart"
+    );
+    let on = format!(r#","stages": {{ "die": [ {{ "at_s": 0.0, "watts": {total:?} }} ] }}"#);
+    assert_eq!(
+        bits(&dice(&sources, 6, &on)),
+        bits(&dice(&sources, 6, "")),
+        "staged to its own total, the block runs at other watts"
+    );
+}
+
+/// **All of them switch off and on again**, and what the block generated is the profile's integral
+/// however many sources made it: 60 W for 5 s, none for 5, 30 W for 10 is 600 J.
+#[test]
+fn several_sources_switch_off_and_on_together() {
+    let text = dice(
+        &[(10.0, 0, 1), (20.0, 2, 3), (30.0, 4, 5)],
+        6,
+        r#","stages": { "die": [ { "at_s": 5.0, "watts": 0.0 },
+                                { "at_s": 10.0, "watts": 30.0 } ] }"#,
+    );
+    let frames = World::build(scene(&text))
+        .expect("it builds")
+        .run()
+        .expect("it conserves");
+    for (frame, want) in [(5usize, 300.0), (10, 300.0), (20, 600.0)] {
+        let got = read(&frames[frame], "generated");
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "at frame {frame} the dice had generated {got} J and the profile says {want}"
+        );
+    }
+}
+
+/// **Where two boxes overlap the later has the cell**, staged as declared: the stage writes the
+/// entries in the order the scene does.
+#[test]
+fn a_stage_keeps_the_later_of_two_boxes_over_one_cell() {
+    let to = r#","stages": { "die": [ { "at_s": 0.0, "watts": 120.0 } ] }"#;
+    assert_eq!(
+        bits(&dice(&[(20.0, 0, 4), (40.0, 2, 6)], 6, to)),
+        bits(&dice(&[(40.0, 0, 4), (80.0, 2, 6)], 6, ""))
+    );
 }
 
 /// **A heater still refuses watts below zero**, which a block's stage takes as a sink.

@@ -49,6 +49,14 @@ protects nothing.
   shallower channel buy for the pump power they take.
 - **The editor called a coolant's viscosity a time.** `viscosity_mpa_s` ends in `_s`, so its form
   read seconds, and `flow_l_per_min` had no unit. They are mPa·s and L/min.
+- **A stage switches every source of a block, in the shares it declares.** A load profile was
+  refused for a block with more than one `dissipation` box, so three dice on one plate could be run
+  and not switched. The stage's watts are the block's total; dice at 10, 20 and 30 W staged to 90
+  run at 15, 30 and 45, and staged to their own total are as declared, to the bit. Sources beside
+  sinks, or one of several at 0 W, are refused by name.
+- **A fatigue life for each joint.** `fatigue` read one life over every element of a material, and
+  a mean over three dice's solder is the life of none of them. `joints` names boxes, and each has
+  its own mean, worst element and life. Elements of the material in no box are counted in a note.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two
