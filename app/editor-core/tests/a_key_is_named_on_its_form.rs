@@ -198,7 +198,7 @@ fn every_value_on_every_form_is_named_and_labelled() {
     }
     // Every miss at once: one at a time is a loop of runs for what one reading can say.
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(scenes >= 44, "{scenes} scenes read");
+    assert!(scenes >= 45, "{scenes} scenes read");
     assert!(
         seen > 500,
         "only {seen} rows read: the walk missed the forms"

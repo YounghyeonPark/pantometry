@@ -1,9 +1,9 @@
 # Scenes
 
-Forty-four worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — forty-three of them
+Forty-five worlds described as data, covering **all fourteen** of the library's domains — `forcefield`, the last to arrive, has one now that it has energies to show: aspirin relaxing out of a clash, `33`. Before it, `pharmacokinetic` was the last one without a scene, and what kept it out was never that a compartment has nowhere to be drawn: `network` is the same shape and three scenes state it — forty-five of them
 one question at a time, and one that is actually a world. The count above this line used to read
 "twenty-seven of them ... and one", which is twenty-eight and was never the number of files in this
-directory; **twenty-five** state a single kind of domain and nineteen state more, so no split of them
+directory; **twenty-five** state a single kind of domain and twenty state more, so no split of them
 into "one physics" and "a world" was ever going to be a count of anything. Nothing here is Rust: the
 physics, the resolution, the coupling and the run length are all in the file, and the same
 binary runs all of them.
@@ -20,7 +20,7 @@ pointing at a node the scene defines. It reports a parse failure as `file:line:c
 keys that were expected, which is what an editor puts a squiggle under. CI runs it over every
 scene, because it would otherwise be the one entry point nothing exercises.
 
-Every file carries a `format` number, and **absence means 1** — which is what all forty-four here
+Every file carries a `format` number, and **absence means 1** — which is what all forty-five here
 are: nothing has yet changed what an existing key means. A version this build cannot read is refused
 rather than half-run: `deny_unknown_fields` catches a key that was *added*, but not one whose
 meaning changed, and that is what the number is for.
@@ -41,7 +41,7 @@ No second argument prints the numbers and checks them. A second argument writes 
 The editor's **File → Export run…** writes the same files for a run it finished, through the same
 function.
 
-`.csv` is the one that reaches the domains a picture cannot. Seventeen of these forty-four scenes have
+`.csv` is the one that reaches the domains a picture cannot. Seventeen of these forty-five scenes have
 a domain with no field and no bodies, and for several the scalar *is* the result: `13` is about a
 winding whose resistance follows its own temperature, and it drew nothing at all. As a table it
 shows the feedback directly — 12.46 W at 25 °C rising to 16.01 W at 99 °C, with the resistance
@@ -70,7 +70,7 @@ simulation could not draw it. `pantometry_view::{html, svg, readings_csv, to_jso
 `pantometry_scene::capture` produces, and everything the table above describes is available to any
 program without going near a scene file.
 
-`.gltf` is the one that leaves this workspace. **Thirty-five** of the forty-four scenes have geometry
+`.gltf` is the one that leaves this workspace. **Thirty-six** of the forty-five scenes have geometry
 to export — bodies, ray paths, a 3D field as its cell centres — and the other **nine** are
 **refused with a reason** rather than written as an empty scene: a 1D or 2D field is a graph, not
 something to put in a 3D viewer, and the message says which panel and why.
@@ -87,7 +87,7 @@ Nothing counts them: `counts_in_prose.rs` guards the
 numerator is a different count with a different source, and this one needs every scene exported to
 establish. So it is a **release-time** count now, with the command in `RELEASING.md`, rather than a
 number somebody remembers. Measured again 2026-12-19, at 0.25.0, and the four scenes of balls
-exported one by one on 2026-12-23, and scene 44 on 2026-12-25.
+exported one by one on 2026-12-23, and scenes 44 and 45 on 2026-12-25.
 
 The recommendation on record is to export into the rendering tools rather than rebuild them. This
 is that, and it cost no dependency: glTF is JSON with the binary base64'd inside it, which is the
@@ -144,6 +144,7 @@ presence is itself the check that `"material": "ice"` reached the domain.
 | `24-a-power-module-junction-to-ambient` | A silicon die dissipating **45 W** through the stack under it — a 100 um solder joint, a 0.63 mm alumina DBC, copper, an interface material and a 3000 W/m^2K cold plate. The scene the format could not state at all before `dissipation`: every other source here hands watts to the *bus*, which carries an amount and no location, so a die's heat would have spread over the baseplate as fast as over the die and there would be no junction temperature to read. At steady state it is a resistance stack, and the test writes every term of it out from the geometry: **227.16 C measured against 227.17 C** for a 4.1594 K/W path, agreeing to `8.4e-5` of the 187 K rise. The scene **names** that place now: it read the block’s `peak` — the hottest cell anywhere, which is the junction here only because the die spans the whole cross-section — and states `probes` for the junction and the baseplate instead. The two agree to the bit, which is a check of its own: a `peak` comes from the cells the domain holds and a probe from `ScalarField::at`, which interpolates. **Three of those terms could not be written until `contact` existed.** The solder is 100 um and the ceramic 0.63 mm against a 1.5 mm cell, and a region is a box of cells — so 1.5 mm was the thinnest either could be written as, and the solder carried fifteen times its own resistance. That is a **floor** and not a discretisation error: the resolution sweep doubles a region's bounds with the counts, so refining does not approach anything, and no grid this scene can hold reaches 100 um either — that is 120 cells a side. And the **largest** resistance in a real junction-to-ambient path was absent altogether: a baseplate is bolted to its cold plate through an interface material, 1.3889 K/W here against the 3.1379 the whole stack used to be. The two errors pushed opposite ways and left something plausible — the scene answered **32.5% low** on the number it is named after. The mounting is 33% of the path now and the film 56%; the ceramic is 0.18 K/W and the solder 0.01 |
 | `25-what-140-kelvin-does-to-the-solder` | The same module as `24`, with a **structure** on the same grid whose stress-free strain is the block's temperature — the first scene that couples two physics on one mesh, and the first to reach `pantometry-elastic` at all. The failure mode of a real module is not its temperature: it is the solder, fatigued by silicon at 2.6e-6 per kelvin sitting on solder at 2.19e-5. Its die, solder and ceramic are the **material library's**, each number with its source. Assembled at its reflow temperature of 217 C, so it is **already strained before it is switched on** — cold, the solder wants `2.19e-5 x (40 - 217)` = `-3.8763e-3` exactly. The library's SAC305 yields at 22 MPa against 50.7 GPa — a strain of 0.0434%, a ninth of that free strain — and **its solder and its copper flow**: the structure's `plastic` key names both, with no hardening. At the build's solve every one of the 64 solder elements has flowed, and 176 of the copper's 256; the silicon and the ceramic stay elastic and inside their strengths — the stress that breaks each, since neither yields. No element carries more than its yield strength, `0.999995` at worst, which the model guarantees rather than reports — and it was not so until both flowed. **Solved linear, as it was until this key**, every solder element was past yield, with the scene's own 30 MPa solder the outer corner of the joint at 6.435× in von Mises, and the **copper** carried 113 MPa against its 70, 1.61×, which the solder's number had hidden; with only the solder flowing, the copper's load rose to 2.65×. **And its solder creeps.** SAC305 is above 0.6 of its melting point in kelvin at 40 C and above 0.9 at this scene's hot end, and the structure's `creep` key gives it Schubert et al.'s law for SnAgCu (ECTC 2003, fitted to Sn3.5-3.8Ag0.7Cu and applied to SAC305 as is common) in its low-stress Norton limit: `1.304e-5` per second at 1 MPa, `n = 6.41`, `Q = 54.041 kJ/mol`. With no hardening the solder carries at most its 22 MPa, so that limit understates the hyperbolic sine's rate by at most `(sinh x / x)^n` = **1.36×**, at yield. The scene steps in **0.625 s windows**, 96 of them under its 12 frames. Measured on what the body integrates — a peak is one point's, and the window moves that point's strain between plastic and creep while keeping the sum — the creep work is 9.5% off its first-order limit at 96 windows and the plastic work the run adds **42%** off its own: at 192 and 384 windows the plastic work is 4.3561e-3 and 3.9539e-3 J against the scene's 5.0607e-3, and the creep work 1.3080e-2 and 1.3421e-2 against its 1.2449e-2. The creep carries most of what the warming does to the solder: over the minute the run adds **0.00506 J** of plastic work against **0.01245 J** of creep, 0.41 of it and 0.29 at 384 windows, where without creep it added 0.01772 J of plastic work, and the solder ends at 9.7 MPa at most. The strain energy falls from 0.03997 J cold to **0.00749 J** twenty seconds in and rises 9.4% after it, 12.8% in the limit of the window; without creep it rose 24.1% from its least, 0.00865 J, every frame to the end, 0.01074 J, loading the solder the other way until it flowed in reverse. A linear body fell all the way, 8.4×, because it was stress-free only at 217 C. Steady-state creep only: no primary transient and no damage. Nor is the plastic and creep work returned as heat, and measured it need not be: the 0.0175 J done during the run, all of it put into the solder's 0.371 J/K, would warm it 0.05 K, against the 2700 J the die dissipates — 6.5 parts in a million, which is still more than this scene's conservation tolerance, so a ledger that ever books it must book it as a source. **It ran on the scene's own copies of these three until the library**, and the library's sources found them off: SAC305's yield 30 MPa against the datasheets' 22, its modulus 41 GPa where an untextured polycrystal of tin is 50.7, the die's 'yield' 7 GPa where a back-ground die breaks at 329 MPa. With the weaker solder the warming flows it more before creep relaxes it: 0.41 of the creep work where it was 0.15 |
 | `44-three-chips-on-one-cold-plate` | Three **30 W** dice in a row on one copper baseplate, half a litre a minute of water along its underside in a channel 1 mm deep, and a structure following the field. The first scene to state a `coolant`. The dice run at **63.1, 68.7 and 71.5 °C** in the order the water reaches them. Settled, the water leaves `Q/mc` = 2.587672 K warmer than it came, and the run goes there within `5e-6` K. Most of the 8.3 K between the dice is **not** the warm water: that is 1.7 K. The film is strongest at the inlet, 3909 W/m²K over the plate's length against the 1453 it would settle to, and the last die has the weakest of it. Given that same 3909 from end to end, the dice stand 0.9 K apart. See below for what more flow buys |
+| `45-three-chips-switched-on-and-off-over-water` | **Three dice on solder over one cold plate, switched together, and a life for each one's joint**: 60 W a die for 20 s and none for 20, twice, over half a litre a minute of water in a channel 0.7 mm deep. The file is half the module, cut down its mirror plane, so it states half of each. The dice reach **110.8, 118.8 and 122.2 °C** in the order the water meets them, and their solder lasts **14 407, 12 292 and 11 586 cycles**: the last die downstream fails first. The first scene whose stages switch several sources and whose `fatigue` names `joints`; one life over all the solder would be the life of none of them. The joints' creep and plastic work, put back over their volumes, are the body's own to the two sums' rounding, and each life is scene 37's law written out. Two cycles are enough for the life: the second does 4 to 5% less work than the first, and a third moves the lives by less than 0.02% more. The copper is elastic here; letting it yield moves them by 0.4% at most. Halving the window takes 2% off all three. See below for what more flow buys |
 | `26-poiseuille-in-a-cooling-channel` | Water driven down a 2 mm channel by a body force, the first scene to reach `pantometry-fluid` — the domain this workspace's own docs call the hardest to trust, because *it looks like a fluid* is the easiest wrong answer in computational physics to accept. So it is written around an exact solution, and against the **discrete** parabola rather than the continuum one: a no-slip wall imposed by reflecting the first cell makes the linear interpolation vanish there, and a parabola is not its own linear interpolation, so the settled mean is `(gh²/12v)(1 + 2/n²)` exactly. Measured `6.691655e-3` against `6.691982e-3` m/s. The tolerance is the **startup transient**, predicted rather than chosen: 4 s is 9.9 time constants of `h²/(pi² v)`, leaving `5.0e-5` of the answer, and the run is off by `4.9e-5` |
 | `27-a-cavity-ringing-at-its-own-frequency` | A 120 x 120 mm vacuum box seeded in its `(1,0,1)` mode, the first scene to reach `pantometry-em`. A resonance is a property of the box, so `f = (c/2)sqrt((l/a)^2 + (n/d)^2)` is what it is checked against: **1.766304 GHz measured against 1.766544**, off `1.4e-4` — and the bound is **Yee's own dispersion**, `(k dx)^2/24` = 1.4e-3, with the measurement required to come out *under* the continuum because a wave on this grid travels slow. The energy the audit watches is **not** `1/2 eE^2 + 1/2 uH^2`: E and H are half a step apart, so the naive sum swings 7.4% about the quantity leapfrog actually conserves, which holds to the bit across every frame. `div B` stays at 1.9e-13 — an identity of the discrete curl, not a convergence |
 | `28-an-eigenstate-that-does-not-move` | An electron in the third state of a 10 nm hard-walled well — the eleventh domain to reach a scene, and the strongest claim a solver can be given: **an eigenstate is stationary.** Energy, position expectation and norm are asserted frame by frame and none of them moves at all. Checked against the **discrete** Hamiltonian's exact eigenvalue `(2hbar^2/m dx^2) sin^2(n pi/2(N+1))`, and the gap to the continuum `n^2 pi^2 hbar^2/2mL^2` is `theta^2/3` exactly — 1.8320e-4 measured against 1.8322e-4 predicted, which is the grid being measured as the grid instead of as the physics |
@@ -377,6 +378,30 @@ Nearly twice the flow and a channel seven tenths as deep come to the same die te
 the same power, and the shallower one does it with half the water. At 1 l/min the channel's Reynolds
 number is 2376 and the build refuses it: past 2300 there is no closed form for the film.
 
+## A life — what the pump buys
+
+Scene `45` for three cycles instead of two, at other flows, on 2026-12-25. Flow and pump power are
+the whole module's, twice what the file states for its half.
+
+| l/min | dice hot, °C | life of each die's solder, cycles | to pump, mW |
+| --- | --- | --- | --- |
+| 0.3 | 119.0, 127.3, 131.0 | 12 348, 10 704, 10 119 | 2.8 |
+| 0.4 | 114.3, 122.4, 125.9 | 13 453, 11 560, 10 910 | 5.0 |
+| 0.5 | 110.8, 118.8, 122.2 | 14 406, 12 290, 11 587 | 7.8 |
+| 0.7 | 106.0, 113.7, 117.0 | 16 017, 13 513, 12 723 | 15 |
+| 0.95 | 102.0, 109.4, 112.5 | 17 682, 14 761, 13 887 | 28 |
+
+The module lasts as long as its last die. Three times the water gives that one 37% more cycles for
+ten times the pump power, and the gap between the first die and the last widens with the flow, from
+1.22 times the life to 1.27, because the entrance the first die sits over is where the extra flow
+does the most. The wall under the last die stays under 90 °C at the slowest of these, so nothing
+boils that this does not know about.
+
+**Read these against each other, not as lives.** At 0.5 l/min, halving the window takes 1.9 to 2.1%
+off all three lives and leaves their ratios within 0.3%; copper that yields adds 0.4% at most. What
+the grid is worth is not measured here. And the law's constants were fitted to an alloy near this
+solder and not to it.
+
 ## Matter — `pantometry-molecular`
 
 | Scene | What it shows |
@@ -590,7 +615,7 @@ it is not an error estimate; `--deep`'s measured order is what tells the two apa
 ## Every one of them is run by CI
 
 A scene in this repository is a claim, and one that parses and then produces nonsense is worse
-than none at all. `tests/scene.rs` runs all forty-four on every commit and asserts one number each —
+than none at all. `tests/scene.rs` runs all forty-five on every commit and asserts one number each —
 chosen to be a property of the physics rather than of the file, so it would change if the
 library broke and not merely if the scene were edited. Adding a scene without a claim fails
 the test rather than passing quietly. CI also runs the real binary on the real files, which is

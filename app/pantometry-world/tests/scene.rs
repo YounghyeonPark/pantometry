@@ -3146,6 +3146,97 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: {past:?}"
                 );
             }
+            "45-three-chips-switched-on-and-off-over-water.json" => {
+                // Three dice on solder over one cold plate, 60 W each for 20 s and none for 20,
+                // twice, and a life for each die's solder. Half the module: `y-max` is its mirror
+                // plane, so the file holds half of every die, half the watts and half the water.
+                // The first scene whose stages switch several sources and whose `fatigue` names
+                // joints.
+                let lives = world.fatigue();
+                let names: Vec<_> = lives.iter().map(|f| f.joint.as_deref()).collect();
+                assert_eq!(names, [Some("chip 1"), Some("chip 2"), Some("chip 3")]);
+                for f in &lives {
+                    println!("  {name}:\n{f}");
+                    assert_eq!((f.elements, f.cycles.len()), (18, 2), "{name}: {f}");
+                }
+                let read = |f: usize, domain: &str, label: &str| {
+                    frames[f]
+                        .readings
+                        .iter()
+                        .find(|r| r.domain == domain && r.label == label)
+                        .unwrap_or_else(|| panic!("{name}: no {domain} {label}"))
+                        .value
+                };
+                let last = frames.len() - 1;
+
+                // **All three dice switch**: 90 W for 40 s of the 80 and none for the rest, in the
+                // half this file holds.
+                let made = read(last, "module", "generated");
+                assert!((made - 3600.0).abs() < 1e-9 * 3600.0, "{name}: {made} J");
+
+                // **What the three joints read is the work the body booked.** Only the solder
+                // creeps and only the solder flows here, and all of it is under a die, so the
+                // joints' means put back over their volumes are the body's whole creep work since
+                // the run began, and its whole plastic work, which the body keeps by its own sums
+                // over every point. A joint read over another's elements, or a cycle over the
+                // wrong span, is a different number of joules. The bound is the two sums' orders:
+                // 128 windows of 54 elements at 8 points, `n e` of its total at most for each sum.
+                let volume = 18.0 * 1.5e-3 * 1.5e-3 * 1.5e-3;
+                type Work = fn(&pantometry_world::FatigueCycle) -> f64;
+                let kinds: [(&str, Work); 2] =
+                    [("creep work", |c| c.creep), ("plastic work", |c| c.plastic)];
+                for (label, of) in kinds {
+                    let joints: f64 =
+                        lives.iter().flat_map(|f| &f.cycles).map(of).sum::<f64>() * volume;
+                    let (at_start, at_end) =
+                        (read(0, "stress", label), read(last, "stress", label));
+                    let booked = at_end - at_start;
+                    println!("  {name}: the joints did {joints:e} J of {label}, the body booked {booked:e}");
+                    assert!(booked > 0.0, "{name}: no {label}");
+                    assert!(
+                        (joints - booked).abs()
+                            <= 2.0 * 128.0 * 432.0 * f64::EPSILON * (at_start + at_end),
+                        "{name}: the joints did {joints} J of {label} and the body booked {booked}"
+                    );
+                }
+
+                // **Each life is the partitioned law's at its own joint's last cycle**, written
+                // out: `W_p = 198 N_p^-0.8`, `W_c = 1.23e4 N_c^-1.4` in MJ/m3, `1/N = 1/N_p + 1/N_c`.
+                let life = |n: usize| {
+                    let c = lives[n].cycles[1];
+                    let n_p = (c.plastic * 1e-6 / 198.0f64).powf(-1.0 / 0.8);
+                    let n_c = (c.creep * 1e-6 / 1.23e4f64).powf(-1.0 / 1.4);
+                    let written = 1.0 / (1.0 / n_p + 1.0 / n_c);
+                    let got = lives[n].life().expect("two cycles of work give a life");
+                    assert!(
+                        (got - written).abs() <= 1e-12 * written,
+                        "{name}: a life of {got} where the law gives {written}"
+                    );
+                    got
+                };
+                let (one, two, three) = (life(0), life(1), life(2));
+
+                // **The die the water reaches last is the hottest and has the shortest life.** All
+                // three swing between nearly the water's temperature and their own, so a hotter
+                // die is a larger swing and more work a cycle.
+                let hot = |n: usize| read(last - 2, "module", &format!("chip {n}"));
+                let (a, b, c) = (hot(1), hot(2), hot(3));
+                println!(
+                    "  {name}: {a:.1}, {b:.1}, {c:.1} C hot; {one:.0}, {two:.0}, {three:.0} cycles"
+                );
+                assert!(a < b && b < c, "{name}: {a} {b} {c}");
+                assert!(one > two && two > three, "{name}: {one} {two} {three}");
+                // The second cycle's work is within 4.9% of the first's, measured, and a life
+                // moves by about as much; the first joint outlives the last by five times that.
+                for f in &lives {
+                    let moved = f.unsettled().expect("two cycles");
+                    assert!(moved < 0.06, "{name}: {f}");
+                    assert!(
+                        one / three - 1.0 > 2.0 * moved,
+                        "{name}: {one} against {three}"
+                    );
+                }
+            }
             "25-what-140-kelvin-does-to-the-solder.json" => {
                 // The same power module as `24`, with a body on the same grid whose stress-free
                 // strain is the block's temperature. The first scene in this format that couples
@@ -5192,7 +5283,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **101** labels the forty-four scenes emit, so a new one fails here and has to be decided
+    // **101** labels the forty-five scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -5206,7 +5297,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // iterate — under a heading that says "what moved is discretisation". It also measured the
     // residual "converging" at order **-0.77**, in a column beside four real ones.
     //
-    // The five are a residual (17, 25, 37, 38, 39, 44), a divergence a projection removes (26), a `div B` a Yee
+    // The five are a residual (17, 25, 37, 38, 39, 44, 45), a divergence a projection removes (26), a `div B` a Yee
     // grid preserves (27), a wavefunction norm (28), and a cell Reynolds number (26). Each has a
     // value the solver holds it at, so what it reads says nothing about the answer. The near
     // misses are worth naming: `invariant` (27) is the *energy* an FDTD scheme conserves — a

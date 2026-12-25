@@ -57,6 +57,10 @@ protects nothing.
 - **A fatigue life for each joint.** `fatigue` read one life over every element of a material, and
   a mean over three dice's solder is the life of none of them. `joints` names boxes, and each has
   its own mean, worst element and life. Elements of the material in no box are counted in a note.
+- **Scene 45, three chips switched on and off over water**, and what more flow buys their solder. The
+  last die in the water is the hottest and fails first, at 11 586 cycles against the first's 14 407.
+  Three times the flow gives it 37% more for ten times the pump power; `scenes/README.md` has the
+  table.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two

@@ -1,0 +1,98 @@
+{
+  "title": "three chips switched on and off over one cold plate: the last in the water fails first",
+  "schedule": "multirate",
+  "duration_s": 80.0,
+  "frames": 8,
+  "window_s": 0.625,
+  "conservation_tolerance": 1e-6,
+  "materials": {
+    "moulding compound": {
+      "name": "an epoxy moulding compound",
+      "density": 1900.0,
+      "thermal": { "conductivity": 0.9, "specific_heat": 900.0, "expansion": 1.0e-5,
+                   "emissivity": 0.9 },
+      "mechanical": { "youngs_modulus": 2.0e10, "poisson_ratio": 0.3,
+                      "yield_strength": 1.2e8 }
+    }
+  },
+  "domains": [
+    {
+      "kind": "block",
+      "name": "module",
+      "cells": [32, 5, 6],
+      "cell_mm": 1.5,
+      "initial_c": 20.0,
+      "material": "copper",
+      "regions": [
+        { "material": "alumina", "from": [0, 0, 2], "to": [32, 5, 3] },
+        { "material": "moulding compound", "from": [0, 0, 4], "to": [32, 5, 6] },
+        { "material": "sac305", "from": [3, 2, 4], "to": [9, 5, 5] },
+        { "material": "silicon", "from": [3, 2, 5], "to": [9, 5, 6] },
+        { "material": "sac305", "from": [13, 2, 4], "to": [19, 5, 5] },
+        { "material": "silicon", "from": [13, 2, 5], "to": [19, 5, 6] },
+        { "material": "sac305", "from": [23, 2, 4], "to": [29, 5, 5] },
+        { "material": "silicon", "from": [23, 2, 5], "to": [29, 5, 6] }
+      ],
+      "dissipation": [
+        { "watts": 30.0, "from": [3, 2, 5], "to": [9, 5, 6] },
+        { "watts": 30.0, "from": [13, 2, 5], "to": [19, 5, 6] },
+        { "watts": 30.0, "from": [23, 2, 5], "to": [29, 5, 6] }
+      ],
+      "coolant": [
+        { "face": "z-min", "towards": "x-max", "material": "water", "inlet_c": 20.0,
+          "flow_l_per_min": 0.25, "gap_mm": 0.7, "viscosity_mpa_s": 1.0 }
+      ]
+    },
+    {
+      "kind": "structure",
+      "name": "stress",
+      "cells": [32, 5, 6],
+      "cell_mm": 1.5,
+      "material": "copper",
+      "regions": [
+        { "material": "alumina", "from": [0, 0, 2], "to": [32, 5, 3] },
+        { "material": "moulding compound", "from": [0, 0, 4], "to": [32, 5, 6] },
+        { "material": "sac305", "from": [3, 2, 4], "to": [9, 5, 5] },
+        { "material": "silicon", "from": [3, 2, 5], "to": [9, 5, 6] },
+        { "material": "sac305", "from": [13, 2, 4], "to": [19, 5, 5] },
+        { "material": "silicon", "from": [13, 2, 5], "to": [19, 5, 6] },
+        { "material": "sac305", "from": [23, 2, 4], "to": [29, 5, 5] },
+        { "material": "silicon", "from": [23, 2, 5], "to": [29, 5, 6] }
+      ],
+      "held": [
+        { "face": "x-min", "as": "roller" },
+        { "face": "y-max", "as": "roller" },
+        { "face": "z-min", "as": "roller" }
+      ],
+      "follows": "module",
+      "reference_c": 217.0,
+      "plastic": [ { "material": "sac305", "hardening_mpa": 0.0 } ],
+      "creep": [
+        { "material": "sac305", "rate_at_1_mpa_per_s": 1.304e-5, "exponent": 6.41,
+          "activation_kj_per_mol": 54.041 }
+      ],
+      "fatigue": {
+        "material": "sac305",
+        "law": "zhang-snagcu",
+        "cycle_s": 40.0,
+        "joints": [
+          { "name": "chip 1", "from": [3, 2, 4], "to": [9, 5, 5] },
+          { "name": "chip 2", "from": [13, 2, 4], "to": [19, 5, 5] },
+          { "name": "chip 3", "from": [23, 2, 4], "to": [29, 5, 5] }
+        ]
+      }
+    }
+  ],
+  "stages": {
+    "module": [
+      { "at_s": 20.0, "watts": 0.0 },
+      { "at_s": 40.0, "watts": 90.0 },
+      { "at_s": 60.0, "watts": 0.0 }
+    ]
+  },
+  "probes": {
+    "chip 1": { "in": "module", "at_mm": [9.0, 5.25, 8.25] },
+    "chip 2": { "in": "module", "at_mm": [24.0, 5.25, 8.25] },
+    "chip 3": { "in": "module", "at_mm": [39.0, 5.25, 8.25] }
+  }
+}

@@ -4,8 +4,8 @@
 
 | what | where | why it exists |
 | --- | --- | --- |
-| `presets.rs` | `app/pantometry-world/src/` | the forty-four shipped scenes, grouped by what they are a simulation of, with each scene's text embedded |
-| 39 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 211 KiB in total and 5.4 KiB each — 216 470 bytes on 2026-12-25, with scene 44, 206 459 on 2026-12-24, with the four scenes of balls, 40 to 43, 187 361 on 2026-12-23, on a darker background, 185 929 on 2026-12-22, with four samples a pixel, 166 565 on 2026-12-12, with the material library's solder in 25 and 37, 166 639 on 2026-12-11, with scene 39's thin line cycled, 166 692 on 2026-12-10, with scene 39, 160 591 earlier that day, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
+| `presets.rs` | `app/pantometry-world/src/` | the forty-five shipped scenes, grouped by what they are a simulation of, with each scene's text embedded |
+| 40 PNG tiles | `app/pantometry-world/thumbnails/` | a picture of each scene's last frame, 240×156, 219 KiB in total and 5.5 KiB each — 224 748 bytes on 2026-12-25, with scene 45, 216 470 earlier that day, with scene 44, 206 459 on 2026-12-24, with the four scenes of balls, 40 to 43, 187 361 on 2026-12-23, on a darker background, 185 929 on 2026-12-22, with four samples a pixel, 166 565 on 2026-12-12, with the material library's solder in 25 and 37, 166 639 on 2026-12-11, with scene 39's thin line cycled, 166 692 on 2026-12-10, with scene 39, 160 591 earlier that day, with scene 38, 154 808 on 2026-12-09, with scene 37, 145 063 on 2026-12-05, with scene 36, and 137 280 on 2026-12-02, with scene 35. **Measured here rather than remembered**: this line said 282 KiB and 10.4 KiB each while the committed tiles were already a smaller size, and then 125 KiB and 4.3 KiB while they were these — 132 884 bytes, found on 2026-10-19 by a regeneration that changed no tile |
 
 ```sh
 cargo build --release --bin pantometry --manifest-path app/Cargo.toml
@@ -122,7 +122,7 @@ pixels of 37 440, which is not a margin. It is 229 now.
 
 ## One pair of tiles is the same picture, and the pair that was a real defect is gone
 
-39 tiles, **38 distinct images**: `21` and `22` draw one image between them and nothing else
+40 tiles, **39 distinct images**: `21` and `22` draw one image between them and nothing else
 collides. `20` was the third until the tiles were redrawn on 2026-12-22: its ice goes from -10 °C
 to 27 °C, and a range with zero inside it is given the diverging scale.
 

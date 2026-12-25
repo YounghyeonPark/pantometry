@@ -129,7 +129,7 @@ fn every_name_the_builder_looks_up_is_offered() {
 }
 
 /// How many references the shipped scenes state, counted by the test above.
-const REFERENCES_IN_SHIPPED_SCENES: usize = 43;
+const REFERENCES_IN_SHIPPED_SCENES: usize = 47;
 
 /// **What a shipped scene says is among what it is offered.** Every shipped scene builds, so
 /// every reference in one resolves; a menu that left its own value out would be a rule narrower
@@ -203,4 +203,4 @@ fn no_name_offered_is_refused_as_undefined() {
 
 /// The names other than the one stated that the shipped scenes are offered: how many build, and
 /// how many are refused for a reason that is not the name.
-const OTHER_NAMES_IN_SHIPPED_SCENES: (usize, usize) = (28, 32);
+const OTHER_NAMES_IN_SHIPPED_SCENES: (usize, usize) = (31, 32);
