@@ -398,9 +398,10 @@ does the most. The wall under the last die stays under 90 °C at the slowest of 
 boils that this does not know about.
 
 **Read these against each other, not as lives.** At 0.5 l/min, halving the window takes 1.9 to 2.1%
-off all three lives and leaves their ratios within 0.3%; copper that yields adds 0.4% at most. What
-the grid is worth is not measured here. And the law's constants were fitted to an alloy near this
-solder and not to it.
+off all three lives and leaves their ratios within 0.3%; copper that yields adds 0.4% at most.
+Halving the grid to 0.75 mm, over the file's two cycles, adds 0.6, 1.0 and 1.0% and leaves the
+ratios within 0.5%; that is one halving, not a limit. And the law's constants were fitted to an
+alloy near this solder and not to it.
 
 ## Matter — `pantometry-molecular`
 
