@@ -79,6 +79,14 @@ protects nothing.
 
 ### Fixed
 
+- **A body's books left out what warming it put in.** `Block::stress_free_strain` changes the energy
+  the body holds the moment it is called, and only what the solve after it let go of was counted. So
+  `work_in` read −7.8 times what a held bar stores, warmed in one step, and −0.78 in ten, where its
+  own documentation says it is the strain energy plus the plastic and the creep work; and a run whose
+  structure follows a block carried a ledger that moved by 5.6e-4 of itself, five hundred times the
+  tolerance, between the moments the audit looks. It is counted where it is stated now, and is
+  `½Eε₀²V` within 1e-9 in one step or ten. No displacement or stress was wrong. A restored body also
+  has the stress-free strain it was saved with, which it did not.
 - **Every sphere `mesh::body_spheres` made was inside out.** Its triangles were wound clockwise
   from outside while its normals pointed out, so a renderer that hides back faces showed the far
   inside of each body. The editor and the exported glTF, which draw both sides, hid it. The

@@ -439,10 +439,14 @@ fn a_strip_opened_by_its_own_shrinkage_releases_what_it_lost() {
     let g = b.energy_release_rate().expect("a G").to_si();
     assert!(g > 0.0, "a shrinking strip pulls its crack open: {g:e}");
     let (held, put) = (b.strain_energy().to_si(), b.work_in().to_si());
-    // A body with a stress-free strain holds `½ε₀ᵀDε₀` before anything is put in, so its ledger is
-    // not nothing; what growth must not do is change it.
+    // What it holds is what stating the strain and solving put in, so its ledger is nothing, to
+    // the rounding of energies its size; and growth must not change that.
     let ledger = |b: &Block| b.ledger().get("energy").expect("energy");
     let books = ledger(&b);
+    assert!(
+        books.abs() <= 1e-12 * held,
+        "its books stand at {books:e} J"
+    );
     let grew = b.grow_crack(toughness(0.5 * g), TOL);
     let moved = ledger(&b) - books;
     assert!(

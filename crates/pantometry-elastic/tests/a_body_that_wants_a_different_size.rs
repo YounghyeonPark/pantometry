@@ -10,7 +10,9 @@
 //! makes the tolerances machine epsilon rather than a judgement, and it is why a wrong factor
 //! cannot hide behind a coarse grid.
 
+use pantometry_core::conserved::quantity;
 use pantometry_core::units::{Density, Length, Pressure};
+use pantometry_core::Domain;
 use pantometry_elastic::{Block, Elastic, Face};
 
 /// Aluminium-like, with round numbers so every closed form below can be checked by hand.
@@ -283,4 +285,79 @@ fn a_block_with_no_eigenstrain_is_untouched() {
         (got / 70e9 - 1.0).abs() < 1e-9,
         "uniaxial stress over strain is E: {got:e} against 70e9"
     );
+}
+
+/// **What warming puts into a body is what the body holds, in however many steps it was warmed.**
+///
+/// A bar held along its length and warmed holds `½Eε₀²V`, and nothing else gave it that: its rollers
+/// did not move. So the work it took in is that energy, warmed at once or in ten steps. The energy
+/// a strain puts in as it is stated was not counted, only what the solve after it let go of, so
+/// this read −7.8 times what the bar holds in one step and −0.78 in ten.
+#[test]
+fn the_work_of_warming_is_what_the_body_holds() {
+    let strain = 1.7e-3;
+    let volume = (4.0 * 2e-3_f64).powi(3);
+    let closed = 0.5 * 70e9 * strain * strain * volume;
+    for steps in [1, 2, 10] {
+        let mut b = block(4);
+        for face in [Face::XLow, Face::XHigh, Face::YLow, Face::ZLow] {
+            b.roller(face);
+        }
+        for n in 1..=steps {
+            b.stress_free_strain(|_, _, _| strain * n as f64 / steps as f64);
+            // On the books before the solve too: an audit may look between the two.
+            let owed = b.ledger().get(quantity::ENERGY).expect("energy");
+            assert!(
+                owed.abs() < 1e-12 * closed,
+                "{steps}: {owed:e} J at step {n}"
+            );
+            assert!(b.solve(1e-13), "{:?}", b.refusal());
+        }
+        let (held, put) = (b.strain_energy().to_si(), b.work_in().to_si());
+        println!("  {steps} steps: holds {held:.9e} J, took in {put:.9e} J, against {closed:.9e}");
+        assert!((held / closed - 1.0).abs() < 1e-9, "{held:e} J");
+        assert!(
+            (put / closed - 1.0).abs() < 1e-9,
+            "{steps} steps: {put:e} J"
+        );
+    }
+}
+
+/// **A body free to grow takes nothing in, and its books say on what scale.** What is left of the
+/// two halves, stated and let go, is rounding. The ledger has to say it is the rounding of an
+/// energy and not an energy: judged against itself it is a change of the whole.
+#[test]
+fn a_free_body_takes_nothing_in() {
+    let mut b = block(4);
+    for face in [Face::XLow, Face::YLow, Face::ZLow] {
+        b.roller(face);
+    }
+    b.stress_free_strain(|_, _, _| 1.7e-3);
+    let stated = b.strain_energy().to_si();
+    assert!(b.solve(1e-13), "{:?}", b.refusal());
+    assert!(b.work_in().to_si().abs() < 1e-12 * stated);
+    let ledger = b.ledger();
+    let scale = ledger.scale_of(quantity::ENERGY).expect("a scale");
+    assert!(
+        scale > 0.9 * stated,
+        "a scale of {scale:e} J, of {stated:e} J stated"
+    );
+}
+
+/// **Put back, a body has the size it wanted before**, and its books close on it.
+#[test]
+fn a_restored_body_wants_what_it_wanted() {
+    let mut b = block(2);
+    b.clamp(Face::XLow);
+    b.clamp(Face::XHigh);
+    b.stress_free_strain(|_, _, _| 1.0e-3);
+    assert!(b.solve(1e-12));
+    let (held, put) = (b.strain_energy(), b.work_in());
+    b.checkpoint();
+    b.stress_free_strain(|_, _, _| 2.0e-3);
+    assert!(b.solve(1e-12));
+    b.restore();
+    assert_eq!(b.stress_free_at(1, 1, 1), 1.0e-3);
+    assert_eq!(b.strain_energy(), held);
+    assert_eq!(b.work_in(), put);
 }

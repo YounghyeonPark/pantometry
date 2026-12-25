@@ -165,6 +165,11 @@ pub struct Block {
     /// `Conductor` keeps the same pair for the same reason, with the sign the other way round —
     /// it gives energy away and this takes it in.
     received: f64,
+    /// What stating a stress-free strain changed the held energy by, at the displacement the body
+    /// had. Counted apart from `received`, which has what the solve after it let go of: a body free
+    /// to grow has the two cancel, and a ledger given only their sum has no scale to judge the
+    /// rounding by.
+    stated: f64,
     /// Stress-free strain per element — an **eigenstrain**, dimensionless and isotropic.
     ///
     /// The size the element would take if nothing were holding it. Thermal expansion is `αΔT` and
@@ -224,6 +229,10 @@ struct Saved {
     /// Saved for the reason `Solid3D::lost` is: an iterative sweep that rewinds the displacement
     /// and not the counter credits itself a solve's worth of work per retry.
     received: f64,
+    /// An input like `load`, and `stated` is what stating it was worth: put back one without the
+    /// other and the books do not close.
+    eigen: Vec<f64>,
+    stated: f64,
     /// A plastic body's history *is* its state: a retried step that kept the flow of the step it
     /// rewound would start from a strain the body never reached.
     plastic: Vec<[PlasticStrain; 8]>,
@@ -284,6 +293,7 @@ impl Block {
             value: vec![0.0; n],
             load: vec![0.0; n],
             received: 0.0,
+            stated: 0.0,
             eigen: vec![0.0; counts.0 * counts.1 * counts.2],
             yields: vec![None],
             rows: None,
@@ -966,7 +976,13 @@ impl Block {
     /// thermal stress, and it is why the load this assembles sums to **zero net force**.
     ///
     /// Replaces whatever was set before, and takes effect at the next [`solve`](Block::solve).
+    ///
+    /// The energy this puts into the body as it stands — what resists the new size is strained by
+    /// it at once — is on the books here, in [`work_in`](Block::work_in). The solve that follows
+    /// takes back what the body lets go of as it moves, so what is left is what it holds, in
+    /// however many steps it was warmed.
     pub fn stress_free_strain(&mut self, field: impl Fn(usize, usize, usize) -> f64) {
+        let before = self.strain_energy().to_si();
         let (nx, ny, nz) = self.counts;
         for k in 0..nz {
             for j in 0..ny {
@@ -975,6 +991,7 @@ impl Block {
                 }
             }
         }
+        self.stated += self.strain_energy().to_si() - before;
     }
 
     /// One element's stress-free strain, as [`stress_free_strain`](Block::stress_free_strain) set
@@ -1801,7 +1818,8 @@ impl Block {
     /// A solve at the end of a step of `dt`, which nothing but creep reads.
     fn solve_over(&mut self, tolerance: f64, max_iterations: usize, dt: f64) -> bool {
         // What a solve changes came from outside: the loads and the stress-free strain are both
-        // stated by a caller and neither crossed the bus. Counted **here** rather than in `step`,
+        // stated by a caller and neither crossed the bus. What stating the strain itself changed is
+        // counted where it is stated. Counted **here** rather than in `step`,
         // because an application that re-solves between steps — which is what a coupling to a
         // temperature field does — would otherwise move the energy without the books moving with
         // it, and the audit would stop a run that was right.
@@ -1835,7 +1853,7 @@ impl Block {
     /// slowly enough to be in equilibrium all the way — what a static solve assumes — it is the
     /// integral of the load against the displacement it moved through.
     pub fn work_in(&self) -> Energy {
-        Energy::from_si(self.received)
+        Energy::from_si(self.received + self.stated)
     }
 
     /// The initial-stress iteration [`set_yield`](Block::set_yield) describes: elastic solves with
@@ -2092,7 +2110,8 @@ impl Domain for Block {
     fn ledger(&self) -> Ledger {
         let ledger = Ledger::new()
             .with(quantity::ENERGY, self.strain_energy().to_si())
-            .with(quantity::ENERGY, -self.received);
+            .with(quantity::ENERGY, -self.received)
+            .with(quantity::ENERGY, -self.stated);
         let ledger = if self.can_flow() {
             ledger.with(quantity::ENERGY, self.dissipated)
         } else {
@@ -2144,7 +2163,12 @@ impl Domain for Block {
             out.push(Reading::new(&self.name, "free strain", peak, ""));
         }
         if peak != 0.0 || self.can_flow() || self.can_creep() || self.crack.is_some() {
-            out.push(Reading::new(&self.name, "work in", self.received, "J"));
+            out.push(Reading::new(
+                &self.name,
+                "work in",
+                self.work_in().to_si(),
+                "J",
+            ));
         }
         // A cracked body says how far it has grown and what that released, and what its front
         // would release now — where that is the quantity a toughness is compared with, which
@@ -2253,6 +2277,8 @@ impl Domain for Block {
             value: self.value.clone(),
             load: self.load.clone(),
             received: self.received,
+            eigen: self.eigen.clone(),
+            stated: self.stated,
             plastic: self.plastic.clone(),
             dissipated: self.dissipated,
             crept: self.crept.clone(),
@@ -2271,6 +2297,8 @@ impl Domain for Block {
             self.value = s.value;
             self.load = s.load;
             self.received = s.received;
+            self.eigen = s.eigen;
+            self.stated = s.stated;
             self.plastic = s.plastic;
             self.dissipated = s.dissipated;
             self.crept = s.crept;
