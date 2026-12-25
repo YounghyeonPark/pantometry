@@ -114,6 +114,27 @@ const UNITLESS: [&str; 41] = [
     "yield_strength",
 ];
 
+/// A coolant's viscosity is mPa·s. The last word of its key is `s`, and that is how it read: a
+/// viscosity of one second. No walk could have said so, since a second is a unit.
+#[test]
+fn a_viscosity_is_not_a_time() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pantometry-world/scenes");
+    let text = std::fs::read_to_string(dir.join("44-three-chips-on-one-cold-plate.json"))
+        .expect("scene 44 reads");
+    let rows = form(&text, "/domains/module/coolant/0").rows;
+    let unit = |key: &str| {
+        rows.iter()
+            .find_map(|r| match r {
+                Row::One(e) if e.label.ends_with(key) => Some((caption(&e.label), e.unit)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no row for {key}"))
+    };
+    assert_eq!(unit("viscosity_mpa_s"), ("viscosity".into(), "mPa·s"));
+    assert_eq!(unit("flow_l_per_min"), ("flow".into(), "L/min"));
+    assert_eq!(unit("gap_mm"), ("gap".into(), "mm"));
+}
+
 #[test]
 fn every_value_on_every_form_is_named_and_labelled() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pantometry-world/scenes");
@@ -177,7 +198,7 @@ fn every_value_on_every_form_is_named_and_labelled() {
     }
     // Every miss at once: one at a time is a loop of runs for what one reading can say.
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(scenes >= 43, "{scenes} scenes read");
+    assert!(scenes >= 44, "{scenes} scenes read");
     assert!(
         seen > 500,
         "only {seen} rows read: the walk missed the forms"

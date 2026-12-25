@@ -37,6 +37,7 @@ AREA = {
     "05": "optics", "10": "optics", "19": "optics",
     "11": "motors", "12": "motors", "13": "motors",
     "17": "power", "24": "power", "25": "power", "30": "power", "37": "power",
+    "44": "power",
     "04": "heat", "15": "heat", "20": "heat", "21": "heat", "22": "heat", "23": "heat", "29": "heat",
     "35": "heat", "36": "heat",
     "18": "flow", "26": "flow",
@@ -54,7 +55,7 @@ AREA = {
 # What each area is called on the screen, and one line about it. In the order they are offered.
 AREAS = [
     ("heat", "Heat in solids", "conduction, melting, a coating, a part radiating across a gap"),
-    ("power", "Power electronics", "a busbar, a power module, and what cold does to its solder"),
+    ("power", "Power electronics", "a busbar, a power module, what cold does to its solder, and three chips on water"),
     ("mechanics", "Stretched and cracked", "rubber past where Hooke's law holds, and a bond line its cure cracks"),
     ("motors", "Motors", "a winding, the steel around it, and the housing outside that"),
     ("rooms", "Rooms and sound", "standing modes in two dimensions and in three"),
@@ -69,7 +70,7 @@ AREAS = [
     ("everything", "All of it at once", "five domains, four crates, one clock and one audit"),
 ]
 
-HEADER = r"""//! The forty-three shipped scenes, offered as starting points.
+HEADER = r"""//! The forty-four shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -91,8 +92,8 @@ HEADER = r"""//! The forty-three shipped scenes, offered as starting points.
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 40 587 bytes for all forty-three as committed, measured
-//! 2026-12-23 — a working copy can hold more, since
+//! there is no disk to read a scene off. 43 057 bytes for all forty-four as committed, measured
+//! 2026-12-25 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -267,8 +268,8 @@ def strings(value):
 
 def main():
     # `--rust-only` writes `presets.rs` from the tiles already committed, for a change to the
-    # table that is not a change to any picture. Rendering all thirty-eight again for it would
-    # put thirty-seven PNGs in a diff about something else.
+    # table that is not a change to any picture. Rendering all thirty-nine again for it would
+    # put thirty-eight PNGs in a diff about something else.
     if "--rust-only" in sys.argv[1:]:
         rows = rust(set(p.stem for p in THUMBS.glob("*.png")))
         print("%d presets written from the committed tiles" % len(rows))

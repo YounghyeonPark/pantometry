@@ -1,0 +1,74 @@
+{
+  "title": "three chips on one cold plate: each is hotter than the one upstream of it",
+  "schedule": "multirate",
+  "duration_s": 40.0,
+  "frames": 8,
+  "conservation_tolerance": 1e-6,
+  "materials": {
+    "moulding compound": {
+      "name": "an epoxy moulding compound",
+      "density": 1900.0,
+      "thermal": { "conductivity": 0.9, "specific_heat": 900.0, "expansion": 1.0e-5,
+                   "emissivity": 0.9 },
+      "mechanical": { "youngs_modulus": 2.0e10, "poisson_ratio": 0.3,
+                      "yield_strength": 1.2e8 }
+    }
+  },
+  "domains": [
+    {
+      "kind": "block",
+      "name": "module",
+      "cells": [48, 14, 6],
+      "cell_mm": 1.0,
+      "initial_c": 20.0,
+      "material": "copper",
+      "regions": [
+        { "material": "alumina", "from": [0, 0, 3], "to": [48, 14, 4] },
+        { "material": "moulding compound", "from": [0, 0, 5], "to": [48, 14, 6] },
+        { "material": "silicon", "from": [4, 2, 5], "to": [14, 12, 6] },
+        { "material": "silicon", "from": [19, 2, 5], "to": [29, 12, 6] },
+        { "material": "silicon", "from": [34, 2, 5], "to": [44, 12, 6] }
+      ],
+      "contact": [
+        { "axis": "z", "at": 5, "w_per_m2_k": 580000.0, "from": [4, 2], "to": [14, 12] },
+        { "axis": "z", "at": 5, "w_per_m2_k": 580000.0, "from": [19, 2], "to": [29, 12] },
+        { "axis": "z", "at": 5, "w_per_m2_k": 580000.0, "from": [34, 2], "to": [44, 12] }
+      ],
+      "dissipation": [
+        { "watts": 30.0, "from": [4, 2, 5], "to": [14, 12, 6] },
+        { "watts": 30.0, "from": [19, 2, 5], "to": [29, 12, 6] },
+        { "watts": 30.0, "from": [34, 2, 5], "to": [44, 12, 6] }
+      ],
+      "coolant": [
+        { "face": "z-min", "towards": "x-max", "material": "water", "inlet_c": 20.0,
+          "flow_l_per_min": 0.5, "gap_mm": 1.0, "viscosity_mpa_s": 1.0 }
+      ]
+    },
+    {
+      "kind": "structure",
+      "name": "stress",
+      "cells": [48, 14, 6],
+      "cell_mm": 1.0,
+      "material": "copper",
+      "regions": [
+        { "material": "alumina", "from": [0, 0, 3], "to": [48, 14, 4] },
+        { "material": "moulding compound", "from": [0, 0, 5], "to": [48, 14, 6] },
+        { "material": "silicon", "from": [4, 2, 5], "to": [14, 12, 6] },
+        { "material": "silicon", "from": [19, 2, 5], "to": [29, 12, 6] },
+        { "material": "silicon", "from": [34, 2, 5], "to": [44, 12, 6] }
+      ],
+      "held": [
+        { "face": "x-min", "as": "roller" },
+        { "face": "y-min", "as": "roller" },
+        { "face": "z-min", "as": "roller" }
+      ],
+      "follows": "module",
+      "reference_c": 20.0
+    }
+  ],
+  "probes": {
+    "chip 1": { "in": "module", "at_mm": [9.0, 7.0, 5.5] },
+    "chip 2": { "in": "module", "at_mm": [24.0, 7.0, 5.5] },
+    "chip 3": { "in": "module", "at_mm": [39.0, 7.0, 5.5] }
+  }
+}

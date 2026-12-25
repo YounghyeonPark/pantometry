@@ -43,6 +43,12 @@ protects nothing.
   lines left out, so no area is stated. `--check` prints the film, the Reynolds number, the pressure
   drop and the pumping power it found, and the run reads `outlet <face>`. The editor adds one, and
   pointing it at another face turns the flow when it would run across that face.
+- **Scene 44, three chips on one cold plate**: 30 W dice in a row over half a litre a minute of water,
+  with the stress their warmth makes. The dice are 8.3 K apart and the water between them warms
+  1.7 K; the rest is the film weakening from the inlet. `scenes/README.md` has what more flow and a
+  shallower channel buy for the pump power they take.
+- **The editor called a coolant's viscosity a time.** `viscosity_mpa_s` ends in `_s`, so its form
+  read seconds, and `flow_l_per_min` had no unit. They are mPa·s and L/min.
 - **`pantometry_mechanics::HardSpheres`**: any number of balls in free flight under uniform
   gravity, hitting each other and flat `Wall`s with restitution and friction. It marches from hit
   to hit and solves for each one, so the step a caller picks adds no error of its own: for two

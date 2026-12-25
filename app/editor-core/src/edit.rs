@@ -120,11 +120,14 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 38] = [
+    const SUFFIXES: [(&str, &str); 40] = [
         ("m_per_s2", "m/s²"),
         ("w_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
         ("l_per_h", "L/h"),
+        // A coolant's flow, and its viscosity before `_s` can call it a time.
+        ("l_per_min", "L/min"),
+        ("mpa_s", "mPa·s"),
         ("w_per_k", "W/K"),
         ("v_per_m", "V/m"),
         ("n_per_m", "N/m"),
@@ -1186,8 +1189,8 @@ pub fn pose_of(text: &str, name: &str) -> [f64; 3] {
 /// # The first write that creates rather than replaces
 ///
 /// [`set_number`] and [`set_text`] replace the bytes of a value that already exists, which is
-/// every edit the inspector makes to a domain's own fields. A position is different: **forty-two
-/// of the forty-three shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
+/// every edit the inspector makes to a domain's own fields. A position is different: **forty-three
+/// of the forty-four shipped scenes state no `poses` at all** — it was thirty of thirty until scene 30
 /// placed two busbars — so moving anything usually means writing a key that is not in the file. Three levels of it can be missing, and each is handled where it
 /// is found: the `at_m` array, the domain's entry, or the whole `poses` object.
 ///

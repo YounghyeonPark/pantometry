@@ -14,7 +14,7 @@
 //! Rust cannot list an enum's variants, so no compiler check can prove this list is complete.
 //! What can be proved is that it agrees with a set maintained somewhere else entirely, and one
 //! exists: **every kind the format defines appears in at least one shipped scene.** Measured, not
-//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-three scenes. So the
+//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-four scenes. So the
 //! test compares the two sets **in both directions**, which is the same shape as
 //! `counts_in_prose`: a template with no scene fires one half, a twenty-fourth domain with a scene
 //! fires the other.
@@ -382,7 +382,7 @@ pub struct Entry {
 ///
 /// **Every list in the format, not only the ones a scene uses.** Twenty-three lists of objects across
 /// five kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use twenty of them; `coolant`, `infusions` and `pressed` appear in none. A test holds the shipped
+/// use twenty-one of them, and `infusions` and `pressed` appear in none. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///

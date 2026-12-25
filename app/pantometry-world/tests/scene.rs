@@ -3039,6 +3039,113 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     block.generated_power().to_si()
                 );
             }
+            "44-three-chips-on-one-cold-plate.json" => {
+                // Three 30 W dice in a row on copper, with half a litre a minute of water under
+                // them: heat made in a place, conducted, taken by a coolant that warms and whose
+                // film weakens along the way, and what that does to the parts holding it.
+                let read = |f: usize, domain: &str, label: &str| {
+                    frames[f]
+                        .readings
+                        .iter()
+                        .find(|r| r.domain == domain && r.label == label)
+                        .unwrap_or_else(|| panic!("{name}: no {domain} {label}"))
+                        .value
+                };
+                let last = frames.len() - 1;
+
+                // **The water takes what the dice make**: settled, it leaves `Q/mc` warmer than
+                // it came, whatever the film and the stack are. The run stops 8 time constants in
+                // with 1.5 mK still to come, so what is compared is where its last three frames
+                // are going. Two things cost it: what is second order in the slowest mode, a
+                // millionth of a kelvin, and the 1e-6 nothing below can see.
+                let water = pantometry::core::Substance::water();
+                let rate = water.density.to_si() * 0.5e-3 / 60.0
+                    * water.thermal.as_ref().expect("water").specific_heat.to_si();
+                let out = |f| read(f, "module", "outlet z-min") - 20.0;
+                let (a, b, c) = (out(last - 2), out(last - 1), out(last));
+                let settled = c + (c - b) * (c - b) / ((b - a) - (c - b));
+                println!("  {name}: the water leaves {c:.6} K warmer, going to {settled:.6}, against {:.6}", 90.0 / rate);
+                assert!(
+                    (settled - 90.0 / rate).abs() < 5e-6,
+                    "{name}: {settled} K against {} K",
+                    90.0 / rate
+                );
+
+                // **Each die is hotter than the one upstream, and the water's warmth is the
+                // smaller part of why.** It warms 1.7 K from under the first die to under the
+                // last, and they stand 8.3 K apart: the rest is the film, which is strongest at
+                // the inlet and has not settled anywhere on this plate.
+                let die = |n: usize| read(last, "module", &format!("chip {n}"));
+                let (one, two, three) = (die(1), die(2), die(3));
+                assert!(one < two && two < three, "{name}: {one} {two} {three}");
+                let warmed = c * 2.0 / 3.0;
+                println!("  {name}: dice at {one:.2}, {two:.2}, {three:.2} C; the water warms {warmed:.2} K between the ends");
+                assert!(
+                    three - one > 3.0 * warmed,
+                    "{name}: {} K apart with the water {warmed} K warmer",
+                    three - one
+                );
+
+                // **The body follows that field**: its largest free strain is the largest
+                // `a (T - 20)` over the cells, worked out here from the block and each cell's own
+                // material, and the body as a whole grows by less than its copper would and more
+                // than its ceramic would.
+                let block = world
+                    .simulation()
+                    .domain_as::<pantometry::thermal::Solid3D>("module")
+                    .expect("the module is a block");
+                let expansion = |n: &str| {
+                    pantometry_world::from_library(n)
+                        .or_else(|| pantometry::core::Substance::from_name(n))
+                        .and_then(|s| s.thermal)
+                        .unwrap_or_else(|| panic!("{n} has an expansion"))
+                        .expansion
+                        .to_si()
+                };
+                let (copper, alumina, silicon) = (
+                    expansion("copper"),
+                    expansion("alumina"),
+                    expansion("silicon"),
+                );
+                let (nx, ny, nz) = block.counts();
+                let (mut most, mut mean) = (0.0_f64, 0.0);
+                for k in 0..nz {
+                    for j in 0..ny {
+                        for i in 0..nx {
+                            let on_a_die = (2..12).contains(&j)
+                                && [4, 19, 34].iter().any(|d| (*d..d + 10).contains(&i));
+                            let a = match k {
+                                3 => alumina,
+                                5 if on_a_die => silicon,
+                                5 => 1.0e-5, // the moulding compound, as the file declares it
+                                _ => copper,
+                            };
+                            let above = block.temperature_at(i, j, k).to_si() - 293.15;
+                            most = most.max(a * above);
+                            mean += above / (nx * ny * nz) as f64;
+                        }
+                    }
+                }
+                let free = read(last, "stress", "free strain");
+                assert!(
+                    (free / most - 1.0).abs() < 1e-9,
+                    "{name}: {free:e} against {most:e}"
+                );
+                let grew = read(last, "stress", "strain x");
+                assert!(
+                    alumina * mean < grew && grew < copper * mean,
+                    "{name}: it grew {grew:e}, between {:e} and {:e}",
+                    alumina * mean,
+                    copper * mean
+                );
+                // And nothing in it is past what it comes back from, which is what makes the
+                // linear answer one.
+                let past = world.past_yield();
+                assert!(
+                    !past.is_empty() && past.iter().all(|(_, ratio, _)| *ratio < 1.0),
+                    "{name}: {past:?}"
+                );
+            }
             "25-what-140-kelvin-does-to-the-solder.json" => {
                 // The same power module as `24`, with a body on the same grid whose stress-free
                 // strain is the block's temperature. The first scene in this format that couples
@@ -5085,7 +5192,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **97** labels the forty-three scenes emit, so a new one fails here and has to be decided
+    // **101** labels the forty-four scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:
@@ -5099,7 +5206,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // iterate — under a heading that says "what moved is discretisation". It also measured the
     // residual "converging" at order **-0.77**, in a column beside four real ones.
     //
-    // The five are a residual (17, 25, 37, 38, 39), a divergence a projection removes (26), a `div B` a Yee
+    // The five are a residual (17, 25, 37, 38, 39, 44), a divergence a projection removes (26), a `div B` a Yee
     // grid preserves (27), a wavefunction norm (28), and a cell Reynolds number (26). Each has a
     // value the solver holds it at, so what it reads says nothing about the answer. The near
     // misses are worth naming: `invariant` (27) is the *energy* an FDTD scheme conserves — a
@@ -5190,6 +5297,9 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "blood to liver [mg/h]",
             "bond stretch [kcal/mol]",
             "bonds []",
+            "chip 1 [C]",
+            "chip 2 [C]",
+            "chip 3 [C]",
             "cleared [mg]",
             "coldest [C]",
             "crack length [m]",
@@ -5230,6 +5340,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
             "mechanical energy [J]",
             "melted [mm³]",
             "outlet temperature [C]",
+            "outlet z-min [C]",
             "peak [C]",
             "peak [Pa]",
             "peak creep strain []",
