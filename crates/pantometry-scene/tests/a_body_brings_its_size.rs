@@ -15,6 +15,8 @@ use pantometry_units::{Length, LengthVec, Time};
 struct Set {
     radii: Vec<Option<f64>>,
     t: f64,
+    /// Where the first of them starts.
+    from: [f64; 3],
 }
 
 impl Domain for Set {
@@ -47,7 +49,8 @@ impl Bodies for Set {
         self.radii.len()
     }
     fn position(&self, i: usize) -> LengthVec {
-        LengthVec::m(i as f64, 0.0, self.t)
+        let [x, y, z] = self.from;
+        LengthVec::m(x + i as f64, y, z + self.t)
     }
     fn value(&self, i: usize) -> f64 {
         i as f64
@@ -62,9 +65,15 @@ impl Bodies for Set {
 
 /// The radii and the box of a set after each of two steps of a second.
 fn drawn(radii: &[Option<f64>]) -> Vec<(Vec<f64>, [f64; 6])> {
+    drawn_from([0.0; 3], radii)
+}
+
+/// The same, of a set that starts somewhere else.
+fn drawn_from(from: [f64; 3], radii: &[Option<f64>]) -> Vec<(Vec<f64>, [f64; 6])> {
     let mut sim = Simulation::new(Schedule::Staggered).with(Set {
         radii: radii.to_vec(),
         t: 0.0,
+        from,
     });
     let placed = BTreeMap::from([("set".to_string(), Placement::default())]);
     let mut frames = Vec::new();
@@ -105,11 +114,37 @@ fn a_ball_is_inside_its_own_picture() {
 #[test]
 fn bodies_without_a_size_are_framed_as_they_were() {
     let frames = drawn(&[None, None]);
-    // Centres a metre apart, and a tenth of that to spare. `settle_framing` keeps the origin in.
+    // Centres a metre apart, and a tenth of that to spare.
     let (radii, bounds) = &frames[0];
     assert!(radii.is_empty());
     assert_eq!(bounds[0], -0.1);
     assert_eq!(bounds[3], 1.1);
+}
+
+/// **The box is where the bodies went and does not reach to the origin.** It started from a box of no
+/// size at the origin and grew, so anything that never went there was drawn small and off to one side.
+#[test]
+fn a_set_far_from_the_origin_is_framed_where_it_is() {
+    // Either side of the origin on different axes, so a box that keeps it in is wrong at both ends.
+    let far = drawn_from([1024.0, -2048.0, 4096.0], &[Some(0.25), Some(0.25)]);
+    let bounds = far[0].1;
+    // Two seconds of a metre a second up, and centres a metre apart: 1.5 by 0.5 by 0.5 in each
+    // frame with a tenth of the longest to spare, and the frames a metre apart in height. Every
+    // coordinate is within a few ulp of 4096, which is 1e-12.
+    let want = [
+        1024.0 - 0.25 - 0.15,
+        -2048.0 - 0.25 - 0.15,
+        4097.0 - 0.25 - 0.15,
+        1025.0 + 0.25 + 0.15,
+        -2048.0 + 0.25 + 0.15,
+        4098.0 + 0.25 + 0.15,
+    ];
+    for (k, (got, want)) in bounds.iter().zip(want).enumerate() {
+        assert!(
+            (got - want).abs() < 1e-11,
+            "side {k} is at {got}, not {want}"
+        );
+    }
 }
 
 #[test]

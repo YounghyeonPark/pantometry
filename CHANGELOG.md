@@ -86,6 +86,8 @@ protects nothing.
   and is the same; a break or a heap comes out in different bits.
 - **Scene 46, a green read uphill, downhill and across**: 2.433 m up and 4.103 down on a green that
   would read 3.054 m level, and Brede's correction recovers it to two parts in ten thousand.
+- **`settle_framing` no longer keeps the origin in the box**, so bodies that never go near it are
+  drawn at the size they are and in the middle.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
 - **Balls can be written in a scene.** The kind `balls` states each ball's place, velocity,
   spin, size, mass and whether it is solid or a shell, and the flat walls around them; a slope

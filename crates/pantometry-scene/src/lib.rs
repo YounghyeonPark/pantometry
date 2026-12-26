@@ -922,6 +922,10 @@ fn points(name: &str, bodies: &dyn pantometry_core::Bodies, pose: Pose) -> Panel
 /// comes back framed to *that* frame — and a body crossing the picture would look still while the
 /// picture moved. Call this once on a finished run.
 ///
+/// The box is the one the frames' own boxes fill, wherever that is. It used to reach to the origin
+/// as well, so a ball a hundred metres from it was drawn as a dot at the edge of a hundred metres of
+/// nothing.
+///
 /// Panels with a real wall are left alone: a periodic cell is a boundary condition and does not
 /// grow because a run is longer. So are [`PanelData::Paths`], whose box is measured from the
 /// geometry a caller handed over rather than from anything that moves.
@@ -938,7 +942,8 @@ pub fn settle_framing(frames: &mut [Frame]) {
         .unwrap_or_default();
 
     for name in names {
-        let mut widest = [0.0f64; 6];
+        let (lo, hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut widest = [lo, lo, lo, hi, hi, hi];
         for frame in frames.iter() {
             if let Some(Panel {
                 data: PanelData::Points { bounds, .. },
