@@ -337,6 +337,51 @@ pub struct Dump {
     pub camera: Option<(f64, f64)>,
     /// Cut the picture by this section plane — see [`viewer_core::Section::read`] for how it is written.
     pub section: Option<viewer_core::Section>,
+    /// Paint the frame reported as well, shaded pass and all, and write it here as a PPM. A pixel
+    /// is a point.
+    pub pixels: Option<String>,
+}
+
+/// Why there is no frame.
+pub enum Refused {
+    /// What was asked for could not be done.
+    Asked(String),
+    /// This machine has no OpenGL 3.3 to paint with. Not a defect in the frame, so it is told
+    /// apart: a test skips on it, or does not.
+    NoGl(String),
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused::Asked(why)
+    }
+}
+
+/// The textures every frame so far has handed over, the font's among them.
+///
+/// The frame that is painted is the last, and its letters were sent with whichever frame first used
+/// them. egui panics, in a debug build, on textures dropped without being applied: right for a
+/// window and wrong for a dump, which is only read unless `--pixels` asks.
+#[derive(Default)]
+struct Atlas(egui::TexturesDelta);
+
+impl Atlas {
+    fn keep(&mut self, frame: egui::FullOutput) {
+        self.0.append(frame.textures_delta);
+    }
+}
+
+impl Drop for Atlas {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// A picture, `[r, g, b]` a pixel with the top row first, as a PPM.
+fn write_picture(to: &str, size: [u32; 2], pixels: &[[u8; 3]]) -> Result<(), String> {
+    let mut out = format!("P6\n{} {}\n255\n", size[0], size[1]).into_bytes();
+    out.extend(pixels.iter().flatten());
+    std::fs::write(to, out).map_err(|e| format!("{to}: {e}"))
 }
 
 /// One frame of the editor's interface, as text: every string it drew and where.
@@ -344,7 +389,7 @@ pub struct Dump {
 /// The `--ui-dump` subcommand's whole body, in the pattern `--layout-at` set. `App::new` needs no
 /// window and `App::ui` needs no `eframe::Frame`, so a frame can be built, laid out and read
 /// without a display — and the shaded viewport, which does need a GPU, arrives as a
-/// `Shape::Callback` that is recorded and never run.
+/// `Shape::Callback` that is recorded, and run only when [`Dump::pixels`] asks for the picture.
 ///
 /// # Two passes, and the second is the one reported
 ///
@@ -365,7 +410,7 @@ pub struct Dump {
 /// string looked like before it could tell a refusal from a frame. `take.ps1` did not know, and
 /// would have written `the run refused: …` over a figure's caption and printed `wrote`.
 /// `--ui-dump` now prints the refusal to stderr and exits 1.
-pub fn ui_dump(asked: Dump) -> Result<String, String> {
+pub fn ui_dump(asked: Dump) -> Result<String, Refused> {
     let Dump {
         path,
         width,
@@ -386,6 +431,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         sweep,
         camera,
         section,
+        pixels,
     } = asked;
     // The same two doors the window opens by, so what this reports is what a person would see.
     let mut app = App::launch(path);
@@ -414,7 +460,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
     }
     if ran {
         if let Err(e) = app.run_here() {
-            return Err(format!("the run refused: {e}"));
+            return Err(format!("the run refused: {e}").into());
         }
     }
     if iso {
@@ -433,9 +479,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         let tree = editor_core::tree(&app.checked, app.run.as_ref().map(|v| &v.run), frame);
         if tree.find(&path).is_none() {
             let rows: Vec<&str> = tree.nodes.iter().map(|n| n.path.as_str()).collect();
-            return Err(format!(
-                "--select: no row {path} in this scene; it has {rows:?}"
-            ));
+            return Err(format!("--select: no row {path} in this scene; it has {rows:?}").into());
         }
         app.selected = Some(path);
     }
@@ -455,6 +499,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         );
     }
     let ctx = egui::Context::default();
+    let mut atlas = Atlas::default();
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -462,8 +507,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         )),
         ..Default::default()
     };
-    ctx.run_ui(input(), |ui| app.ui(ui))
-        .drop_without_applying_deltas();
+    atlas.keep(ctx.run_ui(input(), |ui| app.ui(ui)));
     // **A click, when one is asked for.** A menu's items live inside a closed menu, so a frame
     // built without input can see six menu titles and nothing under them — which made "this
     // command still has a home in a menu" a claim no test could reach. A press and a release at
@@ -483,10 +527,8 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         };
         let mut with_click = input();
         with_click.events = vec![egui::Event::PointerMoved(at), press(true), press(false)];
-        ctx.run_ui(with_click, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
-        ctx.run_ui(input(), |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(with_click, |ui| app.ui(ui)));
+        atlas.keep(ctx.run_ui(input(), |ui| app.ui(ui)));
     }
     // **A drag, frame by frame**, after the clicks and in the order given. The press lands on the
     // source; twelve moves carry it to the target, each its own frame, which is well past egui's
@@ -513,24 +555,20 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
             egui::Event::PointerMoved(from),
             button(from, true),
         ];
-        ctx.run_ui(press, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(press, |ui| app.ui(ui)));
         const STEPS: usize = 12;
         for step in 1..=STEPS {
             let at = from + (to - from) * (step as f32 / STEPS as f32);
             let mut moved = input();
             moved.events = vec![egui::Event::PointerMoved(at)];
-            ctx.run_ui(moved, |ui| app.ui(ui))
-                .drop_without_applying_deltas();
+            atlas.keep(ctx.run_ui(moved, |ui| app.ui(ui)));
         }
         let mut release = input();
         release.events = vec![egui::Event::PointerMoved(to), button(to, false)];
-        ctx.run_ui(release, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(release, |ui| app.ui(ui)));
         let mut after = input();
         after.events = vec![egui::Event::ModifiersChanged(egui::Modifiers::default())];
-        ctx.run_ui(after, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(after, |ui| app.ui(ui)));
     }
     // **A sweep a click started is waited for**, and drained the way the editor drains it, a
     // point at a time through `poll_jobs`. `App::ui` does not poll — `logic` does, on a window's
@@ -545,15 +583,12 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
     {
         app.poll_jobs();
         if std::time::Instant::now() > deadline {
-            return Err(String::from(
-                "the sweep a click started had not ended after 300 s",
-            ));
+            return Err(String::from("the sweep a click started had not ended after 300 s").into());
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     if !app.sweeping.points.is_empty() {
-        ctx.run_ui(input(), |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(input(), |ui| app.ui(ui)));
     }
     if let Some((x, y)) = hover {
         let mut over = input();
@@ -566,26 +601,20 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
         if !click.is_empty() {
             over.time = Some(ctx.input(|i| i.time) + 0.5);
         }
-        ctx.run_ui(over, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(over, |ui| app.ui(ui)));
         // **And held there**, past egui's tooltip delay. Every frame here is a sixtieth of a second
         // after the last, so a hover was half a second short of any tooltip, and what a form's
         // label says on hover — the key as the file spells it — was a claim no dump could read.
         let mut held = input();
         held.time = Some(ctx.input(|i| i.time) + 1.0);
-        ctx.run_ui(held, |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(held, |ui| app.ui(ui)));
     }
     if run_after {
         if let Err(e) = app.run_here() {
-            return Err(format!("the run refused: {e}"));
+            return Err(format!("the run refused: {e}").into());
         }
-        ctx.run_ui(input(), |ui| app.ui(ui))
-            .drop_without_applying_deltas();
+        atlas.keep(ctx.run_ui(input(), |ui| app.ui(ui)));
     }
-    // **No GPU to hand the font atlas to**, so every frame's texture deltas are dropped on
-    // purpose: egui 0.36 panics, in a debug build, on a `FullOutput` whose deltas nobody applied,
-    // which is the right default for a window and the wrong one for a frame that is only read.
     let out = ctx.run_ui(input(), |ui| app.ui(ui));
 
     let mut texts: Vec<Drawn> = Vec::new();
@@ -598,7 +627,19 @@ pub fn ui_dump(asked: Dump) -> Result<String, String> {
             &mut callbacks,
         );
     }
-    out.drop_without_applying_deltas();
+    let egui::FullOutput {
+        shapes,
+        textures_delta,
+        ..
+    } = out;
+    atlas.0.append(textures_delta);
+    if let Some(to) = pixels {
+        let size = [width.round() as u32, height.round() as u32];
+        let events = crate::offscreen::events().map_err(Refused::NoGl)?;
+        let screen = crate::offscreen::Offscreen::new(&events, size).map_err(Refused::NoGl)?;
+        let picture = app.painted(&ctx, shapes, &mut atlas.0, &screen)?;
+        write_picture(&to, size, &picture)?;
+    }
     // Reading order: down the screen, then across. A dump a person can scan and a test can index.
     texts.sort_by(|a: &Drawn, b| {
         (a.at.top() as i32)
@@ -1654,6 +1695,30 @@ impl App {
         });
     }
 
+    /// A frame as the window would show it, painted where nobody sees it.
+    ///
+    /// egui's own painter, over the clear colour eframe uses, with the shaded pass run from its
+    /// callback in its place among the shapes: what a window does, less the window.
+    fn painted(
+        &mut self,
+        ctx: &egui::Context,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        textures: &mut egui::TexturesDelta,
+        screen: &crate::offscreen::Offscreen,
+    ) -> Result<Vec<[u8; 3]>, String> {
+        let clear = eframe::App::clear_color(self, &ctx.global_style().visuals);
+        crate::offscreen::paint_frame(ctx, shapes, textures, screen, clear)?;
+        let picture = screen.pixels()?;
+        if let Ok(gpu) = self.gpu.lock() {
+            gpu.destroy(&screen.gl);
+            // The pass gives up quietly, because a window has a flat view to fall back to.
+            if let Some(why) = &gpu.error {
+                return Err(format!("the shaded pass drew nothing: {why}"));
+            }
+        }
+        Ok(picture)
+    }
+
     /// Run the scene on this thread and install the result, for `--ui-dump --ran`.
     ///
     /// **The colour bar, the readings, the transport, the probe and the isosurface strip do not
@@ -1992,8 +2057,8 @@ impl App {
     ///
     /// Split out of [`eframe::App::ui`] so a frame can be built **without a window**. The
     /// `eframe::Frame` argument was already unused — it is `_frame` — so nothing here ever needed
-    /// eframe, and the shaded viewport is a `PaintCallback` that a headless run records and never
-    /// executes, so no GL context is needed either.
+    /// eframe, and the shaded viewport is a `PaintCallback` that a headless run records and only
+    /// `--pixels` executes, so no GL context is needed either.
     ///
     /// That is what `--ui-dump` runs. Before it existed the editor could not be looked at except
     /// by opening it, which is the same position the HTML report was in before `tools/report-check`
@@ -7877,5 +7942,171 @@ mod tests {
         let opens =
             editor_core::sweep::moving(&app.sweeping.points, &cols).map(|k| cols[k].label.clone());
         assert_eq!(opens.as_deref(), Some("<x>"));
+    }
+
+    /// A shipped scene run for one frame, and the window it is seen in painted twice: as it is, and
+    /// with the shaded pass left out. With them, the surfaces as the labels' own projection places
+    /// them, and the viewport.
+    struct Seen {
+        size: [usize; 2],
+        with: Vec<[u8; 3]>,
+        without: Vec<[u8; 3]>,
+        cover: Vec<[egui::Pos2; 3]>,
+        view: egui::Rect,
+    }
+
+    fn seen(screen: &crate::offscreen::Offscreen, scene: &str, seconds: f64) -> Seen {
+        let path = format!(
+            "{}/../pantometry-world/scenes/{scene}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).expect("a shipped scene");
+        let mut app = App::new(Some(path));
+        // What is drawn is where the surfaces are, which a shorter run does not move for a block.
+        let mut scene: serde_json::Value = serde_json::from_str(&text).expect("a scene");
+        scene["duration_s"] = seconds.into();
+        scene["frames"] = 1.into();
+        app.text = scene.to_string();
+        app.run_here().expect("the scene runs");
+        app.dumping = true;
+        let [w, h] = screen.size();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w as f32, h as f32),
+            )),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::default();
+        atlas.keep(ctx.run_ui(input(), |ui| app.ui(ui)));
+        let egui::FullOutput {
+            shapes,
+            textures_delta,
+            ..
+        } = ctx.run_ui(input(), |ui| app.ui(ui));
+        atlas.0.append(textures_delta);
+        // The surfaces alone: a wire is a pixel wide and has no inside to hold.
+        app.gpu.lock().expect("the pass").pending_lines = None;
+        let bare: Vec<_> = shapes
+            .iter()
+            .filter(|s| !matches!(s.shape, egui::Shape::Callback(_)))
+            .cloned()
+            .collect();
+        assert_eq!(shapes.len(), bare.len() + 1, "one callback in the frame");
+        let mut again = Atlas(atlas.0.clone());
+        let Ok(without) = app.painted(&ctx, bare, &mut again.0, screen) else {
+            panic!("the frame without the pass does not paint");
+        };
+        let Ok(with) = app.painted(&ctx, shapes, &mut atlas.0, screen) else {
+            panic!("the frame does not paint");
+        };
+        Seen {
+            size: [w as usize, h as usize],
+            with,
+            without,
+            cover: app.cover.clone(),
+            view: app.view_rect.expect("a viewport"),
+        }
+    }
+
+    /// **The surfaces are where the labels say they are, to the pixel, and the frame around them is
+    /// left as it was.**
+    ///
+    /// The labels, the picking and the handles project on the CPU in `f64`; the picture is a matrix
+    /// on the GPU in `f32`, then a viewport rect turned upside down for OpenGL. Nothing compared
+    /// the two on a screen. The pass is also run in the middle of egui's painting, so state it does
+    /// not put back spoils what egui paints next.
+    fn surfaces_are_where_they_are_said_to_be(s: &Seen, least: usize) {
+        let [w, h] = s.size;
+        // Inside a triangle by the sign of three areas, at a pixel's centre.
+        let mut covered = vec![false; w * h];
+        for t in &s.cover {
+            let side = |a: egui::Pos2, b: egui::Pos2, x: f32, y: f32| {
+                (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+            };
+            let r = egui::Rect::from_points(t);
+            let clamp = |v: f32, most: usize| (v.max(0.0) as usize).min(most);
+            for y in clamp(r.top(), h)..clamp(r.bottom() + 1.0, h) {
+                for x in clamp(r.left(), w)..clamp(r.right() + 1.0, w) {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let of = [
+                        side(t[0], t[1], px, py),
+                        side(t[1], t[2], px, py),
+                        side(t[2], t[0], px, py),
+                    ];
+                    if of.iter().all(|v| *v >= 0.0) || of.iter().all(|v| *v <= 0.0) {
+                        covered[y * w + x] = true;
+                    }
+                }
+            }
+        }
+        // The viewport with nothing in it, which is the colour most of it is without the pass.
+        let mut colours = std::collections::BTreeMap::new();
+        let inside =
+            |x: usize, y: usize| s.view.contains(egui::pos2(x as f32 + 0.5, y as f32 + 0.5));
+        for y in 0..h {
+            for x in 0..w {
+                if inside(x, y) {
+                    *colours.entry(s.without[y * w + x]).or_insert(0usize) += 1;
+                }
+            }
+        }
+        let empty = *colours
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .expect("a viewport")
+            .0;
+
+        let near = |x: usize, y: usize| {
+            (y.saturating_sub(1)..(y + 2).min(h))
+                .flat_map(move |j| (x.saturating_sub(1)..(x + 2).min(w)).map(move |i| (i, j)))
+        };
+        let (mut solid, mut astray, mut missing, mut spoiled) = (0, 0, 0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let drawn = s.with[i] != s.without[i];
+                if !inside(x, y) {
+                    spoiled += usize::from(drawn);
+                    continue;
+                }
+                // A pixel each way is the edge: a sample inside a pixel whose centre is not.
+                if drawn && !near(x, y).any(|(i, j)| covered[j * w + i]) {
+                    astray += 1;
+                }
+                // Where a label or the colour bar is over the model there is nothing to see.
+                if s.without[i] == empty && near(x, y).all(|(i, j)| covered[j * w + i]) {
+                    solid += 1;
+                    missing += usize::from(!drawn);
+                }
+            }
+        }
+        assert!(solid > least, "only {solid} pixels are inside a surface");
+        assert_eq!(
+            missing, 0,
+            "of {solid} pixels inside a surface, nothing is drawn there"
+        );
+        assert_eq!(astray, 0, "pixels drawn with no surface over them");
+        assert_eq!(
+            spoiled, 0,
+            "pixels outside the viewport that the pass changed"
+        );
+    }
+
+    #[test]
+    fn a_bracket_is_drawn_where_its_labels_say() {
+        crate::offscreen::testing::on_a_screen([1100, 720], |screen| {
+            let s = seen(screen, "29-a-designed-bracket-becomes-cells.json", 0.5);
+            surfaces_are_where_they_are_said_to_be(&s, 3000);
+        });
+    }
+
+    #[test]
+    fn balls_are_drawn_where_their_labels_say() {
+        crate::offscreen::testing::on_a_screen([1100, 720], |screen| {
+            let s = seen(screen, "40-two-balls-in-two-balls-out.json", 0.05);
+            surfaces_are_where_they_are_said_to_be(&s, 100);
+        });
     }
 }

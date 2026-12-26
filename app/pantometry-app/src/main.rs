@@ -37,6 +37,7 @@ mod cli;
 mod edit;
 mod export;
 mod glyphs;
+mod offscreen;
 mod render;
 mod results;
 mod start;
@@ -120,9 +121,14 @@ fn main() {
                     print!("{frame}");
                     0
                 }
-                Err(refused) => {
-                    eprintln!("{refused}");
+                Err(edit::Refused::Asked(why)) => {
+                    eprintln!("{why}");
                     1
+                }
+                // The code `view --snapshot` gives for a machine with no adapter.
+                Err(edit::Refused::NoGl(why)) => {
+                    eprintln!("--pixels: {why}");
+                    3
                 }
             },
         },
@@ -138,7 +144,7 @@ const DUMP_USAGE: &str = concat!(
     " [--open AREA] [--custom] [--click X,Y]... [--drag X0,Y0,X1,Y1]... [--ran] [--iso]",
     " [--solo] [--run-after-clicks] [--source] [--select PATH] [--results TAB]",
     " [--shift-drag X0,Y0,X1,Y1]... [--hover X,Y] [--sweep NAME=VALUES] [--camera AZ,EL]",
-    " [--section [-]AXIS,MM]"
+    " [--section [-]AXIS,MM] [--pixels OUT.ppm]"
 );
 
 /// **`--ui-dump`'s arguments, every one accounted for.**
@@ -179,6 +185,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
         sweep: None,
         camera: None,
         section: None,
+        pixels: None,
     };
     // A flag that sets one value is refused the second time, rather than one of the two winning.
     let mut once: Vec<&str> = Vec::new();
@@ -197,6 +204,7 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
                 | "--sweep"
                 | "--camera"
                 | "--section"
+                | "--pixels"
         ) {
             if once.contains(&a) {
                 return Err(format!("{a} was given twice"));
@@ -405,6 +413,20 @@ fn dump_args(rest: &[String]) -> Result<edit::Dump, String> {
                     ));
                 };
                 asked.section = Some(s);
+                took = 2;
+            }
+            // **The frame's pixels, as well as its text**: painted by egui's own painter with the
+            // shaded pass run, which every other door here records and never executes.
+            "--pixels" => {
+                match said.filter(|p| p.ends_with(".ppm")) {
+                    Some(p) => asked.pixels = Some(p.to_string()),
+                    None => {
+                        return Err(format!(
+                            "--pixels takes a .ppm file to write; got {}",
+                            said.unwrap_or("nothing")
+                        ))
+                    }
+                }
                 took = 2;
             }
             _ if i == 0 && !a.starts_with('-') => asked.path = Some(a.to_string()),

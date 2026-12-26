@@ -2082,6 +2082,8 @@ dependencies = [
  "editor-core",
  "eframe",
  "glam",
+ "glutin",
+ "glutin-winit",
  "image",
  "pantometry",
  "pantometry-gpu",

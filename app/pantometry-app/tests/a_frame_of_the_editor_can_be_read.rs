@@ -9,8 +9,8 @@
 //!
 //! `--ui-dump` builds one frame from an `egui::Context` alone and reports every string it drew and
 //! where. `eframe::App::ui`'s `Frame` argument is unused, as `App::update`'s was before egui 0.34, so nothing here ever needed
-//! eframe; the shaded viewport is a `PaintCallback`, which a headless run records and never
-//! executes, so no GPU is needed either.
+//! eframe; the shaded viewport is a `PaintCallback`, which is recorded here and not executed, so no
+//! GPU is needed either. What executing it draws is `a_frame_is_painted_without_a_window`'s.
 //!
 //! # Text and rects, not pixels
 //!

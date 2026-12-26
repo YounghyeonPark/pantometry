@@ -736,3 +736,432 @@ fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
     // The result borrows `v`, so it cannot outlive it, and the length is exact.
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
+
+/// **What comes out of the pass, against what a page of arithmetic says.** Every test before these
+/// held what was handed to it: the numbers in a batch, the matrix, the counts.
+///
+/// Each shape is stated in clip space, `u_clip` being the identity, so a corner at `x` is at pixel
+/// `(x + 1) / 2` of the viewport and nothing of this program's says where it lands.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::offscreen::testing::on_a_screen;
+    use crate::offscreen::Offscreen;
+
+    const SCREEN: [u32; 2] = [200, 160];
+    /// The viewport: off the corner of the screen, 64 pixels to a unit across and 48 up.
+    const VIEW: [i32; 4] = [30, 20, 128, 96];
+    const AS_IT_IS: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    const UNCUT: [f32; 4] = viewer_core::Section::NONE;
+    /// What is on the screen before the pass: a fifth of full, which is a whole number of bytes.
+    const BEHIND: [u8; 3] = [51, 51, 51];
+    const RED: [f32; 3] = [0.633, 0.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 0.633];
+    /// `0.633` seen face on. The key light is `(-0.35, 0.55, 1)` and the fill `(0.6, -0.4, 0.4)`, so
+    /// `0.30 + 0.62 * 0.8377 + 0.22 * 0.4851 = 0.9261`, and `0.5862 ^ (1 / 2.2)` of 255 is 200.04.
+    ///
+    /// Near a whole byte on purpose. This was 0.8, which comes to 222.50: one driver rounds that
+    /// down and another up, and six of these failed on the second with nothing wrong.
+    const LIT: u8 = 200;
+    const UP: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// A rectangle at depth `z`, nearer being less, wound anticlockwise.
+    fn slab(b: &mut Batch, x: [f32; 2], y: [f32; 2], z: f32, normal: [f32; 3], colour: [f32; 3]) {
+        let n = b.vertices();
+        for (i, j) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+            b.push([x[i], y[j], z], normal, colour);
+        }
+        b.indices.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+    }
+
+    fn line(b: &mut Batch, from: [f32; 3], to: [f32; 3], colour: [f32; 3]) {
+        let n = b.vertices();
+        for p in [from, to] {
+            b.push(p, [0.0; 3], colour);
+        }
+        b.indices.extend([n, n + 1]);
+    }
+
+    /// The pixels of the whole screen, looked up from the bottom left as OpenGL counts them.
+    struct Picture(Vec<[u8; 3]>);
+
+    impl Picture {
+        fn at(&self, x: i32, y: i32) -> [u8; 3] {
+            let [w, h] = SCREEN.map(|n| n as i32);
+            self.0[((h - 1 - y) * w + x) as usize]
+        }
+        /// How many pixels of the rectangle are exactly this.
+        fn count(&self, [x, y, w, h]: [i32; 4], what: [u8; 3]) -> usize {
+            (y..y + h)
+                .flat_map(|j| (x..x + w).map(move |i| (i, j)))
+                .filter(|(i, j)| self.at(*i, *j) == what)
+                .count()
+        }
+        /// How many pixels anywhere are exactly this.
+        fn all(&self, what: [u8; 3]) -> usize {
+            self.count([0, 0, SCREEN[0] as i32, SCREEN[1] as i32], what)
+        }
+    }
+
+    const EVERY: usize = (SCREEN[0] * SCREEN[1]) as usize;
+
+    /// The pass, over a screen cleared to `BEHIND`.
+    fn drawn(
+        screen: &Offscreen,
+        pass: &mut Shared,
+        solid: Batch,
+        lines: Batch,
+        plane: [f32; 4],
+        view: [i32; 4],
+    ) -> Picture {
+        drawn_over(screen, pass, solid, lines, plane, view, BEHIND)
+    }
+
+    fn drawn_over(
+        screen: &Offscreen,
+        pass: &mut Shared,
+        solid: Batch,
+        lines: Batch,
+        plane: [f32; 4],
+        view: [i32; 4],
+        behind: [u8; 3],
+    ) -> Picture {
+        let gl = &screen.gl;
+        let [r, g, b] = behind.map(|c| f32::from(c) / 255.0);
+        let onto = no_depth(gl);
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(onto));
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(r, g, b, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        pass.pending_solid = Some(solid);
+        pass.pending_lines = Some(lines);
+        pass.paint(gl, Some(onto), &AS_IT_IS, plane, view);
+        let seen = screen.pixels_of(Some(onto));
+        unsafe { gl.delete_framebuffer(onto) };
+        Picture(seen.expect("the pass leaves OpenGL no error"))
+    }
+
+    /// A framebuffer the size of the screen with **no depth buffer**, as the editor's window may
+    /// have none.
+    ///
+    /// Made here because it cannot be asked for: eframe asks for zero bits, a driver answers with
+    /// what it has, and the one this was written on has no format without 16 or more. So the window
+    /// itself hides a pass that leans on it.
+    fn no_depth(gl: &glow::Context) -> glow::Framebuffer {
+        unsafe {
+            let onto = gl.create_framebuffer().expect("a framebuffer");
+            let colour = gl.create_renderbuffer().expect("a renderbuffer");
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(colour));
+            let [w, h] = SCREEN.map(|n| n as i32);
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, w, h);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(onto));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(colour),
+            );
+            assert!(!has_depth(gl, Some(onto)));
+            onto
+        }
+    }
+
+    /// Red in front of blue, the red one put in first or last.
+    fn two(red_first: bool) -> Batch {
+        let mut b = Batch::new();
+        for red in [red_first, !red_first] {
+            if red {
+                slab(&mut b, [-0.5, 0.5], [-0.5, 0.5], -0.5, UP, RED);
+            } else {
+                slab(&mut b, [-0.75, 0.75], [-0.75, 0.75], 0.5, UP, BLUE);
+            }
+        }
+        b
+    }
+
+    /// **The nearer face is the one seen, whichever was drawn first.** The pass tested against the
+    /// window's depth buffer and the window had none, so the last triangle drawn was the one seen:
+    /// the back edges of a box over its front. What is drawn on here has none either.
+    #[test]
+    fn a_nearer_face_hides_a_farther_one() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            for red_first in [true, false] {
+                let p = drawn(screen, &mut pass, two(red_first), Batch::new(), UNCUT, VIEW);
+                // 64 by 48 pixels of red inside 96 by 72 of blue, the edges on pixel boundaries.
+                assert_eq!(p.all([LIT, 0, 0]), 64 * 48, "red first: {red_first}");
+                assert_eq!(p.all([0, 0, LIT]), 96 * 72 - 64 * 48);
+                assert_eq!(p.all(BEHIND), EVERY - 96 * 72, "nothing else is touched");
+                assert_eq!(p.at(94, 68), [LIT, 0, 0], "and red is in the middle");
+            }
+            assert_eq!(pass.drawn, (4, 0, 2));
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// The section plane cuts a face where it stands, and a line with it.
+    #[test]
+    fn a_section_cuts_at_its_plane() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut wire = Batch::new();
+            line(
+                &mut wire,
+                [-1.0, 0.76, -0.9],
+                [1.0, 0.76, -0.9],
+                [0.0, 1.0, 0.0],
+            );
+            // What is past `x = 0.25` is cut: 80 pixels of the viewport's 128 are kept.
+            let cut = [1.0, 0.0, 0.0, 0.25];
+            let p = drawn(screen, &mut pass, two(true), wire, cut, VIEW);
+            assert_eq!(p.all([LIT, 0, 0]), (80 - 32) * 48);
+            assert_eq!(p.all([0, 0, LIT]), (80 - 16) * 72 - (80 - 32) * 48);
+            let beyond = [
+                VIEW[0] + 80,
+                0,
+                SCREEN[0] as i32 - VIEW[0] - 80,
+                SCREEN[1] as i32,
+            ];
+            assert_eq!(
+                p.count(beyond, BEHIND),
+                (beyond[2] * beyond[3]) as usize,
+                "nothing past the plane, the line included"
+            );
+            let green = (0..SCREEN[1] as i32)
+                .filter(|y| p.at(VIEW[0] + 40, *y)[1] > 100)
+                .count();
+            assert!(green >= 1, "the line is drawn on the side that is kept");
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// **An edge between pixels is a quarter, a half or three quarters of one**, and the shape's
+    /// area is what its corners say.
+    #[test]
+    fn a_slanted_edge_is_drawn_smooth() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut b = Batch::new();
+            for p in [[-0.8, -0.8, 0.0], [0.8, -0.8, 0.0], [-0.6, 0.7, 0.0]] {
+                b.push(p, UP, RED);
+            }
+            b.indices.extend([0, 1, 2]);
+            let p = drawn(screen, &mut pass, b, Batch::new(), UNCUT, VIEW);
+            let (mut area, mut part) = (0.0, 0);
+            let mut quarters = [0usize; 5];
+            for [r, _, _] in &p.0 {
+                let share = (f64::from(*r) - 51.0) / (f64::from(LIT) - 51.0);
+                // Four samples, so a pixel is a whole number of quarters, to a byte of 149.
+                assert!(
+                    ((share * 4.0).round() - share * 4.0).abs() < 4.0 / 149.0,
+                    "{share} of a pixel is no number of quarters"
+                );
+                quarters[(share * 4.0).round() as usize] += 1;
+                area += share;
+                part += usize::from(share > 0.1 && share < 0.9);
+            }
+            // One of the three missing is a pass with fewer samples than four.
+            assert!(
+                quarters.iter().all(|n| *n > 0),
+                "quarters seen: {quarters:?}"
+            );
+            // Two slanted edges, 72 pixels tall each, and more than one pixel of most rows.
+            assert!(part > 144, "only {part} pixels are part covered");
+            // Half of 1.6 by 1.5, at 64 by 48 pixels. A sample standing for a quarter of a pixel is
+            // the resolution, so a quarter for each pixel the edge goes through is the most it can
+            // be out.
+            let want = 0.5 * 1.6 * 1.5 * 64.0 * 48.0;
+            let most = part as f64 / 4.0;
+            assert!((area - want).abs() < most, "{area} pixels, not {want}");
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// **An edge is a mix of the shape and what is behind it, and of nothing else.** Over a
+    /// background of its own colour a shape is invisible, slanted edges and all; blended as though
+    /// its colour had not been multiplied by its cover, or over black, it has an outline.
+    #[test]
+    fn an_edge_has_no_fringe() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut b = Batch::new();
+            for p in [[-0.8, -0.8, 0.0], [0.8, -0.8, 0.0], [-0.6, 0.7, 0.0]] {
+                b.push(p, UP, RED);
+            }
+            b.indices.extend([0, 1, 2]);
+            let same = [LIT, 0, 0];
+            let p = drawn_over(screen, &mut pass, b, Batch::new(), UNCUT, VIEW, same);
+            // One byte for each of the two roundings: the average's and the blend's.
+            let worst = p.0.iter().map(|[r, _, _]| r.abs_diff(LIT)).max();
+            assert!(
+                worst <= Some(2),
+                "an outline {worst:?} bytes from the shape"
+            );
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// A line is hidden by a face in front of it and drawn over one behind it, in its own colour:
+    /// lines are not lit.
+    #[test]
+    fn a_line_is_hidden_by_what_is_in_front_of_it() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut face = Batch::new();
+            slab(&mut face, [-0.5, 0.5], [-0.5, 0.5], 0.0, UP, RED);
+            let mut wires = Batch::new();
+            // Through the middle of a row of pixels: 58 and 77 up the viewport's 96.
+            let row = |k: f32| (k + 0.5) / 48.0 - 1.0;
+            line(
+                &mut wires,
+                [-1.0, row(58.0), -0.5],
+                [1.0, row(58.0), -0.5],
+                [0.0, 1.0, 0.0],
+            );
+            line(
+                &mut wires,
+                [-1.0, row(37.0), 0.5],
+                [1.0, row(37.0), 0.5],
+                [0.0, 1.0, 0.0],
+            );
+            let p = drawn(screen, &mut pass, face, wires, UNCUT, VIEW);
+            let (beside, over) = (VIEW[0] + 8, VIEW[0] + 64);
+            let front = VIEW[1] + 58;
+            let back = VIEW[1] + 37;
+            assert_eq!(
+                p.at(beside, front),
+                [0, 255, 0],
+                "unlit, so it is the colour given"
+            );
+            assert_eq!(p.at(over, front), [0, 255, 0], "in front of the face");
+            assert_eq!(p.at(beside, back), [0, 255, 0], "past the end of the face");
+            assert_eq!(p.at(over, back), [LIT, 0, 0], "behind the face");
+            assert_eq!(pass.drawn, (2, 2, 1));
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// **A face seen from inside is lit as one that faces the reader.** A slice through a solid
+    /// shows the backs of its far side, and unlit they are black, which reads as a hole.
+    #[test]
+    fn the_back_of_a_face_is_lit_too() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut b = Batch::new();
+            // Turned about: wound the other way, with its normal pointing away.
+            slab(&mut b, [0.5, -0.5], [-0.5, 0.5], 0.0, [0.0, 0.0, -1.0], RED);
+            let p = drawn(screen, &mut pass, b, Batch::new(), UNCUT, VIEW);
+            assert_eq!(p.all([LIT, 0, 0]), 64 * 48);
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// The viewport takes a new size, and what was drawn last is gone from it.
+    #[test]
+    fn a_view_of_a_new_size_is_filled() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let whole = |colour| {
+                let mut b = Batch::new();
+                slab(&mut b, [-1.0, 1.0], [-1.0, 1.0], 0.0, UP, colour);
+                b
+            };
+            let small = [100, 90, 20, 30];
+            for (view, colour, seen) in [
+                (VIEW, RED, [LIT, 0, 0]),
+                (small, BLUE, [0, 0, LIT]),
+                ([0, 0, 200, 160], RED, [LIT, 0, 0]),
+            ] {
+                let p = drawn(screen, &mut pass, whole(colour), Batch::new(), UNCUT, view);
+                let area = (view[2] * view[3]) as usize;
+                assert_eq!(p.count(view, seen), area, "{view:?} is filled");
+                assert_eq!(p.all(BEHIND), EVERY - area, "and nothing beside it");
+            }
+            // The size it was, so what was drawn last is still there to be cleared.
+            let last = [0, 0, 200, 160];
+            let nothing = Batch::new;
+            let p = drawn(screen, &mut pass, nothing(), nothing(), UNCUT, last);
+            assert_eq!(p.all(BEHIND), EVERY, "nothing to draw draws nothing");
+            assert_eq!(pass.drawn, (0, 0, 4));
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// The same picture twice is the same bytes.
+    #[test]
+    fn a_picture_is_drawn_the_same_twice() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let mut once = || drawn(screen, &mut pass, two(true), Batch::new(), UNCUT, VIEW).0;
+            assert!(once() == once());
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// A view one pixel wider than the driver will smooth, which is how a driver's refusal is had
+    /// from one that does not refuse.
+    fn too_wide(gl: &glow::Context) -> [i32; 4] {
+        let most = unsafe { gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE) };
+        [0, 0, most + 1, SCREEN[1] as i32]
+    }
+
+    fn refused(screen: &Offscreen, pass: &mut Shared, onto: Option<glow::Framebuffer>) -> Picture {
+        let gl = &screen.gl;
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, onto);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(0.2, 0.2, 0.2, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        let mut b = Batch::new();
+        slab(&mut b, [-1.0, 1.0], [-1.0, 1.0], -0.5, UP, RED);
+        slab(&mut b, [-1.0, 1.0], [-1.0, 1.0], 0.5, UP, BLUE);
+        pass.pending_solid = Some(b);
+        pass.pending_lines = Some(Batch::new());
+        pass.paint(gl, onto, &AS_IT_IS, UNCUT, too_wide(gl));
+        // The refusal itself, which is OpenGL's to report and this test's doing.
+        while unsafe { gl.get_error() } != glow::NO_ERROR {}
+        Picture(screen.pixels_of(onto).expect("no error but the refusal"))
+    }
+
+    /// **A driver that will not smooth still draws, with the near face in front**, against the
+    /// window's own depth buffer.
+    #[test]
+    fn a_driver_that_will_not_smooth_still_draws() {
+        on_a_screen(SCREEN, |screen| {
+            assert!(
+                has_depth(&screen.gl, None),
+                "this screen was to have a depth buffer"
+            );
+            let mut pass = Shared::default();
+            let p = refused(screen, &mut pass, None);
+            assert!(
+                pass.unsampled && pass.samples.is_none(),
+                "the driver did not refuse"
+            );
+            assert_eq!(pass.error, None);
+            assert_eq!(p.all([LIT, 0, 0]), EVERY);
+            pass.destroy(&screen.gl);
+        });
+    }
+
+    /// **And on a window with no depth buffer it says so and draws nothing**, rather than drawing
+    /// the far side of a solid over the near one.
+    #[test]
+    fn a_window_with_no_depth_buffer_is_told() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let p = refused(screen, &mut pass, Some(no_depth(&screen.gl)));
+            assert_eq!(
+                pass.error.as_deref(),
+                Some("the window has no depth buffer")
+            );
+            assert_eq!(p.all(BEHIND), EVERY);
+            pass.destroy(&screen.gl);
+        });
+    }
+}

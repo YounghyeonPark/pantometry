@@ -95,6 +95,12 @@ protects nothing.
 - **A report draws only the views on the screen**, and a run that cannot keep up with its clock is
   drawn rougher while it plays and in full when it stops. Scene 44's thirteen views took 57 ms a tick
   at the old size and 230 at the new one; the three a window can show at once take 20.
+- **What the editor's 3D view draws is tested.** The shaded pass runs inside a window's paint
+  callback, so nothing without a window ran it, and the back edges of a box were once drawn over its
+  front with every test passing. `pantometry --ui-dump scene.json --pixels out.ppm` paints the frame
+  with no window. Depth, the section, smoothed edges, light, and what is left untouched are held in
+  pixels against arithmetic, and a bracket's and five balls' surfaces against where their labels say
+  they are. It needs OpenGL 3.3, so CI skips it and says so.
 - **`settle_framing` no longer keeps the origin in the box**, so bodies that never go near it are
   drawn at the size they are and in the middle.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
