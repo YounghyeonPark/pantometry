@@ -1,4 +1,4 @@
-//! The forty-five shipped scenes, offered as starting points.
+//! The forty-six shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,8 +20,8 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 46 750 bytes for all forty-five as committed, measured
-//! 2026-12-25 — a working copy can hold more, since
+//! there is no disk to read a scene off. 48 427 bytes for all forty-six as committed, measured
+//! 2026-12-26 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -133,7 +133,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 45] = [
+pub const PRESETS: [Preset; 46] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -538,5 +538,14 @@ pub const PRESETS: [Preset; 45] = [
         files: &[],
         json: include_str!("../scenes/45-three-chips-switched-on-and-off-over-water.json"),
         thumb: Some(include_bytes!("../thumbnails/45-three-chips-switched-on-and-off-over-water.png")),
+    },
+    Preset {
+        file: "46-a-green-read-uphill-down-and-across.json",
+        area: "contact",
+        title: "a putting green read uphill, downhill and across a two per cent slope",
+        kinds: &["balls", "lump"],
+        files: &[],
+        json: include_str!("../scenes/46-a-green-read-uphill-down-and-across.json"),
+        thumb: Some(include_bytes!("../thumbnails/46-a-green-read-uphill-down-and-across.png")),
     },
 ];

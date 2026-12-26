@@ -5175,6 +5175,68 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: {left} N·s is not a pile at rest"
                 );
             }
+            // **A green, read the way a greenkeeper reads one.** Rolling at `v`, `A = g sin / 1.4`
+            // pulls down the slope and `B = c g cos / 1.4` against the motion, `c` the lever over
+            // the radius. Up it stops after `v^2 / 2 (B + A)`, down after `v^2 / 2 (B - A)`, and
+            // across it curls: `v^2 / 4A (p^2 - 1)` down and `2 v^2 p / A (4p^2 - 1)` over, with
+            // `p = B / A`.
+            "46-a-green-read-uphill-down-and-across.json" => {
+                let (g, r, m, v) = (9.80665, 0.021335, 0.04593, 1.83);
+                let long = 0.02f64.hypot(1.0);
+                let (sin, cos) = (0.02 / long, 1.0 / long);
+                let c = 1.67e-3 / r;
+                let (a, b) = (g * sin / 1.4, c * g * cos / 1.4);
+                let p = b / a;
+                let green = world
+                    .simulation()
+                    .domain_as::<HardSpheres>("putts")
+                    .expect("the putts are balls");
+                // Along the fall line, out of the green, and across.
+                let ran = |i: usize, from: f64| {
+                    let at =
+                        green.ball(i).position.to_si() - glam::DVec3::new(r * sin, from, r * cos);
+                    [at.x * cos - at.z * sin, at.x * sin + at.z * cos, at.y]
+                };
+                let up = v * v / (2.0 * (b + a));
+                let down = v * v / (2.0 * (b - a));
+                let curl = v * v / (4.0 * a * (p * p - 1.0));
+                let over = 2.0 * v * v * p / (a * (4.0 * p * p - 1.0));
+                let h = 1e-3;
+                for (i, from, want) in [
+                    (0, -0.3, [-up, 0.0, 0.0]),
+                    (1, 0.0, [down, 0.0, 0.0]),
+                    (2, 0.3, [curl, 0.0, over]),
+                ] {
+                    let got = ran(i, from);
+                    for (x, y) in got.iter().zip(want) {
+                        assert!(
+                            (x - y).abs() < c * g * h * h,
+                            "{name}: ball {i} stopped at {got:?} and not {want:?}"
+                        );
+                    }
+                }
+                assert!(peak < 1e-9, "{name}: one still rolls, at {peak} m/s");
+                // Brede's correction, twice the product over the sum, is what a level green would
+                // have read, over the cosine of the slope.
+                let (u, d) = (-ran(0, -0.3)[0], ran(1, 0.0)[0]);
+                let level = v * v * 1.4 / (2.0 * c * g);
+                let read = 2.0 * u * d / (u + d);
+                assert!(
+                    (read - level / cos).abs() < 1e-6 && (read / level - 1.0).abs() < 2.1e-4,
+                    "{name}: read {read} m on a green of {level}"
+                );
+                // They stopped, so all they had is in the grass: how fast they went and how far
+                // they came down.
+                let fell = (d - u + ran(2, 0.3)[0]) * sin;
+                let had = m * (3.0 * 0.7 * v * v + g * fell);
+                let heat = last
+                    .readings
+                    .iter()
+                    .find(|r| r.domain == "grass" && r.label == "absorbed")
+                    .expect("the grass reads what it took")
+                    .value;
+                assert!((heat - had).abs() < 1e-9, "{name}: {heat} J of {had}");
+            }
             other => panic!("{other} ships but nothing checks it; add a claim for it"),
         }
 
@@ -5283,7 +5345,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **101** labels the forty-five scenes emit, so a new one fails here and has to be decided
+    // **101** labels the forty-six scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:

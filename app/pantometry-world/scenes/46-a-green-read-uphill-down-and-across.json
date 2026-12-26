@@ -1,0 +1,45 @@
+{
+  "title": "a putting green read uphill, downhill and across a two per cent slope",
+  "duration_s": 5.0,
+  "frames": 50,
+  "domains": [
+    {
+      "kind": "balls",
+      "name": "putts",
+      "radius_mm": 21.335,
+      "mass_kg": 0.04593,
+      "balls": [
+        {
+          "at_m": [0.000426614685593469, -0.3, 0.02133073427967345],
+          "velocity_m_per_s": [-1.829634109763413, 0.0, 0.03659268219526826],
+          "spin_rad_per_s": [0.0, -85.77454886337006, 0.0]
+        },
+        {
+          "at_m": [0.000426614685593469, 0.0, 0.02133073427967345],
+          "velocity_m_per_s": [1.829634109763413, 0.0, -0.03659268219526826],
+          "spin_rad_per_s": [0.0, 85.77454886337006, 0.0]
+        },
+        {
+          "at_m": [0.000426614685593469, 0.3, 0.02133073427967345],
+          "velocity_m_per_s": [0.0, 1.83, 0.0],
+          "spin_rad_per_s": [-85.75739909835542, 0.0, 1.7151479819671085]
+        }
+      ],
+      "restitution": 0.8,
+      "friction": 0.2,
+      "walls": [
+        { "normal": [2, 0, 100], "restitution": 0.2, "friction": 0.4, "rolling_resistance_mm": 1.67 }
+      ],
+      "contact_step_ms": 1.0
+    },
+    {
+      "kind": "lump",
+      "name": "grass",
+      "volume_cm3": 100.0,
+      "thickness_mm": 5.0,
+      "initial_c": 20.0,
+      "ambient_c": 20.0,
+      "area_cm2": 100.0
+    }
+  ]
+}

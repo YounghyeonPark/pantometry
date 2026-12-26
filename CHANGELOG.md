@@ -84,6 +84,8 @@ protects nothing.
   of each half step, so the slip of a ball thrown across a slope was 0.4 mm/s out at a
   millisecond and halved with it. It is 1.3e-7 m/s out now. A slide in a straight line was exact
   and is the same; a break or a heap comes out in different bits.
+- **Scene 46, a green read uphill, downhill and across**: 2.433 m up and 4.103 down on a green that
+  would read 3.054 m level, and Brede's correction recovers it to two parts in ten thousand.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
 - **Balls can be written in a scene.** The kind `balls` states each ball's place, velocity,
   spin, size, mass and whether it is solid or a shell, and the flat walls around them; a slope

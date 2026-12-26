@@ -271,7 +271,7 @@ fn a_preset_has_a_picture_unless_its_scene_has_nothing_to_draw() {
 /// is silently *stretched*, and a PNG of nothing but the background is a grey rectangle that reads
 /// as a scene which failed rather than as a scene with little in it.
 ///
-/// # The three sparse ones are pinned by rank, not by a threshold
+/// # The four sparse ones are pinned by rank, not by a threshold
 ///
 /// "Not background" is counted the way the renderer's own snapshot count is: pixels differing from
 /// the corner, out of 37 440. The bottom of the spread is very low — `07-bouncing-ball` lights
@@ -286,6 +286,10 @@ fn a_preset_has_a_picture_unless_its_scene_has_nothing_to_draw() {
 /// scene opens on is three planets' markers and nothing else. Its old tile was the bar alone,
 /// drawn when the renderer drew one panel; regenerated, it says what opening the scene shows. The
 /// way to see the bar is to frame the bar, which is a change to the viewer and not to this tile.
+///
+/// **`46-a-green-read-uphill-down-and-across` is the fourth, and it is to scale.** Three golf balls
+/// 43 mm across have stopped on 6.5 m of green, so each is a pixel or two, in the darkest colour of
+/// a scale of speeds because it is at rest.
 ///
 /// This was a `SPARSE = 90` threshold, and the third-lowest tile lights **94** — four pixels of
 /// 37 440 of headroom, so a hair's movement in one scene's render would have fired an assertion
@@ -324,25 +328,26 @@ fn every_tile_decodes_to_something() {
     // A run in which every preset had `thumb: None` would light nothing and pass the loop above.
     assert_eq!(
         lit_by.len(),
-        40,
-        "40 presets carry a tile, and this run found {}",
+        41,
+        "41 presets carry a tile, and this run found {}",
         lit_by.len()
     );
     lit_by.sort_unstable();
     assert_eq!(
-        &lit_by[..3],
+        &lit_by[..4],
         &[
             (13, "07-bouncing-ball.json"),
+            (17, "46-a-green-read-uphill-down-and-across.json"),
             (40, "14-a-world.json"),
             (48, "06-orbits.json")
         ],
-        "the three sparsest tiles are not the three that were measured"
+        "the four sparsest tiles are not the four that were measured"
     );
     assert!(
-        lit_by[3].0 >= 90,
-        "the fourth-sparsest tile is {} at {} pixels, down among the three that are markers",
-        lit_by[3].1,
-        lit_by[3].0
+        lit_by[4].0 >= 90,
+        "the fifth-sparsest tile is {} at {} pixels, down among the four that are markers",
+        lit_by[4].1,
+        lit_by[4].0
     );
 }
 
@@ -350,7 +355,7 @@ fn every_tile_decodes_to_something() {
 ///
 /// A chooser whose pictures do not tell two scenes apart is a chooser with no pictures, and the
 /// per-tile checks above cannot see it: each of these decodes, is the right size, and is far from
-/// blank. Measured over the 40 committed tiles: **39 distinct images**. This said 27 and 25 while
+/// blank. Measured over the 41 committed tiles: **40 distinct images**. This said 27 and 25 while
 /// the assertion below held 28 and 26, which is the drift a number in a comment has.
 ///
 /// # One of the collisions was a real defect and this is how it was found
@@ -400,8 +405,8 @@ fn the_tiles_tell_the_scenes_apart_or_say_which_they_do_not() {
     );
     assert_eq!(
         by_bytes.len(),
-        39,
-        "40 tiles, and {} of them are distinct pictures",
+        40,
+        "41 tiles, and {} of them are distinct pictures",
         by_bytes.len()
     );
 }

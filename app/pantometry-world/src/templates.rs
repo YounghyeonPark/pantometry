@@ -14,7 +14,7 @@
 //! Rust cannot list an enum's variants, so no compiler check can prove this list is complete.
 //! What can be proved is that it agrees with a set maintained somewhere else entirely, and one
 //! exists: **every kind the format defines appears in at least one shipped scene.** Measured, not
-//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-five scenes. So the
+//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-six scenes. So the
 //! test compares the two sets **in both directions**, which is the same shape as
 //! `counts_in_prose`: a template with no scene fires one half, a twenty-fourth domain with a scene
 //! fires the other.

@@ -602,6 +602,11 @@ pub struct WallSpec {
     pub restitution: f64,
     /// Coulomb's coefficient, which is what makes a ball roll.
     pub friction: f64,
+    /// How far ahead of a rolling ball's middle the wall pushes back, which is what stops it: over
+    /// the ball's radius, the coefficient of rolling resistance. Without it a ball rolls for ever.
+    /// It needs the domain's `contact_step_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling_resistance_mm: Option<f64>,
 }
 
 impl WallSpec {
@@ -617,7 +622,7 @@ impl WallSpec {
             ));
         }
         let normal = stated / length;
-        Ok(Wall::new(
+        let wall = Wall::new(
             Ground {
                 normal,
                 offset: Length::from_si(normal.dot(self.through_m.into())),
@@ -626,7 +631,8 @@ impl WallSpec {
                 restitution: self.restitution,
                 friction: self.friction,
             },
-        ))
+        );
+        Ok(wall.with_rolling_resistance(Length::mm(self.rolling_resistance_mm.unwrap_or(0.0))))
     }
 }
 
@@ -1546,6 +1552,9 @@ pub enum DomainSpec {
         restitution: f64,
         /// Coulomb's coefficient between two balls.
         friction: f64,
+        /// The resistance to one ball rolling on another, as a wall states its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rolling_resistance_mm: Option<f64>,
         /// Flat walls, each a whole plane: one is a floor and four more make it a tray.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         walls: Vec<WallSpec>,
@@ -3261,6 +3270,7 @@ impl DomainSpec {
                 balls,
                 restitution,
                 friction,
+                rolling_resistance_mm,
                 walls,
                 contact_step_ms,
             } => {
@@ -3288,6 +3298,9 @@ impl DomainSpec {
                 );
                 for (w, wall) in walls.iter().enumerate() {
                     system = system.with_wall(wall.build(name, w)?);
+                }
+                if let Some(mm) = rolling_resistance_mm {
+                    system = system.with_rolling_resistance(Length::mm(*mm));
                 }
                 if let Some(ms) = contact_step_ms {
                     system = system.with_contact_step(Time::from_si(ms * 1e-3));

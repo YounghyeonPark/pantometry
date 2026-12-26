@@ -630,7 +630,7 @@ the whole walk stayed green), and who emitted them — because keying on a label
 domain reporting `norm` as its **answer** would vanish from the sweep with nothing to say so.
 Asking the domain removes the first two problems by removing the list, and gives `(domain, label)`
 pairs, which is what the third needed. The scene walk pins the **101** `(label, unit)` pairs the
-forty-five scenes emit — 89 answers and 12 diagnostics — and the **16** `(domain, label)` pairs, so
+forty-six scenes emit — 89 answers and 12 diagnostics — and the **16** `(domain, label)` pairs, so
 an arrival or a departure is a decision somebody made rather than a line nobody read.
 
 The near misses are the argument for a list rather than a heuristic: `invariant` is the energy an
@@ -662,7 +662,10 @@ different:
   there is no transition inside a step to pay for. A contact that lasts is solved over a step
   of its own: a ball rolls down a slope at `5/7 g sin` to 1e-12, three balls stand on each other
   at a thousandth over `tan 15` of friction and fall at a thousandth under, and one ball rolling
-  over another is wrong by a quarter as much each time the step is halved.
+  over another is wrong by a quarter as much each time the step is halved. A ball that curls
+  across a slope was not: friction was read at the end of each half step and not over it, so the
+  slip was 0.4 mm/s out at a millisecond and halved with the step. No check had a path that
+  curls. Its closed form found it, and at the same step it is 1.3e-7 m/s out now.
 
 The third is the interesting one, because a tolerance chosen without knowing that
 would either fail on correct code or hide a real leak.

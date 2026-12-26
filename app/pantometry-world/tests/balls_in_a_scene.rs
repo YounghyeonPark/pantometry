@@ -167,6 +167,52 @@ fn a_ball_set_down_spinning_rolls_away() {
     assert!((read - kept).abs() < 1e-9, "{read} J and {kept}");
 }
 
+/// A wall's `rolling_resistance_mm` is the wall's and the domain's is between two balls, each in
+/// millimetres. Set rolling along a floor at 0.7 m/s a ball stops after `7 v^2 r / 10 b g`, and
+/// one lying on a great ball, `b / r` from its top, stays there.
+#[test]
+fn a_rolling_resistance_stops_a_ball_where_it_says() {
+    let of = |floor: &str, between: &str, balls: &str| {
+        let json = text(
+            4.0,
+            "",
+            &format!(
+                r#""radius_mm": 50, "mass_kg": 0.2, "balls": [ {balls} ],
+                   "restitution": 0, "friction": 1 {between},
+                   "walls": [ {{ "normal": [0, 0, 1], "restitution": 0, "friction": 1 {floor} }} ],
+                   "contact_step_ms": 1"#
+            ),
+            r#", { "kind": "lump", "name": "floor", "volume_cm3": 100, "thickness_mm": 10,
+                 "initial_c": 20, "ambient_c": 20, "area_cm2": 100 }"#,
+        );
+        places(&last(&json)).0
+    };
+    let rolled = r#"{ "at_m": [0, 0, 0.05], "velocity_m_per_s": [0.7, 0, 0],
+                      "spin_rad_per_s": [0, 14, 0] }"#;
+    let far = 0.7 * 0.49 * 0.05 / (0.002 * G);
+    let lever = r#", "rolling_resistance_mm": 2"#;
+    let stopped = of(lever, "", rolled)[0][0];
+    assert!((stopped - far).abs() < 1e-6, "{stopped} m and not {far}");
+    // The other one is not the floor's, and with neither it is still rolling.
+    for (floor, between) in [("", lever), ("", "")] {
+        let gone = of(floor, between, rolled)[0][0];
+        assert!((gone - 2.8).abs() < 1e-9, "{gone} m");
+    }
+
+    // On the shoulder of a great ball, 0.03 from straight up: held to a tangent of 0.04.
+    let (sin, cos) = (0.03, (1.0f64 - 0.03 * 0.03).sqrt());
+    let pair = format!(
+        r#"{{ "at_m": [0, 0, 0.2], "radius_mm": 200, "mass_kg": 1e6 }},
+           {{ "at_m": [{}, 0, {}] }}"#,
+        0.25 * sin,
+        0.2 + 0.25 * cos
+    );
+    let held = of("", lever, &pair)[1];
+    assert!((held[0] - 0.25 * sin).abs() < 1e-6, "it left: {held:?}");
+    let fell = of(lever, "", &pair)[1];
+    assert!(fell[2] < 0.3, "it stayed: {fell:?}");
+}
+
 /// What `verify` makes finer is the contact step, and nothing else of the scene. Balls that only
 /// hit are exact, and have nothing to make finer.
 #[test]
@@ -297,6 +343,41 @@ fn what_cannot_be_is_refused_before_anything_runs() {
         )),
         &["contact step"],
     );
+    // A resistance to rolling is for a contact that lasts, and nothing here lets one.
+    let rolls = |ball: &str, wall: &str, step: &str| {
+        of(&format!(
+            r#""radius_mm": 10, "mass_kg": 1, "balls": [ {{ "at_m": [0, 0, 1] }} ], {hit} {ball},
+               "walls": [ {{ "normal": [0, 0, 1], "restitution": 1, "friction": 0 }},
+                          {{ "normal": [1, 0, 0], "through_m": [-1, 0, 0], "restitution": 1,
+                             "friction": 0 {wall} }} ] {step}"#
+        ))
+    };
+    let (some, step) = (
+        r#", "rolling_resistance_mm": 1"#,
+        r#", "contact_step_ms": 1"#,
+    );
+    refused(
+        &rolls("", some, ""),
+        &["rolling resistance", "wall 1", "contact step"],
+    );
+    refused(
+        &rolls(some, "", ""),
+        &["rolling resistance", "between the balls", "contact step"],
+    );
+    let less = r#", "rolling_resistance_mm": -1"#;
+    refused(
+        &rolls("", less, step),
+        &["rolling resistance", "wall 1", "-0.001"],
+    );
+    refused(
+        &rolls(less, "", step),
+        &["rolling resistance", "between the balls", "-0.001"],
+    );
+    for (ball, wall) in [("", some), (some, "")] {
+        if let Err(why) = build(&rolls(ball, wall, step)) {
+            panic!("{why}");
+        }
+    }
     // A key nobody reads would be a ball that ran without it.
     refused(
         &of(&format!(
