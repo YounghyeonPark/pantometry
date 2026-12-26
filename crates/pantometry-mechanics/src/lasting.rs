@@ -9,7 +9,8 @@
 //! contact turns, the error is second order in the stretch.
 //!
 //! The impulses are found one contact at a time, over and over (projected Gauss-Seidel). None
-//! may pull, and none may rub harder than its friction times what presses it.
+//! may pull, none may rub harder than its friction times what presses it, and none may resist
+//! rolling harder than its rolling resistance times the same.
 
 use glam::DVec3;
 use pantometry_units::VelocityVec;
@@ -67,16 +68,43 @@ pub(crate) struct Touch {
     /// How far a unit impulse across it slides them, which counts the turning too, 1/kg.
     pub slides: f64,
     pub friction: f64,
+    /// How far a unit moment along the surface turns the two against each other, 1/(kg m^2).
+    pub turns: f64,
+    /// The most moment against rolling, for each newton pressing them together, m.
+    pub rolling: f64,
     /// Relative acceleration, which is gravity at a wall and nothing between two balls.
     pub pull: DVec3,
     /// Given earlier in this stretch and not to be taken back.
     pub before: f64,
     pub before_grip: DVec3,
+    pub before_brake: DVec3,
     /// How much of the stretch was left when the two came together, s.
     pub since: f64,
     /// Given by the solve in hand, along the normal and across it, N·s.
     pub load: f64,
     pub grip: DVec3,
+    /// And the moment against rolling, N·m·s.
+    pub brake: DVec3,
+}
+
+/// What a contact has been given: along the normal, across it, and against rolling.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Given {
+    pub load: f64,
+    pub grip: DVec3,
+    pub brake: DVec3,
+}
+
+impl Given {
+    /// The same on a contact that has turned to face along `normal`.
+    pub(crate) fn across(self, normal: DVec3) -> Given {
+        let flat = |v: DVec3| v - normal * v.dot(normal);
+        Given {
+            load: self.load,
+            grip: flat(self.grip),
+            brake: flat(self.brake),
+        }
+    }
 }
 
 /// Which half is being found.
@@ -122,6 +150,27 @@ impl Touch {
         }
     }
 
+    /// How fast the second rolls over the first: what they turn against each other, less the part
+    /// about the normal, which is spinning on the spot.
+    fn rolls(&self, balls: &[Sphere]) -> DVec3 {
+        let turn = match self.hit {
+            Hit::Pair(i, j) => balls[j].spin - balls[i].spin,
+            Hit::Wall(i, _) => balls[i].spin,
+        };
+        turn - self.normal * turn.dot(self.normal)
+    }
+
+    /// Turn the two against each other, moving neither.
+    fn twist(&self, balls: &mut [Sphere], moment: DVec3) {
+        match self.hit {
+            Hit::Pair(i, j) => {
+                balls[i].spin -= moment / balls[i].inertia;
+                balls[j].spin += moment / balls[j].inertia;
+            }
+            Hit::Wall(i, _) => balls[i].spin += moment / balls[i].inertia,
+        }
+    }
+
     /// How much faster the two have to part, m/s: negative when they part too fast already.
     fn short(&self, centres: DVec3, half: Half) -> f64 {
         match half {
@@ -150,10 +199,46 @@ impl Touch {
         }
     }
 
-    /// Everything the contact has been given in this stretch.
-    pub(crate) fn total(&self) -> (f64, DVec3) {
-        (self.before + self.load, self.before_grip + self.grip)
+    /// The sliding as the half begins, with gravity's part of it that of half way through the time
+    /// they are together, as [`Touch::aim`] has it. By the close all of it has been given.
+    fn came(&self, balls: &[Sphere], half: Half) -> DVec3 {
+        let (_, sliding) = self.rate(balls);
+        match half {
+            Half::Opening { .. } => sliding,
+            Half::Closing => {
+                sliding
+                    - (self.pull - self.normal * self.pull.dot(self.normal)) * (0.5 * self.since)
+            }
+        }
     }
+
+    /// Everything the contact has been given in this stretch, with nothing left along the normal
+    /// of what lies across it.
+    pub(crate) fn total(&self) -> Given {
+        Given {
+            load: self.before + self.load,
+            grip: self.before_grip + self.grip,
+            brake: self.before_brake + self.brake,
+        }
+    }
+}
+
+/// A resistance at its limit, `most`, where `left` is the motion there would be without it and
+/// `came` what there was as the half began.
+///
+/// Against their mean, which is what it works against. The other impulses move the ball in the
+/// same half, so the motion it leaves is a quarter of a stretch late, and against that a ball that
+/// curls is out in the first order. One that turns back has no mean to speak of, and the cosine
+/// drops what it came with. It never gives energy: the mean is at least as long as `left`.
+fn against(left: DVec3, came: DVec3, most: f64) -> DVec3 {
+    let sizes = came.length() * left.length();
+    let alike = if sizes > 0.0 {
+        (came.dot(left) / sizes).max(0.0)
+    } else {
+        0.0
+    };
+    let mean = left + came * alike;
+    mean * (-most / mean.length())
 }
 
 /// Find the impulses, starting from the ones the touches hold, and give them to the balls.
@@ -172,8 +257,15 @@ pub(crate) fn press(
         return Ok(0.0);
     }
     let was: Vec<(DVec3, DVec3)> = balls.iter().map(|b| (b.velocity.to_si(), b.spin)).collect();
+    let came: Vec<(DVec3, DVec3)> = touches
+        .iter()
+        .map(|t| (t.came(balls, half), t.rolls(balls)))
+        .collect();
     for t in touches.iter() {
         t.push(balls, t.normal * t.load + t.grip);
+        if t.rolling > 0.0 {
+            t.twist(balls, t.brake);
+        }
     }
     let mut worst = f64::INFINITY;
     let mut settled = false;
@@ -182,17 +274,23 @@ pub(crate) fn press(
         .iter()
         .map(|t| t.friction * (t.before + t.load))
         .collect();
+    let mut brakes: Vec<f64> = touches
+        .iter()
+        .map(|t| t.rolling * (t.before + t.load))
+        .collect();
     for sweep in 0..SWEEPS {
         worst = 0.0;
         // Limits that jump with every load can chase the loads round for ever, and did, in a tray
         // of forty-eight. Ones that stand still leave a convex problem, which settles, and they
-        // are then the loads of a solve that had all but finished.
+        // are then the loads of a solve that had all but finished. What a contact came with goes
+        // the same way, since only against the motion left is a resistance convex.
         let follow = match sweep / PATIENCE {
             0 => 1.0,
             1 => 0.1,
             _ => 0.0,
         };
-        for (t, limit) in touches.iter_mut().zip(&mut limits) {
+        let bounds = limits.iter_mut().zip(&mut brakes);
+        for ((t, came), (limit, most)) in touches.iter_mut().zip(&came).zip(bounds) {
             let (centres, _) = t.rate(balls);
             let load = (t.load + t.short(centres, half) / t.gives).max(0.0);
             let more = load - t.load;
@@ -203,19 +301,38 @@ pub(crate) fn press(
             if t.friction > 0.0 {
                 let (_, sliding) = t.rate(balls);
                 let held = t.before_grip + t.grip;
-                let mut grip = held - (sliding - t.aim(half)) / t.slides;
+                let left = sliding - t.aim(half) - held * t.slides;
+                let mut grip = -left / t.slides;
                 let behind = t.friction * (t.before + t.load) - *limit;
                 *limit += follow * behind;
                 let off = follow * behind.abs();
-                let size = grip.length();
-                if size > *limit {
-                    grip *= *limit / size;
+                if grip.length() > *limit {
+                    grip = against(left, came.0 * follow, *limit);
                 }
                 let more = grip - held;
                 t.grip += more;
                 t.push(balls, more);
                 // Friction repeats the rounding of the load as many times over as it is large.
                 worst = worst.max((more.length() + off) * t.slides / t.friction.max(1.0));
+            }
+
+            if t.rolling > 0.0 {
+                let held = t.before_brake + t.brake;
+                let left = t.rolls(balls) - held * t.turns;
+                let mut brake = -left / t.turns;
+                let behind = t.rolling * (t.before + t.load) - *most;
+                *most += follow * behind;
+                let off = follow * behind.abs();
+                if brake.length() > *most {
+                    brake = against(left, came.1 * follow, *most);
+                }
+                let more = brake - held;
+                t.brake += more;
+                t.twist(balls, more);
+                // As a speed of the rim, and a lever longer than the ball repeats the rounding of
+                // the load as friction does.
+                let lever = (t.rolling / t.reach).max(1.0);
+                worst = worst.max((more.length() + off) * t.turns * t.reach / lever);
             }
         }
         let tired = sweep as f64 / PATIENCE as f64;
@@ -244,6 +361,7 @@ mod tests {
     use pantometry_core::{Domain, Exchange};
     use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Time, VelocityVec};
 
+    use super::{press, Half, Hit, Touch};
     use crate::{Ground, HardSpheres, Sphere, Surface, Wall, HEAT};
 
     const G: f64 = 9.80665;
@@ -646,7 +764,7 @@ mod tests {
     }
 
     /// Eighteen balls of three sizes and masses, over a square tray.
-    fn tray(surface: Surface, h: f64) -> HardSpheres {
+    fn tray(surface: Surface, lever: Length, h: f64) -> HardSpheres {
         let mut balls = Vec::new();
         for i in 0..18usize {
             let nudge = ((i * 29) % 17) as f64 / 17.0 - 0.5;
@@ -661,12 +779,13 @@ mod tests {
             ));
         }
         let mut system = HardSpheres::new("tray", &balls, down(), surface)
-            .with_wall(Wall::new(Ground::floor(), surface))
+            .with_wall(Wall::new(Ground::floor(), surface).with_rolling_resistance(lever))
+            .with_rolling_resistance(lever)
             .with_contact_step(Time::s(h));
         for axis in [DVec3::X, DVec3::Y] {
             system = system
-                .with_wall(plane(axis, 0.0, surface))
-                .with_wall(plane(-axis, -0.34, surface));
+                .with_wall(plane(axis, 0.0, surface).with_rolling_resistance(lever))
+                .with_wall(plane(-axis, -0.34, surface).with_rolling_resistance(lever));
         }
         system
     }
@@ -675,8 +794,17 @@ mod tests {
     /// the heat, and floor and walls carry what they weigh between them.
     #[test]
     fn a_heap_settles_and_weighs_what_its_balls_do() {
-        for (e, mu) in [(0.0, 0.5), (0.6, 0.0), (0.4, 0.3), (0.2, 1.0)] {
-            let mut heap = tray(Surface::new(e, mu), 2e-3);
+        let kinds = [
+            (0.0, 0.5, 0.0),
+            (0.6, 0.0, 0.0),
+            (0.4, 0.3, 0.0),
+            (0.2, 1.0, 0.0),
+        ];
+        for (e, mu, lever) in kinds
+            .into_iter()
+            .chain([(0.4, 0.3, 2e-3), (0.0, 0.0, 2e-3)])
+        {
+            let mut heap = tray(Surface::new(e, mu), Length::m(lever), 2e-3);
             let weight: f64 = (0..18).map(|i| heap.ball(i).mass.to_si() * G).sum();
             let energy = |s: &HardSpheres| {
                 s.ledger()
@@ -701,7 +829,7 @@ mod tests {
                     }
                 }
             }
-            let what = format!("e = {e}, mu = {mu}");
+            let what = format!("e = {e}, mu = {mu}, lever = {lever}");
             let lost = started - energy(&heap);
             assert!(
                 (lost - heat).abs() < 1e-11 * started,
@@ -765,15 +893,17 @@ mod tests {
     /// checkpoint is the same step: the contacts it starts from are part of what is kept.
     #[test]
     fn a_heap_is_the_same_bits_everywhere_and_again() {
-        let mut heap = tray(Surface::new(0.4, 0.3), 2e-3);
-        run(&mut heap, 0.4, 2);
-        heap.checkpoint();
-        run(&mut heap, 0.1, 1);
-        let once = digest(&heap);
-        heap.restore();
-        run(&mut heap, 0.1, 1);
-        assert_eq!(digest(&heap), once);
-        assert_eq!(once, 0x1511_7fd5_8f18_cadc, "{once:#018x}");
+        for (lever, pinned) in [(0.0, 0x2c24_cb82_98ba_aab5), (2e-3, 0x861b_2331_caaf_7808)] {
+            let mut heap = tray(Surface::new(0.4, 0.3), Length::m(lever), 2e-3);
+            run(&mut heap, 0.4, 2);
+            heap.checkpoint();
+            run(&mut heap, 0.1, 1);
+            let once = digest(&heap);
+            heap.restore();
+            run(&mut heap, 0.1, 1);
+            assert_eq!(digest(&heap), once);
+            assert_eq!(once, pinned, "{lever}: {once:#018x}");
+        }
     }
 
     /// A contact step long enough to carry one ball through another is refused: where two balls
@@ -940,5 +1070,312 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(why.contains("contact steps in one step"), "{why}");
+    }
+
+    /// A ball of any kind, `k = I / m r^2`, rolling without slipping at `v` on a plane.
+    fn rolling(shape: fn(Mass, Length, LengthVec) -> Sphere, n: DVec3, v: DVec3) -> Sphere {
+        let (m, r) = (0.2, 0.05);
+        let mut b = shape(Mass::kg(m), Length::m(r), LengthVec::from_si(n * r))
+            .with_velocity(VelocityVec::from_si(v));
+        b.spin = n.cross(v) / r;
+        b
+    }
+
+    fn on_a_plane(b: Sphere, n: DVec3, mu: f64, lever: f64, h: f64) -> HardSpheres {
+        let wall = plane(n, 0.0, Surface::new(0.5, mu)).with_rolling_resistance(Length::m(lever));
+        HardSpheres::new("plane", &[b], down(), Surface::new(0.5, 0.0))
+            .with_wall(wall)
+            .with_contact_step(Time::s(h))
+    }
+
+    /// On the level a rolling ball slows at `c g / (1 + k)`, `c` the lever over the radius: it
+    /// stops after `v^2 (1 + k) / 2 c g`, all it had is heat, and it lies where it stopped. The
+    /// slowing is exact, and only the step it stops in is out, by less than `c g h^2`.
+    #[test]
+    fn a_rolling_ball_stops_where_the_closed_form_says() {
+        let (m, r) = (0.2, 0.05);
+        let shapes: [fn(Mass, Length, LengthVec) -> Sphere; 3] =
+            [Sphere::solid, Sphere::shell, Sphere::hoop];
+        for (shape, k) in shapes.into_iter().zip([0.4, 2.0 / 3.0, 1.0]) {
+            for c in [0.02, 0.1] {
+                for h in [1e-2, 7e-4] {
+                    let v = DVec3::new(0.6, -0.8, 0.0);
+                    let a = c * G / (1.0 + k);
+                    let ball = rolling(shape, DVec3::Z, v);
+                    let mut system = on_a_plane(ball, DVec3::Z, 0.4, c * r, h);
+                    let what = format!("k = {k:.2}, c = {c}, h = {h}");
+
+                    let half = 0.5 / a;
+                    run(&mut system, half, 2);
+                    let slowed = velocity(&system, 0) - v * 0.5;
+                    assert!(slowed.length() < 1e-11, "{what}: {slowed}");
+                    let gone = position(&system, 0) - DVec3::Z * r - v * (0.75 * half);
+                    assert!(gone.length() < 1e-11, "{what}: out by {gone}");
+
+                    let mut heat = system.dissipated_energy().to_si();
+                    heat += run(&mut system, half + 0.1, 2);
+                    let far = position(&system, 0) - DVec3::Z * r - v * (0.5 / a);
+                    assert!(far.length() < c * G * h * h + 1e-11, "{what}: {far}");
+                    assert!(velocity(&system, 0).length() < 1e-11, "{what}");
+                    assert!(system.ball(0).spin.length() < 1e-9, "{what}");
+                    let had = 0.5 * m * (1.0 + k);
+                    assert!((heat - had).abs() < 1e-11, "{what}: {heat} of {had}");
+                    let lies = position(&system, 0);
+                    run(&mut system, 5.0, 3);
+                    let crept = position(&system, 0) - lies;
+                    assert!(crept.length() < 1e-9, "{what}: it crept {crept}");
+                }
+            }
+        }
+    }
+
+    /// On a slope a ball at rest stays if the lever over its radius, `c`, is over the tangent, and
+    /// rolls at `g (sin - c cos) / (1 + k)` if it is under. It slips if the friction is under
+    /// `(k tan + c) / (1 + k)`, and then it goes at `g (sin - mu cos)` and is turned by what the
+    /// friction has over the resistance. A thousandth either side of each.
+    #[test]
+    fn a_ball_on_a_slope_stays_rolls_or_slides_by_its_rolling_resistance() {
+        let (m, r, t, k) = (0.2, 0.05, 1.0, 0.4);
+        let slope = 10f64.to_radians();
+        let (sin, cos) = slope.sin_cos();
+        let normal = DVec3::new(sin, 0.0, cos);
+        let along = DVec3::new(cos, 0.0, -sin);
+        for h in [1e-2, 1e-3] {
+            for part in [0.0, 0.5, 0.999, 1.001, 3.0] {
+                let c = part * slope.tan();
+                let edge = (k * slope.tan() + c) / (1.0 + k);
+                for over in [0.999, 1.001, 4.0] {
+                    // Held, it slides only if the friction alone cannot hold it.
+                    let mu = if part > 1.0 { slope.tan() } else { edge } * over;
+                    let what = format!("c = {part} tan, {over} of the friction, h = {h}");
+                    let ball = rolling(Sphere::solid, normal, DVec3::ZERO);
+                    let mut system = on_a_plane(ball, normal, mu, c * r, h);
+                    let heat = run(&mut system, t, 7);
+                    let (a, turn) = if over < 1.0 {
+                        (G * (sin - mu * cos), (mu - c).max(0.0) * G * cos / k)
+                    } else if part > 1.0 {
+                        (0.0, 0.0)
+                    } else {
+                        let a = G * (sin - c * cos) / (1.0 + k);
+                        (a, a)
+                    };
+                    let v = velocity(&system, 0) - along * a * t;
+                    assert!(v.length() < 1e-9, "{what}: out by {v}");
+                    let gone = position(&system, 0) - normal * r - along * (0.5 * a * t * t);
+                    assert!(gone.length() < 1e-9, "{what}: out by {gone}");
+                    let spin = system.ball(0).spin * r - normal.cross(along) * turn * t;
+                    assert!(spin.length() < 1e-9, "{what}: turns out by {spin}");
+                    let made = m * G * cos * 0.5 * t * t * (mu * (a - turn) + c * turn);
+                    let made = if over < 1.0 {
+                        made
+                    } else {
+                        m * G * cos * c * 0.5 * a * t * t
+                    };
+                    assert!((heat - made).abs() < 1e-9, "{what}: {heat} J, not {made}");
+                }
+            }
+        }
+    }
+
+    /// Rolled across a slope a ball curls down it, and where it comes to rest has a closed form.
+    /// With `A = g sin / (1 + k)` down the slope, `B = c g cos / (1 + k)` against the motion and
+    /// `p = B / A`, the speed at `f` from straight down is `v tan^p(f/2) / sin f`, and integrated
+    /// over the turn the ball ends `v^2 / 4A (p^2 - 1)` down and `2 v^2 p / A (4p^2 - 1)` across,
+    /// after `B v / (B^2 - A^2)`. The contact does turn here, and the error is second order.
+    #[test]
+    fn a_ball_rolled_across_a_slope_curls_to_the_closed_form() {
+        let (r, k, v) = (0.05, 0.4, 1.5);
+        let slope = 1f64.to_radians();
+        let (sin, cos) = slope.sin_cos();
+        let normal = DVec3::new(sin, 0.0, cos);
+        let along = DVec3::new(cos, 0.0, -sin);
+        let c = 0.08;
+        let (a, b) = (G * sin / (1.0 + k), c * G * cos / (1.0 + k));
+        let p = b / a;
+        let (down, across) = (
+            v * v / (4.0 * a * (p * p - 1.0)),
+            2.0 * v * v * p / (a * (4.0 * p * p - 1.0)),
+        );
+        let stops = b * v / (b * b - a * a);
+        // Half way there `A v_down + B v` has fallen by half, and that is linear the whole way.
+        let mut errors = Vec::new();
+        for h in [8e-3, 4e-3, 2e-3] {
+            let ball = rolling(Sphere::solid, normal, DVec3::Y * v);
+            let mut system = on_a_plane(ball, normal, 0.4, c * r, h);
+            run(&mut system, stops / 2.0, 1);
+            let now = velocity(&system, 0);
+            let left = a * now.dot(along) + b * now.length();
+            errors.push((left - b * v / 2.0).abs());
+            run(&mut system, stops / 2.0 + 0.1, 1);
+            let rests = position(&system, 0) - normal * r;
+            let out = rests - along * down - DVec3::Y * across;
+            assert!(out.length() < c * G * h * h, "{h}: {rests}, out by {out}");
+            assert!(velocity(&system, 0).length() < 1e-9);
+        }
+        assert!(errors[0] < 1e-4, "{errors:?}");
+        for pair in errors.windows(2) {
+            let ratio = pair[0] / pair[1];
+            assert!((3.5..4.5).contains(&ratio), "{errors:?}");
+        }
+    }
+
+    /// Thrown across a slope without a spin a ball slides, and its slip curls down it as a rolled
+    /// ball does: `A u_down + B |u|` falls at `B^2 - A^2` with `A = g sin` and
+    /// `B = mu g cos (1 + 1/k)`. Friction read at the end of each half and not over it was out by
+    /// 0.4 mm/s at a millisecond, and halved with the step.
+    #[test]
+    fn a_ball_thrown_across_a_slope_slides_to_the_closed_form() {
+        let (r, k, v, mu) = (0.05, 0.4, 3.0, 0.15);
+        let slope = 15f64.to_radians();
+        let (sin, cos) = slope.sin_cos();
+        let normal = DVec3::new(sin, 0.0, cos);
+        let along = DVec3::new(cos, 0.0, -sin);
+        let (a, b) = (G * sin, mu * G * cos * (1.0 + 1.0 / k));
+        let t = 0.6 * b * v / (b * b - a * a);
+        let mut errors = Vec::new();
+        for h in [4e-3, 2e-3, 1e-3] {
+            let ball = ball(0.2, r, normal * r).with_velocity(VelocityVec::from_si(DVec3::Y * v));
+            let mut system = on_a_plane(ball, normal, mu, 0.0, h);
+            run(&mut system, t, 1);
+            let now = system.ball(0);
+            let slip = now.velocity.to_si() - (now.spin * r).cross(normal);
+            assert!(slip.length() > 0.9 && slip.dot(along) > 0.1, "{slip}");
+            let left = a * slip.dot(along) + b * slip.length();
+            errors.push((left - (b * v - (b * b - a * a) * t)).abs() / b);
+        }
+        assert!(errors[2] < 1e-6, "{errors:?}");
+        for pair in errors.windows(2) {
+            let ratio = pair[0] / pair[1];
+            assert!((3.5..4.5).contains(&ratio), "{errors:?}");
+        }
+    }
+
+    /// A ball near the top of a great one stays there up to a tangent of its own lever over its
+    /// own radius: the lever is the contact's and the great one turns for nobody.
+    #[test]
+    fn a_ball_stays_on_another_up_to_its_lever_over_its_radius() {
+        let (big, small, from) = (0.3, 0.1, 0.05f64);
+        let at = DVec3::new(from.sin(), 0.0, from.cos()) * (big + small) + DVec3::Z * big;
+        for (over, stays) in [(0.99, false), (1.01, true)] {
+            let lever = over * small * from.tan();
+            let balls = [ball(1e9, big, DVec3::Z * big), ball(1.0, small, at)];
+            let mut system = HardSpheres::new("over", &balls, down(), Surface::new(0.0, 1.0))
+                .with_wall(Wall::new(Ground::floor(), Surface::new(0.0, 0.0)))
+                .with_rolling_resistance(Length::m(lever))
+                .with_contact_step(Time::ms(1.0));
+            run(&mut system, 2.0, 2);
+            let moved = (position(&system, 1) - at).length();
+            assert_eq!(moved < 1e-6, stays, "{over}: moved {moved:e} m");
+        }
+    }
+
+    /// Between two balls the moment is one and its opposite. Pressed hard enough to stop their
+    /// rolling on each other they turn as one, at the mean their inertias weigh, and each keeps
+    /// what it spins about the line between them.
+    #[test]
+    fn two_balls_pressed_together_turn_as_one() {
+        let mut balls = [
+            ball(0.3, 0.05, DVec3::ZERO),
+            ball(0.1, 0.02, DVec3::X * 0.07),
+        ];
+        balls[0].spin = DVec3::new(3.0, 10.0, -4.0);
+        balls[1].spin = DVec3::new(-7.0, -20.0, 6.0);
+        let (ia, ib) = (balls[0].inertia, balls[1].inertia);
+        let was = balls[0].spin * ia + balls[1].spin * ib;
+        let energy = |b: &[Sphere; 2]| {
+            0.5 * (ia * b[0].spin.length_squared() + ib * b[1].spin.length_squared())
+        };
+        let had = energy(&balls);
+        for (before, stops) in [(1.0, true), (1e-3, false)] {
+            let mut balls = balls;
+            let mut touch = [Touch {
+                hit: Hit::Pair(0, 1),
+                normal: DVec3::X,
+                apart: DVec3::X * 0.07,
+                gap: 0.0,
+                keep: 0.0,
+                reach: 0.07,
+                gives: 1.0 / 0.3 + 1.0 / 0.1,
+                slides: 1.0,
+                friction: 0.0,
+                turns: 1.0 / ia + 1.0 / ib,
+                rolling: 0.01,
+                pull: DVec3::ZERO,
+                before,
+                before_grip: DVec3::ZERO,
+                before_brake: DVec3::ZERO,
+                since: 0.0,
+                load: 0.0,
+                grip: DVec3::ZERO,
+                brake: DVec3::ZERO,
+            }];
+            let heat = press(&mut balls, &mut touch, Half::Closing, 1e-14, 1e-14).unwrap();
+            let now = balls[0].spin * ia + balls[1].spin * ib;
+            assert!((now - was).length() < 1e-15, "{now} of {was}");
+            assert_eq!((balls[0].spin.x, balls[1].spin.x), (3.0, -7.0));
+            assert!((heat - (had - energy(&balls))).abs() < 1e-14 && heat > 0.0);
+            let apart = balls[1].spin - balls[0].spin;
+            let flat = DVec3::new(0.0, apart.y, apart.z);
+            assert_eq!(flat.length() < 1e-10, stops, "{before}: {flat}");
+            if !stops {
+                assert!((touch[0].brake.length() - 0.01 * before).abs() < 1e-18);
+            }
+        }
+    }
+
+    /// A lever that is no length is refused by name, and so is one nothing would use: without a
+    /// contact step every contact is over at once. One given afterwards answers it.
+    #[test]
+    fn a_rolling_resistance_nothing_can_use_is_refused() {
+        let make = |wall: f64, balls: f64| {
+            let still = Wall::new(Ground::floor(), Surface::new(0.0, 0.1));
+            let other = plane(-DVec3::Z, -1.0, Surface::new(0.0, 0.1));
+            HardSpheres::new(
+                "bad",
+                &[ball(0.1, 0.02, DVec3::Z * 0.02)],
+                down(),
+                Surface::new(0.0, 0.0),
+            )
+            .with_wall(still)
+            .with_wall(other.with_rolling_resistance(Length::m(wall)))
+            .with_rolling_resistance(Length::m(balls))
+        };
+        for bad in [-1e-3, f64::NAN, f64::INFINITY] {
+            for (system, whose) in [
+                (make(bad, 0.0), "the rolling resistance of wall 1, m"),
+                (
+                    make(0.0, bad),
+                    "the rolling resistance between the balls, m",
+                ),
+            ] {
+                for system in [system, make(bad, bad)] {
+                    let named = system.refusal().expect("refused").to_string();
+                    assert!(named.contains("the rolling resistance"), "{bad}: {named}");
+                }
+                let mut system = make(
+                    if whose.contains("wall") { bad } else { 0.0 },
+                    if whose.contains("wall") { 0.0 } else { bad },
+                )
+                .with_contact_step(Time::ms(1.0));
+                let named = system.refusal().expect("refused").to_string();
+                assert!(named.contains(whose), "{bad}: {named}");
+                let stepped = system.step(Time::ZERO, Time::ms(1.0), &mut Exchange::new());
+                assert_eq!(stepped.unwrap_err().to_string(), named);
+            }
+        }
+        for (wall, balls, whose) in [
+            (1e-3, 0.0, "of wall 1 acts"),
+            (0.0, 1e-3, "between the balls acts"),
+        ] {
+            let named = make(wall, balls).refusal().expect("refused").to_string();
+            assert!(
+                named.contains(whose) && named.contains("contact step"),
+                "{named}"
+            );
+            let mut answered = make(wall, balls).with_contact_step(Time::ms(1.0));
+            assert_eq!(answered.refusal().map(|v| v.to_string()), None);
+            run(&mut answered, 0.01, 1);
+        }
+        assert!(make(0.0, 0.0).refusal().is_none());
     }
 }

@@ -44,8 +44,8 @@
 //! - A bounce slower than `g h` is taken as landed, and one up to twice that may be, which at a
 //!   tenth of a millisecond is 2 mm/s.
 //! - Where nothing turns the direction of the contact there is no error: a ball rolls down a
-//!   slope to rounding. Where something does, one ball over another, it is second order in the
-//!   step. A contact that begins, ends or goes from sliding to rolling within a step puts the ball
+//!   slope to rounding. Where something does, one ball over another or a path that curls across
+//!   a slope, it is second order in the step. A contact that begins, ends or goes from sliding to rolling within a step puts the ball
 //!   out by something like `g h^2`.
 //! - Such a contact can also leave the balls with a little more energy than they had. It is never
 //!   published as heat, being the wrong sign for it: the ledger carries it until a loss covers
@@ -62,7 +62,9 @@
 //!   the sliding speed and `R` the radii together, and one brushing a ceiling goes `g h^2 / 8`
 //!   into it. At its end they do not. So that they cannot come out the other side, `g h^2` may be
 //!   no more than a tenth of the smallest radius: 3 ms for a millimetre.
-//! - A rolling ball rolls for ever. There is no rolling resistance here and no spinning friction.
+//! - A ball given no rolling resistance rolls for ever. [`Wall::with_rolling_resistance`] and
+//!   [`HardSpheres::with_rolling_resistance`] give one, and it acts while a contact lasts: a hit
+//!   has none. Nothing here slows a ball spinning on the spot about the line it is pressed along.
 
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
@@ -128,12 +130,54 @@ pub struct Wall {
     pub plane: Ground,
     /// How bouncy and how grippy it is.
     pub surface: Surface,
+    /// How far ahead of a rolling ball's middle the wall pushes back; zero lets it roll for ever.
+    pub rolling: Length,
 }
 
 impl Wall {
     /// A wall on a plane, with a surface.
     pub fn new(plane: Ground, surface: Surface) -> Wall {
-        Wall { plane, surface }
+        Wall {
+            plane,
+            surface,
+            rolling: Length::ZERO,
+        }
+    }
+
+    /// Resist rolling with a moment of up to `lever` times what presses the ball on.
+    ///
+    /// The surface gives under the ball and pushes back from a little ahead of its middle, and
+    /// `lever` is that distance. Over the ball's radius it is the coefficient of rolling
+    /// resistance, so a small ball stops sooner than a large one. A solid ball rolling at `v`
+    /// along a level floor goes `7 v^2 r / (10 lever g)`, and one at rest stays on a slope up to
+    /// `tan = lever / r`.
+    ///
+    /// It needs [`HardSpheres::with_contact_step`], since a hit is over at once and rolls nowhere.
+    ///
+    /// ```
+    /// use glam::DVec3;
+    /// use pantometry_core::{Domain, Exchange};
+    /// use pantometry_mechanics::{Ground, HardSpheres, Sphere, Surface, Wall};
+    /// use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Time, VelocityVec};
+    ///
+    /// let mut ball = Sphere::solid(Mass::kg(0.046), Length::mm(21.0), LengthVec::m(0.0, 0.0, 0.021))
+    ///     .with_velocity(VelocityVec::m_per_s(1.8, 0.0, 0.0));
+    /// ball.spin = DVec3::Y * (1.8 / 0.021);
+    /// let green = Wall::new(Ground::floor(), Surface::new(0.3, 0.4))
+    ///     .with_rolling_resistance(Length::mm(1.6));
+    /// let gravity = AccelerationVec::from_si(DVec3::Z * -9.80665);
+    /// let mut putt = HardSpheres::new("putt", &[ball], gravity, Surface::new(0.5, 0.2))
+    ///     .with_wall(green)
+    ///     .with_contact_step(Time::ms(1.0));
+    /// putt.step(Time::ZERO, Time::s(10.0), &mut Exchange::new()).unwrap();
+    ///
+    /// let far = 7.0 * 1.8 * 1.8 * 0.021 / (10.0 * 0.0016 * 9.80665);
+    /// assert!((putt.ball(0).position.to_si().x - far).abs() < 1e-5);
+    /// assert!(putt.ball(0).velocity.to_si().length() < 1e-12);
+    /// ```
+    pub fn with_rolling_resistance(mut self, lever: Length) -> Wall {
+        self.rolling = lever;
+        self
     }
 }
 
@@ -204,6 +248,8 @@ pub struct HardSpheres {
     name: String,
     gravity: DVec3,
     surface: Surface,
+    /// The lever of the resistance to one ball rolling on another, m.
+    rolling: f64,
     walls: Vec<Wall>,
     contact_step: Option<f64>,
     now: Motion,
@@ -223,6 +269,7 @@ impl HardSpheres {
             name: name.into(),
             gravity: gravity.to_si(),
             surface,
+            rolling: 0.0,
             walls: Vec::new(),
             contact_step: None,
             now: Motion {
@@ -279,6 +326,16 @@ impl HardSpheres {
     /// ```
     pub fn with_contact_step(mut self, step: Time) -> HardSpheres {
         self.contact_step = Some(step.to_si());
+        // Asked again whatever was wrong: a rolling resistance waits for this.
+        self.refusal = self.why_not();
+        self
+    }
+
+    /// Resist one ball rolling on another, as [`Wall::with_rolling_resistance`] does on a wall.
+    ///
+    /// It needs [`HardSpheres::with_contact_step`] too.
+    pub fn with_rolling_resistance(mut self, lever: Length) -> HardSpheres {
+        self.rolling = lever.to_si();
         if self.refusal.is_none() {
             self.refusal = self.why_not();
         }
@@ -340,6 +397,9 @@ impl HardSpheres {
         if let Some((what, value)) = bad_surface(&self.surface) {
             return Some(self.refuse(format!("{what} between the balls"), value));
         }
+        if !(self.rolling >= 0.0 && self.rolling.is_finite()) {
+            return Some(self.refuse("the rolling resistance between the balls, m", self.rolling));
+        }
         if let Some(h) = self.contact_step {
             if !(h > 0.0 && h.is_finite()) {
                 return Some(self.refuse("the contact step", h));
@@ -394,6 +454,10 @@ impl HardSpheres {
             if let Some((what, value)) = bad_surface(&wall.surface) {
                 return Some(self.refuse(format!("{what} of wall {w}"), value));
             }
+            let lever = wall.rolling.to_si();
+            if !(lever >= 0.0 && lever.is_finite()) {
+                return Some(self.refuse(format!("the rolling resistance of wall {w}, m"), lever));
+            }
         }
         for (i, a) in self.now.balls.iter().enumerate() {
             for (w, wall) in self.walls.iter().enumerate() {
@@ -409,6 +473,24 @@ impl HardSpheres {
                         self.refuse(format!("balls {i} and {j} start overlapping, m"), -gap),
                     );
                 }
+            }
+        }
+        // Last, because a contact step given later answers it and nothing else.
+        if self.contact_step.is_none() {
+            let wall = self.walls.iter().position(|w| w.rolling.to_si() > 0.0);
+            let idle = match wall {
+                _ if self.rolling > 0.0 => Some(("between the balls".to_string(), self.rolling)),
+                Some(w) => Some((format!("of wall {w}"), self.walls[w].rolling.to_si())),
+                None => None,
+            };
+            if let Some((whose, lever)) = idle {
+                return Some(self.refuse(
+                    format!(
+                        "the rolling resistance {whose} acts only while a contact lasts, and that \
+                         needs a contact step; m"
+                    ),
+                    lever,
+                ));
             }
         }
         None
@@ -547,10 +629,10 @@ impl HardSpheres {
             }
             for t in &mut touches {
                 if let Some(old) = motion.held.iter().find(|o| o.hit == t.hit) {
-                    let (load, grip) = old.total();
-                    let grip = grip - t.normal * grip.dot(t.normal);
+                    let given = old.total().across(t.normal);
                     if opened {
-                        (t.before, t.before_grip) = (load, grip);
+                        (t.before, t.before_grip) = (given.load, given.grip);
+                        t.before_brake = given.brake;
                         if !struck[t.hit.ball()] {
                             t.since = old.since;
                             t.keep = old.keep;
@@ -558,7 +640,8 @@ impl HardSpheres {
                     } else {
                         // Over a shorter time a contact is given less.
                         let less = h / motion.over;
-                        (t.load, t.grip) = (load * less, grip * less);
+                        (t.load, t.grip) = (given.load * less, given.grip * less);
+                        t.brake = given.brake * less;
                     }
                 }
             }
@@ -591,9 +674,9 @@ impl HardSpheres {
         for old in &motion.held {
             let mut t = self.touch(motion, old.hit);
             if t.gap <= near + 2.0 * self.slack(motion, old.hit) {
-                let (load, grip) = old.total();
-                t.load = load;
-                t.grip = grip - t.normal * grip.dot(t.normal);
+                let given = old.total().across(t.normal);
+                (t.load, t.grip, t.brake) = (given.load, given.grip, given.brake);
+                t.since = old.since;
                 closing.push(t);
             }
         }
@@ -800,12 +883,16 @@ impl HardSpheres {
             gives: 0.0,
             slides: 0.0,
             friction: 0.0,
+            turns: 0.0,
+            rolling: 0.0,
             pull: DVec3::ZERO,
             before: 0.0,
             before_grip: DVec3::ZERO,
+            before_brake: DVec3::ZERO,
             since: 0.0,
             load: 0.0,
             grip: DVec3::ZERO,
+            brake: DVec3::ZERO,
         };
         match hit {
             Hit::Pair(i, j) => {
@@ -820,6 +907,8 @@ impl HardSpheres {
                     gives,
                     slides: gives + turning(a) + turning(b),
                     friction: self.surface.friction,
+                    turns: 1.0 / a.inertia + 1.0 / b.inertia,
+                    rolling: self.rolling,
                     ..blank
                 }
             }
@@ -832,6 +921,8 @@ impl HardSpheres {
                     gives: light(b),
                     slides: light(b) + turning(b),
                     friction: wall.surface.friction,
+                    turns: 1.0 / b.inertia,
+                    rolling: wall.rolling.to_si(),
                     pull: self.gravity,
                     ..blank
                 }

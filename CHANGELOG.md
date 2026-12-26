@@ -74,6 +74,16 @@ protects nothing.
   their friction is over `tan 15` degrees and not if it is under; a floor carries the weight of
   what lies on it. Where a contact turns, one ball rolling over another, the error is second
   order in the step.
+- **Rolling resistance**: `Wall::with_rolling_resistance` and
+  `HardSpheres::with_rolling_resistance` take a lever, the distance ahead of its middle that a
+  rolling ball is pushed back from, and `rolling_resistance_mm` is the scene's key for both. A
+  solid ball stops after `7 v^2 r / 10 b g`, a ball at rest stays on a slope up to `b / r`, and one
+  rolled across a slope curls to rest where its closed form says. Stated without a contact step it
+  is refused by name, since a hit rolls nowhere. A ball given none rolls for ever, as before.
+- **Friction on a path that curls is second order in the contact step.** It was read at the end
+  of each half step, so the slip of a ball thrown across a slope was 0.4 mm/s out at a
+  millisecond and halved with it. It is 1.3e-7 m/s out now. A slide in a straight line was exact
+  and is the same; a break or a heap comes out in different bits.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.
 - **Balls can be written in a scene.** The kind `balls` states each ball's place, velocity,
   spin, size, mass and whether it is solid or a shell, and the flat walls around them; a slope
