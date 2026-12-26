@@ -513,7 +513,9 @@ var RUN = JSON.parse(document.getElementById("run").textContent);
 var MAPS = JSON.parse(document.getElementById("maps").textContent);
 var F = RUN.frames, N = F.length;
 var frame = 0, playing = true, last = 0, speed = 1;
-var cam = {az:0.7, el:0.4, dist:2.5}, drag = null, dragging = null;
+var cam = {az:0.7, el:0.4, dist:2.5}, drag = null, dragging = null, share = 1;
+/* The camera the page opens with, which every 3D view is sized for. `cam` moves and this does not. */
+var OPEN = {az:cam.az, el:cam.el, dist:cam.dist};
 
 /* ---- colour ---------------------------------------------------------------------------------
    The two tables come from `pantometry-view::ramp`, which is where their properties are pinned:
@@ -660,7 +662,8 @@ var DPR = Math.min(3, window.devicePixelRatio || 1);
 var views = [].slice.call(document.querySelectorAll("canvas.view")).map(function(c){
   return {c:c, ctx:c.getContext("2d"), kind:c.dataset.kind, panel:c.dataset.panel,
           aspect: Number(c.dataset.aspect) || 2.2,
-          slot:c.dataset.slot || c.dataset.panel || "series", hit:null, w:0, h:0};
+          slot:c.dataset.slot || c.dataset.panel || "series", hit:null, w:0, h:0,
+          near:true, share:1, cost:0};
 });
 function resize(v){
   var cw = v.c.clientWidth || v.c.width || 1200;
@@ -872,11 +875,13 @@ function drawSlices(v, f){
 /* Rendered into a small buffer and scaled up. The softness that costs is honest — this view is
    for shape, and the montage beside it carries the numbers.
 
-   Two buffer sizes. Measured in node with a stub canvas, in the main realm: the espresso scene's
-   volume takes 30 ms a frame at 220x150x48, and a drag fires a pointermove far more often than
-   16 ms apart. So a drag renders at a quarter of the pixels and settles to full quality when the
-   pointer stops. */
-var VOL = {w:260, h:170}, VOL_DRAFT = {w:120, h:80};
+   Two buffer sizes, in pixels and not in sides: the buffer takes the shape of the canvas it fills,
+   or a wide box is fitted to a narrower picture than the one it is in. Measured in node with a stub
+   canvas, in the main realm: the espresso scene's volume takes 30 ms a frame at 220x150x48, and a
+   drag fires a pointermove far more often than 16 ms apart. So a drag renders at a quarter of the
+   pixels and settles to full quality when the pointer stops, and so does a run that plays slower
+   than its own clock: see `loop`. */
+var VOL = 260*170, SHARES = [1, 0.5, 120*80/VOL];
 
 /* Opacity from value, and the choice is not cosmetic.
 
@@ -892,7 +897,10 @@ function opacity(t, signed){
 
 function drawVolume(v, f){
   var x = begin(v), w = v.w, h = v.h, p = panelOf(f, v.panel), R = range[v.panel];
-  var buf = (dragging === v) ? VOL_DRAFT : VOL, VW = buf.w, VH = buf.h;
+  /* Any drag, not a drag of this view: the camera is shared, so turning one turns them all. */
+  v.share = dragging !== null ? SHARES[2] : share;
+  var ph = h - 34, shape = w/ph;
+  var VH = Math.max(8, Math.round(Math.sqrt(VOL*v.share/shape))), VW = Math.max(8, Math.round(VH*shape));
   /* Two samples per cell along the longest axis, capped. Forty-eight steps through a nine-cell
      grid is five times the sampling the data can support and costs exactly that much. */
   var STEPS = Math.max(12, Math.min(64, 2*Math.max(p.nx, p.ny, p.nz)));
@@ -908,12 +916,14 @@ function drawVolume(v, f){
   var B=basis(), fwd=B.fwd, right=B.right, up=B.up;
   var eye=[-fwd[0]*cam.dist, -fwd[1]*cam.dist, -fwd[2]*cam.dist];
 
-  var img=x.createImageData(VW, VH), d=img.data, aspect=VW/VH, k=0, lit=0;
+  /* A ray's slope is its place on the canvas over the focal length, both in CSS pixels. */
+  var fo = focal(ex, w, ph);
+  var img=x.createImageData(VW, VH), d=img.data, k=0, lit=0;
   var tbl = R.table, nxy = p.nx*p.ny;
   for(var py=0; py<VH; py++){
-    var sv=(1 - 2*(py+0.5)/VH)*0.75;
+    var sv=(0.5 - (py+0.5)/VH)*ph/fo;
     for(var px=0; px<VW; px++){
-      var su=(2*(px+0.5)/VW - 1)*0.75*aspect;
+      var su=((px+0.5)/VW - 0.5)*w/fo;
       var dir=[fwd[0]+right[0]*su+up[0]*sv, fwd[1]+right[1]*su+up[1]*sv, fwd[2]+right[2]*su+up[2]*sv];
       var ln=Math.hypot(dir[0],dir[1],dir[2]); dir=[dir[0]/ln,dir[1]/ln,dir[2]/ln];
 
@@ -967,9 +977,7 @@ function drawVolume(v, f){
   var tmp=document.createElement("canvas"); tmp.width=VW; tmp.height=VH;
   tmp.getContext("2d").putImageData(img,0,0);
   x.imageSmoothingEnabled=true;
-  var scale=Math.min(w/VW,(h-34)/VH);
-  var offX=(w-VW*scale)/2, offY=(h-34-VH*scale)/2;
-  x.drawImage(tmp,offX,offY,VW*scale,VH*scale);
+  x.drawImage(tmp,0,0,w,ph);
 
   /* **The shape somebody designed, over the cells it became.** The raycast above turns a screen
      point into a ray; this is that inverted -- a world point into a screen point -- so the outline
@@ -990,8 +998,7 @@ function drawVolume(v, f){
         if(a<=1e-6) return null;
         var su=(d[0]*right[0]+d[1]*right[1]+d[2]*right[2])/a;
         var sv=(d[0]*up[0]+d[1]*up[1]+d[2]*up[2])/a;
-        return {x: offX + ((su/(0.75*aspect))+1)*VW/2*scale,
-                y: offY + (1-sv/0.75)*VH/2*scale};
+        return {x: w/2 + su*fo, y: ph/2 - sv*fo};
       };
       x.strokeStyle="rgba(214,222,232,0.55)"; x.lineWidth=1.1;
       x.beginPath();
@@ -1041,8 +1048,7 @@ function drawVolume(v, f){
 /* ---- 3D: paths, depth sorted --------------------------------------------------------------- */
 function drawLayout(v, f){
   var x=begin(v), w=v.w, h=v.h, p=panelOf(f,v.panel), R=range[v.panel];
-  var b=p.b, s={c:[(b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2],
-                span:Math.max(b[3]-b[0],b[4]-b[1],b[5]-b[2])||1};
+  var b=p.b, s=framed(b, w, h);
 
   /* Sorted by mean depth and drawn back to front, so a ray in front covers one behind rather
      than whichever happened to be last in the array. */
@@ -1084,13 +1090,40 @@ function basis(){
   var ca=Math.cos(cam.az), sa=Math.sin(cam.az), ce=Math.cos(cam.el), se=Math.sin(cam.el);
   return {right:[ca, -sa, 0], up:[se*sa, se*ca, ce], fwd:[ce*sa, ce*ca, -se]};
 }
+/* The focal length, in CSS pixels, that puts the furthest corner of a box at 0.85 of the way to the
+   edge of a `w` by `h` picture. `ex` is the box's sides over its longest.
+
+   There was none: every view was drawn at one focal length, set for nothing in particular, so a
+   unit box came out at a quarter of the picture's height and a flat plate or a strip at a tenth.
+   It is the focal length and not the distance, as `viewer_core::Camera::fit` argues: backing in
+   far enough to fill the picture puts the eye inside the box.
+
+   **For the camera the page opens with, and then left alone**, so a scene that is turned turns and
+   does not swell and shrink. Turned about z it stays in the picture or a fiftieth outside it; a flat
+   one looked straight down on reaches past the edge, and the wheel brings it back. */
+function focal(ex, w, h){
+  var ca=Math.cos(OPEN.az), sa=Math.sin(OPEN.az), ce=Math.cos(OPEN.el), se=Math.sin(OPEN.el), m=0;
+  for(var i=0;i<8;i++){
+    var X=(i&1?0.5:-0.5)*ex[0], Y=(i&2?0.5:-0.5)*ex[1], Z=(i&4?0.5:-0.5)*ex[2];
+    var d=ce*sa*X + ce*ca*Y - se*Z + OPEN.dist;
+    m=Math.max(m, Math.abs(ca*X - sa*Y)/d/(w/2), Math.abs(se*sa*X + se*ca*Y + ce*Z)/d/(h/2));
+  }
+  /* A box with no size has nothing to fit. */
+  return m > 0 ? 0.85/m : 0.6*Math.min(w, h);
+}
+function framed(b, w, h){
+  var e=[b[3]-b[0], b[4]-b[1], b[5]-b[2]], span=Math.max(e[0],e[1],e[2])||1;
+  return {c:[(b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2], span:span,
+          fo:focal([e[0]/span, e[1]/span, e[2]/span], w, h)};
+}
+/* `k` is how many pixels one span covers at this point's depth. */
 function project(pt, s, w, h){
   var X=(pt[0]-s.c[0])/s.span, Y=(pt[1]-s.c[1])/s.span, Z=(pt[2]-s.c[2])/s.span;
   var B=basis(), r=B.right, u=B.up, f=B.fwd;
   var x1=r[0]*X+r[1]*Y+r[2]*Z, y1=u[0]*X+u[1]*Y+u[2]*Z, z2=f[0]*X+f[1]*Y+f[2]*Z;
   var d=z2+cam.dist; if(d<0.05)d=0.05;
-  var fo=(Math.min(w,h)*0.60)/d;
-  return {x:w/2+x1*fo, y:h/2-y1*fo, d:d, s:fo/Math.min(w,h)};
+  var k=s.fo/d;
+  return {x:w/2+x1*k, y:h/2-y1*k, d:d, k:k};
 }
 /* ---- 3D: a solid, painted back to front ---------------------------------------------------
    The painter's algorithm over triangles, which is what a 2D canvas can do: sorted by mean
@@ -1104,8 +1137,7 @@ function project(pt, s, w, h){
    a triangle, and flat shading is the honest version of what it can draw. */
 function drawSolid(v, f){
   var x=begin(v), w=v.w, h=v.h, p=panelOf(f,v.panel), R=range[v.panel];
-  var b=p.b, s={c:[(b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2],
-                span:Math.max(b[3]-b[0],b[4]-b[1],b[5]-b[2])||1};
+  var b=p.b, s=framed(b, w, h);
   var n=p.t.length/3, order=[];
   for(var k=0;k<n;k++){
     var i0=p.t[3*k], i1=p.t[3*k+1], i2=p.t[3*k+2];
@@ -1154,8 +1186,7 @@ function shadeOf(c, k){
 
 function drawScene(v, f){
   var x=begin(v), w=v.w, h=v.h, p=panelOf(f,v.panel), R=range[v.panel];
-  var b=p.b, s={c:[(b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2],
-                span:Math.max(b[3]-b[0],b[4]-b[1],b[5]-b[2])||1};
+  var b=p.b, s=framed(b, w, h);
   if(p.boxed){
     var cs=[];
     for(var i=0;i<8;i++) cs.push(project([i&1?b[3]:b[0], i&2?b[4]:b[1], i&4?b[5]:b[2]], s, w, h));
@@ -1169,11 +1200,13 @@ function drawScene(v, f){
     q.val=p.v[k]; q.i=k; pts.push(q);
   }
   pts.sort(function(a,b2){ return b2.d-a.d; });
-  var base = p.v.length > 40 ? 6 : 14;
+  /* A body with no size is a mark, and a mark must not hide the next one: a tenth of the gap there
+     would be if they filled the box, and never more than seven pixels. It was 148 for a set of
+     forty or fewer, so four satellites and their planet were one pile of discs. */
+  var dot = Math.max(2.5, Math.min(7, 0.1*s.fo/OPEN.dist/Math.cbrt(p.v.length||1)));
   pts.forEach(function(q){
-    /* Its own size when the run says one: `q.s` is the picture's share of its side per span, at
-       this body's depth. */
-    q.r=Math.max(1.5, p.q ? p.q[q.i]/s.span*q.s*Math.min(w,h) : base*q.s*44);
+    /* Its own size when the run says one. */
+    q.r=Math.max(1.5, p.q ? p.q[q.i]/s.span*q.k : dot*OPEN.dist/q.d);
     x.beginPath(); x.arc(q.x,q.y,q.r,0,6.2832);
     x.fillStyle=css(R, R.at(q.val)); x.fill();
   });
@@ -1316,7 +1349,11 @@ function refreshLegend(){
 /* ---- what to redraw, and when ----------------------------------------------------------------
    Every view used to be redrawn on every pointermove of a drag, so rotating a cube also re-ran
    a 30 ms raycast for a volume nobody was touching. A view is redrawn when the frame moves, when
-   the camera moves and it is a camera view, or when it is resized. */
+   the camera moves and it is a camera view, or when it is resized.
+
+   And only when it is on the screen. A page of thirteen views drew all thirteen on
+   every tick, 57 ms of drawing for the two a window shows. One that is off it stays marked, and is
+   drawn when it is scrolled to or printed. */
 var dirty = {};
 function mark(which){
   views.forEach(function(v){
@@ -1338,12 +1375,26 @@ function drawOne(v){
   else if(v.kind==="scene") drawScene(v,f);
   else drawSeries(v);
 }
+/* What this view costs at full quality, which is what `loop` decides on: what the last drawing cost
+   over the share of its pixels a raycast had, and only a raycast has fewer than all. Read off every drawing and not off the first, which
+   is the slowest there is -- the browser has not compiled anything yet -- and would leave a run rough
+   that could be drawn in full. */
+function timed(v){
+  var t0 = performance.now();
+  drawOne(v);
+  v.cost = (performance.now() - t0)/v.share;
+}
+/* Back to full quality: what was drawn rough is marked, and the caller renders. */
+function settle(){
+  share = 1;
+  views.forEach(function(v){ if(v.share < 1) dirty[v.slot] = true; });
+}
 function render(){
   views.forEach(function(v){
     if(resize(v)) dirty[v.slot] = true;
-    if(!dirty[v.slot]) return;
+    if(!dirty[v.slot] || !v.near) return;
     dirty[v.slot] = false;
-    drawOne(v);
+    timed(v);
   });
   refreshLegend();
   document.getElementById("tick").textContent =
@@ -1358,9 +1409,12 @@ function goto_(i){
   frame = ((i % N) + N) % N;
   mark("frame"); render();
 }
-function pause(){ playing=false; play.textContent="Play"; }
+function pause(){ playing=false; play.textContent="Play"; settle(); }
 scrub.oninput=function(){ pause(); goto_(Number(scrub.value)); };
-play.onclick=function(){ playing=!playing; play.textContent=playing?"Pause":"Play"; };
+play.onclick=function(){
+  if(playing){ pause(); render(); return; }
+  playing=true; play.textContent="Pause";
+};
 document.getElementById("back").onclick=function(){ pause(); goto_(frame-1); };
 document.getElementById("fwd").onclick=function(){ pause(); goto_(frame+1); };
 document.getElementById("speed").onchange=function(e){ speed = Number(e.target.value) || 1; };
@@ -1387,6 +1441,8 @@ views.forEach(function(v){
   var b = document.getElementById("png-" + v.slot);
   if(!b) return;
   b.onclick = function(){
+    /* A figure is saved at full quality, whatever a playing run is being drawn at. */
+    if(v.share < 1){ var was = share; share = 1; timed(v); share = was; }
     var a = document.createElement("a");
     a.href = v.c.toDataURL("image/png");
     a.download = v.slot.replace(/[^\w.-]+/g, "_") + "-frame" + (frame+1) + ".png";
@@ -1440,6 +1496,24 @@ views.filter(function(v){
   },{passive:false});
 });
 
+if(window.IntersectionObserver){
+  var io = new IntersectionObserver(function(list){
+    list.forEach(function(e){
+      views.forEach(function(v){ if(v.c === e.target) v.near = e.isIntersecting; });
+    });
+    render();
+  });
+  views.forEach(function(v){ io.observe(v.c); });
+}
+/* Paper has no edge to scroll past. */
+window.addEventListener("beforeprint", function(){
+  var was = views.map(function(v){ return v.near; });
+  settle();
+  views.forEach(function(v){ v.near = true; });
+  render();
+  views.forEach(function(v, i){ v.near = was[i]; });
+});
+
 if(window.ResizeObserver){
   var ro = new ResizeObserver(function(){ render(); });
   views.forEach(function(v){ ro.observe(v.c); });
@@ -1452,7 +1526,20 @@ if (window.matchMedia("(prefers-reduced-motion: reduce)").matches){ pause(); }
 /* 16 frames a second at 1x. A run is not a film and a reader is comparing frames, not watching
    one; faster than this and a 12-frame run is over before it has been seen. */
 function loop(now){
-  if(playing && now-last > 62/speed){ last=now; frame=(frame+1)%N; mark("frame"); render(); }
+  /* **A run that cannot keep up is drawn rougher while it plays, and in full when it stops.** What
+     is asked is what the raycasts on the screen cost at full quality, and what they may have is two
+     thirds of the tick less what the other views take. Finer again only with a third of that to spare, or a run on the line
+     would flicker between the two. One frame has nothing to play, so it is never the rough one. */
+  if(playing && N > 1 && now-last > 62/speed){
+    var owed = 0, may = 0.65*62/speed, i = 0;
+    views.forEach(function(v){
+      if(!v.near) return;
+      if(v.kind === "volume") owed += v.cost; else may -= v.cost;
+    });
+    while(i < 2 && owed*SHARES[i] > (SHARES[i] > share ? 0.67*may : may)) i++;
+    share = SHARES[i];
+    last=now; frame=(frame+1)%N; mark("frame"); render();
+  }
   requestAnimationFrame(loop);
 }
 mark("all");

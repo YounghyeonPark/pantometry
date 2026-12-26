@@ -60,7 +60,7 @@ function checkCamera(r) {
           'basis ' + !!b + ', project ' + !!p)) return;
   const cam = { az: 0, el: 0, dist: 2.5 };
   const lib = new Function('cam', b + p + 'return { basis: basis, project: project };')(cam);
-  const W = 400, s = { c: [0, 0, 0], span: 1 }, fo = (W * 0.6) / cam.dist, h = 1e-4;
+  const W = 400, s = { c: [0, 0, 0], span: 1, fo: W * 0.6 }, fo = s.fo / cam.dist, h = 1e-4;
   // Rows: right, up, toward the eye. Columns: world x, y, z. The page's y runs down and `d` grows
   // away from the eye, so both are negated.
   const gradient = () => [0, 1, 2].map((k) => {
@@ -118,6 +118,8 @@ function checkBalls(r) {
   const start = /\nvar cam = (\{[^}]*\})/.exec(code);
   const grab = (name) =>
     code.match(new RegExp('\\nfunction ' + name + '\\([^)]*\\)\\{[\\s\\S]*?\\n\\}\\n'))[0];
+  const own = (cam) => new Function(grab('basis') + grab('focal') + grab('framed') + grab('project')
+    + 'var cam = ' + cam + ', OPEN = cam; return { basis: basis, framed: framed, project: project };')();
   const run = JSON.parse(r.byId.run.textContent);
   let held = 0;
   for (const c of r.canvases) {
@@ -126,11 +128,9 @@ function checkBalls(r) {
     const p = run.frames[0].panels.find((q) => q.name === c.dataset.panel);
     if (!p || !p.q) continue;
     if (!ok(start, 'the page says what camera it starts with')) return held;
-    const lib = new Function(grab('basis') + grab('project') + 'var cam = ' + start[1]
-      + '; return { basis: basis, project: project };')();
-    const b = p.b, right = lib.basis().right, rect = c.getBoundingClientRect();
-    const s = { c: [0, 1, 2].map((k) => (b[k] + b[k + 3]) / 2),
-                span: Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) || 1 };
+    const lib = own(start[1]);
+    const right = lib.basis().right, rect = c.getBoundingClientRect();
+    const s = lib.framed(p.b, rect.width, rect.height);
     const want = p.q.map((radius, i) => {
       const at = [0, 1, 2].map((k) => p.p[3 * i + k]);
       const rim = at.map((v, k) => v + radius * right[k]);
@@ -153,7 +153,214 @@ function checkBalls(r) {
   return held;
 }
 
+// --- how much of the picture a scene fills -------------------------------------------------------
+// The furthest corner of what a 3D view frames lands 0.85 of the way to the edge, when the page
+// opens. Every view was drawn at one focal length and none of them reached 0.4 of the way up.
+//
+// The camera here is this file's own, written from the convention in `viewer_core::Camera` (azimuth
+// 0.7, elevation 0.4, 2.5 spans away) and not lifted out of the page, and what it is held against is
+// what was drawn:
+//
+// - bodies: their box is drawn as lines when it is a real wall, so the run is told that it is;
+// - a volume: every sample is made the top of its scale but one, so each ray that meets the box
+//   leaves the background, and the lit part of the image is the box's outline. It is read to a
+//   pixel of a buffer about 150 high, at both of the sizes a volume is drawn at;
+// - paths and solids have no box to draw, and the furthest vertex is only ever inside it: held to
+//   the edge and not to 0.85.
+//
+// Counts what it held into `fitted`, by kind of view.
+const LOOK = (() => {
+  const ca = Math.cos(0.7), sa = Math.sin(0.7), ce = Math.cos(0.4), se = Math.sin(0.4);
+  return { right: [ca, -sa, 0], up: [se * sa, se * ca, ce], fwd: [ce * sa, ce * ca, -se], dist: 2.5 };
+})();
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Where a point in the box's own frame lands, as shares of a half picture right and up of the middle,
+// when the box's furthest corner is at 0.85.
+function placer(b, w, h) {
+  const e = [0, 1, 2].map((k) => b[k + 3] - b[k]), span = Math.max(...e);
+  const plain = (q) => {
+    const n = q.map((v, k) => (v - (b[k] + b[k + 3]) / 2) / span);
+    const d = dot(LOOK.fwd, n) + LOOK.dist;
+    return [dot(LOOK.right, n) / d / (w / 2), dot(LOOK.up, n) / d / (h / 2)];
+  };
+  const corners = [];
+  for (let i = 0; i < 8; i++) corners.push([0, 1, 2].map((k) => b[k + ((i >> k) & 1 ? 3 : 0)]));
+  const most = Math.max(...corners.map(plain).flat().map(Math.abs));
+  const place = (q) => plain(q).map((v) => 0.85 * v / most);
+  place.corners = corners;
+  return place;
+}
+// How far the box reaches right, left, up and down of the middle.
+function reach(b, w, h) {
+  const place = placer(b, w, h), at = place.corners.map(place);
+  const side = (f) => Math.max(...at.map(f));
+  return [side((q) => q[0]), side((q) => -q[0]), side((q) => q[1]), side((q) => -q[1])];
+}
+function checkFit(path) {
+  // A strip along x is the one box here that is held by the picture's width: every other scene CI
+  // runs meets the top or the bottom first, and a fit that forgot the width passed them all.
+  const filled = (strip) => (run) => {
+    for (const f of run.frames) {
+      for (const p of f.panels) {
+        if (strip && p.kind === 'points') p.b = [0, 0, 0, 1, 0.02, 0.02];
+        if (strip && p.kind === 'field' && p.nz > 1) p.e = [0, 0, 0, 1, 0.02, 0.02];
+        if (p.kind === 'points') p.boxed = true;
+        if (p.kind === 'field' && p.nz > 1) {
+          const mid = (p.nz >> 1) * p.nx * p.ny + (p.ny >> 1) * p.nx + (p.nx >> 1);
+          p.v = p.v.map((_, i) => (i === mid ? 0 : 1));
+        }
+      }
+    }
+  };
+  // The last page is one whose raycasts cost a second each, so it plays rough.
+  for (const [rough, strip] of [[false, false], [false, true], [true, false]]) {
+    const r = load(path, { edit: filled(strip), slow: rough ? 1000 : 0 });
+    const run = JSON.parse(r.byId.run.textContent);
+    if (rough) {
+      if (run.frames.length < 2) break;
+      r.step(1);
+    }
+    let volumes = 0;
+    for (const c of r.canvases) {
+      const p = run.frames[0].panels.find((q) => q.name === c.dataset.panel);
+      const slot = c.dataset.slot, w = parseFloat(c.clientWidth), h = parseFloat(c.style.height);
+      if (c.dataset.kind === 'volume') {
+        const image = r.images.filter((i) => i.slot === slot).pop();
+        if (!ok(image, slot + ': the raycast handed over an image')) continue;
+        const small = image.width * image.height < 12000;
+        ok(small === rough, slot + ': a volume is drawn ' + (rough ? 'rough' : 'in full') + ' '
+           + (rough ? 'while its run cannot keep up' : 'when the page opens'),
+           'the buffer was ' + image.width + ' by ' + image.height);
+        // The whole picture above the colour bar, or a wide box is fitted to a narrower one.
+        const ph = h - 34;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (let j = 0; j < image.height; j++) {
+          for (let i = 0; i < image.width; i++) {
+            const at = 4 * (j * image.width + i);
+            if (image.data[at] === 10 && image.data[at + 1] === 14 && image.data[at + 2] === 19) continue;
+            x0 = Math.min(x0, i); x1 = Math.max(x1, i + 1);
+            y0 = Math.min(y0, j); y1 = Math.max(y1, j + 1);
+          }
+        }
+        const got = [2 * x1 / image.width - 1, 1 - 2 * x0 / image.width,
+                     1 - 2 * y0 / image.height, 2 * y1 / image.height - 1];
+        const want = reach(p.e, w, ph);
+        // A corner is a point, and the rays either side of it miss it: up to two pixels short.
+        const slack = [4 / image.width, 4 / image.width, 4 / image.height, 4 / image.height];
+        const out = got.map((v, k) => Math.abs(v - want[k]) / slack[k]);
+        ok(Math.max(...out) <= 1, slot + ': the volume fills its picture' + (rough ? ', drawn rough' : ''),
+           'right, left, up, down: drawn ' + got.map((v) => v.toFixed(3)) + ', wanted '
+           + want.map((v) => v.toFixed(3)));
+        volumes++; fitted.volume++;
+        // The designed outline lands on the render: each end of each edge, where this camera puts it.
+        const des = (run.design || {})[c.dataset.panel];
+        if (des && des.e && !rough && !strip) {
+          const place = placer(p.e, w, ph), lines = c._ctx._seen.lines;
+          const off = Math.max(...des.e.map((v, k) => {
+            const q = place([0, 1, 2].map((a) => des.p[3 * v + a]));
+            return lines[k] ? Math.max(Math.abs(lines[k][0] - w / 2 * (1 + q[0])),
+                                       Math.abs(lines[k][1] - ph / 2 * (1 - q[1]))) : Infinity;
+          }));
+          ok(off < 1e-6, slot + ': the designed outline is where the cells are',
+             'the worst end is ' + off + ' px out');
+        }
+      } else if (c.dataset.kind === 'scene' && !rough) {
+        const lines = c._ctx._seen.lines;
+        const got = [Math.max(...lines.map((q) => q[0])) / (w / 2) - 1,
+                     1 - Math.min(...lines.map((q) => q[0])) / (w / 2),
+                     1 - Math.min(...lines.map((q) => q[1])) / (h / 2),
+                     Math.max(...lines.map((q) => q[1])) / (h / 2) - 1];
+        const want = reach(p.b, w, h);
+        ok(Math.max(...got.map((v, k) => Math.abs(v - want[k]))) < 1e-9,
+           slot + ': the box round the bodies fills its picture',
+           'right, left, up, down: drawn ' + got + ', wanted ' + want);
+        fitted.scene++;
+      } else if ((c.dataset.kind === 'layout' || c.dataset.kind === 'solid') && !rough && !strip) {
+        const far = Math.max(...c._ctx._seen.lines.map((q) =>
+          Math.max(Math.abs(q[0] / (w / 2) - 1), Math.abs(q[1] / (h / 2) - 1))));
+        ok(far > 0.4 && far <= 0.85 + 1e-9, slot + ': what is drawn fills its picture',
+           'the furthest vertex is ' + far.toFixed(3) + ' of the way to the edge');
+        fitted[c.dataset.kind]++;
+      }
+    }
+    // Stopping puts the picture back, and so does saving it while it plays.
+    if (rough && volumes) {
+      const all = r.canvases.filter((c) => c.dataset.kind === 'volume').map((c) => c.dataset.slot);
+      // What was drawn by one thing done and by nothing before it: a full picture left by the last
+      // question would answer this one.
+      const drawn = (doing) => {
+        r.images.length = 0;
+        doing();
+        return all.map((slot) => {
+          const i = r.images.filter((q) => q.slot === slot).pop();
+          return i ? (i.width * i.height > 40000 ? 'full' : i.width * i.height > 12000 ? 'half' : 'rough')
+            : 'none';
+        });
+      };
+      const each = (got, want) => got.every((q) => q === want);
+      const play = () => r.byId.play.onclick();
+      let got = drawn(play);
+      ok(each(got, 'full'), 'pausing draws every volume in full', got.join(' '));
+      play();
+      got = drawn(() => r.step(1));
+      ok(each(got, 'rough'), 'and playing again draws them rough', got.join(' '));
+      got = drawn(() => r.savePng(all[0]));
+      ok(got[0] === 'full' && each(got.slice(1), 'none'),
+         all[0] + ': a saved figure is at full quality while the run plays rough', got.join(' '));
+      // A cost is what it would be at full quality. Taken as it was, a rough drawing looks cheap, the
+      // next is finer and too dear, and the picture flickers between the two for the whole run.
+      r.scroll(all.slice(0, 1));
+      r.slow = 160;
+      r.step(2);
+      const steady = new Set();
+      for (let i = 0; i < 6; i++) steady.add(drawn(() => r.step(1))[0]);
+      ok(steady.size === 1 && steady.has('rough'), 'and it is as rough on every tick',
+         [...steady].join(' '));
+      // The first drawing is the slowest, so a run judged by it alone would stay rough for good.
+      r.slow = 0.01;
+      r.scroll(all);
+      r.step(3);
+      got = drawn(() => r.step(1));
+      ok(each(got, 'full'), 'a run that has caught up is drawn in full while it plays', got.join(' '));
+    }
+  }
+}
+
+// --- what is off the screen is not drawn ---------------------------------------------------------
+function checkSkips(path) {
+  const r = load(path);
+  const work = (c) => Object.values(c._ctx._calls).reduce((a, b) => a + b, 0);
+  const slots = r.canvases.map((c) => c.dataset.slot);
+  // Drawn once when the page opens, all of them, before the browser has said what is on the screen.
+  ok(r.canvases.every((c) => work(c) > 0), 'every view is drawn when the page opens');
+  r.scroll(slots.slice(0, 1));
+  let was = r.canvases.map(work);
+  r.press('End');
+  let now = r.canvases.map(work);
+  ok(now[0] > was[0], slots[0] + ': the view on the screen is drawn when the frame moves');
+  ok(now.every((n, i) => i === 0 || n === was[i]), 'and no view off it is',
+     slots.filter((_, i) => i > 0 && now[i] !== was[i]).join(', '));
+  if (slots.length > 1) {
+    was = now;
+    r.scroll(slots.slice(1, 2));
+    now = r.canvases.map(work);
+    ok(now[1] > was[1], slots[1] + ': a view that missed a frame is drawn when it is scrolled to');
+    ok(now[0] === was[0], slots[0] + ': and one that missed nothing is not');
+    r.press('Home');
+    was = r.canvases.map(work);
+    r.print();
+    now = r.canvases.map(work);
+    ok(now[0] > was[0] && now.slice(2).every((n, i) => n > was[i + 2]),
+       'printing draws every view that missed a frame');
+    was = now;
+    r.press('End');
+    now = r.canvases.map(work);
+    ok(now[0] === was[0], 'and after it what is off the screen is left alone again');
+  }
+}
+
 let balls = 0;
+const fitted = { scene: 0, volume: 0, layout: 0, solid: 0 };
 
 function checkReport(path) {
   current = path;
@@ -168,6 +375,8 @@ function checkReport(path) {
   }
   checkCamera(r);
   balls += checkBalls(r);
+  checkFit(path);
+  checkSkips(path);
 
   // --- the colour table that reached the page -------------------------------------------------
   const maps = JSON.parse(r.byId.maps.textContent);
@@ -291,13 +500,30 @@ function checkReport(path) {
     if (!['heatmap', 'slices', 'profile', 'scene', 'series'].includes(c.dataset.kind)) continue;
     // The element is 1148 CSS pixels wide in the stub; aim at the middle of it.
     const rect = c.getBoundingClientRect();
+    let aims = [[0.5, 0.5], [0.4, 0.45], [0.6, 0.55], [0.5, 0.35], [0.35, 0.6]]
+      .map(([fx, fy]) => [rect.width * fx, rect.height * fy]);
+    if (c.dataset.kind === 'scene') {
+      // **At the bodies, and at every one of them.** Five points in the middle found one because
+      // a body with no size was a disc 148 pixels in radius: four satellites covered the view.
+      const p = run.frames[0].panels.find((q) => q.name === c.dataset.panel);
+      aims = c._ctx._seen.arcs.slice(-p.v.length);
+      ok(aims.length === p.v.length && aims.every((q) => r.hover(slot, q[0], q[1]).length > 0),
+         slot + ': every body answers where it is drawn');
+      if (!p.q) {
+        const most = Math.max(...aims.map((q) => q[2]));
+        // Seven pixels at the middle of the picture; the nearest corner of the box is at two thirds
+        // of that distance or more.
+        ok(most <= 7 / 0.65, slot + ': a body with no size is a mark and hides nothing',
+           'the largest is ' + most.toFixed(1) + ' px in radius');
+      }
+    }
     let got = '';
-    for (const [fx, fy] of [[0.5, 0.5], [0.4, 0.45], [0.6, 0.55], [0.5, 0.35], [0.35, 0.6]]) {
-      got = r.hover(slot, rect.width * fx, rect.height * fy);
+    for (const [x, y] of aims) {
+      got = r.hover(slot, x, y);
       if (got) break;
     }
     ok(got.length > 0, slot + ': hovering reads a value back',
-       'the readout stayed empty over five points in the middle of the view');
+       'the readout stayed empty over ' + aims.length + ' points');
   }
 
   // --- the animation runs, and how fast --------------------------------------------------------
@@ -306,6 +532,9 @@ function checkReport(path) {
   // report reported a median frame time of 0.0 ms, because by then the loop was paused and
   // `step` was timing an early return. The frame counter is asserted to have moved, so a future
   // change that pauses here fails instead of reporting a very fast nothing.
+  // With three views on the screen, which is as many as a window shows: a page of thirteen was
+  // timed drawing all of them, and the page does not do that any more.
+  r.scroll(slots.slice(0, 3));
   const seen = new Set([r.byId.tick.textContent]);
   const times = [];
   for (let i = 0; i < 12; i++) {
@@ -333,7 +562,7 @@ function checkReport(path) {
     const sorted = times.slice().sort((a, b) => a - b);
     const median = sorted[sorted.length >> 1];
     note('median frame ' + median.toFixed(1) + ' ms, worst ' + sorted[sorted.length - 1].toFixed(1)
-         + ' ms, over ' + slots.length + ' view(s)');
+         + ' ms, with ' + Math.min(3, slots.length) + ' of ' + slots.length + ' view(s) on the screen');
     // 62 ms is the loop's own interval at 1x. A frame that takes longer than that cannot keep up
     // with its own clock, and this stub does no compositing, so a browser has strictly less room.
     ok(median < 62, 'a frame is drawn inside the interval the loop asks for',
@@ -341,6 +570,7 @@ function checkReport(path) {
   }
 
   // --- dragging a 3D view, and a display that is not 1x ------------------------------------------
+  r.scroll(slots);
   const spin = r.canvases.find((c) => ['scene', 'volume', 'layout'].includes(c.dataset.kind));
   if (spin) {
     const listeners = spin._listeners;
@@ -393,11 +623,17 @@ if (!paths.length) {
 }
 paths.forEach(checkReport);
 note(balls + ' balls held to their size');
+note(Object.entries(fitted).map(([k, n]) => n + ' ' + k).join(', ')
+     + ' views held to how much of the picture they fill');
 // The check above is conditional on a run whose bodies say how big they are. CI passes one and says
 // so with this, so that dropping the scene from its list fails instead of checking nothing.
 if (process.env.REPORT_CHECK_BALLS) {
   ok(balls > 0, 'some report given here has balls that say their size', 'none of '
      + paths.length + ' did');
+  // The same for each kind of 3D view: two of the four were in no report CI gave this.
+  for (const [k, n] of Object.entries(fitted)) {
+    ok(n > 0, 'some report given here has a ' + k + ' view to hold', 'none of ' + paths.length + ' did');
+  }
 }
 
 console.log('\n' + checks + ' checks, ' + failures + ' failed');

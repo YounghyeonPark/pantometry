@@ -86,6 +86,15 @@ protects nothing.
   and is the same; a break or a heap comes out in different bits.
 - **Scene 46, a green read uphill, downhill and across**: 2.433 m up and 4.103 down on a green that
   would read 3.054 m level, and Brede's correction recovers it to two parts in ten thousand.
+- **A report's 3D views open filled.** Every one was drawn at a single focal length whatever was in
+  it, so the 52 the shipped scenes open with were between a half and a seventh of the size they could
+  have been, the median 4.6 times too small. The furthest corner is put at 0.85 of the way to the edge
+  now, as the application's own viewport does.
+- **A body with no size is a mark in a report.** It was a disc 148 pixels in radius in a set of forty
+  or fewer, so scene 06's four satellites and their planet were one pile of discs.
+- **A report draws only the views on the screen**, and a run that cannot keep up with its clock is
+  drawn rougher while it plays and in full when it stops. Scene 44's thirteen views took 57 ms a tick
+  at the old size and 230 at the new one; the three a window can show at once take 20.
 - **`settle_framing` no longer keeps the origin in the box**, so bodies that never go near it are
   drawn at the size they are and in the middle.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.

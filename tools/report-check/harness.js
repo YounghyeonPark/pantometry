@@ -19,7 +19,7 @@ function makeCtx(w, h) {
     fillRect: 0, strokeRect: 0, arc: 0, stroke: 0, fill: 0,
     fillText: 0, drawImage: 0, putImageData: 0, moveTo: 0, lineTo: 0,
   };
-  const seen = { fill: new Set(), stroke: new Set(), text: [], arcs: [] };
+  const seen = { fill: new Set(), stroke: new Set(), text: [], arcs: [], images: [], lines: [] };
   let painted = 0;
   const ctx = {
     canvas: { width: w, height: h },
@@ -32,7 +32,8 @@ function makeCtx(w, h) {
     shadowBlur: 0, shadowColor: '', globalCompositeOperation: '',
     fillRect(x, y, ww, hh) { calls.fillRect++; painted += Math.max(0, ww) * Math.max(0, hh); },
     strokeRect() { calls.strokeRect++; }, clearRect() {},
-    beginPath() {}, moveTo() { calls.moveTo++; }, lineTo() { calls.lineTo++; }, closePath() {},
+    beginPath() {}, moveTo(x, y) { calls.moveTo++; seen.lines.push([x, y]); },
+    lineTo(x, y) { calls.lineTo++; seen.lines.push([x, y]); }, closePath() {},
     arc(x, y, r) { calls.arc++; seen.arcs.push([x, y, r]); }, ellipse() {}, rect() {}, quadraticCurveTo() {}, bezierCurveTo() {},
     fill() { calls.fill++; }, stroke() { calls.stroke++; },
     save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, setTransform() {}, clip() {},
@@ -43,8 +44,11 @@ function makeCtx(w, h) {
     createImageData(ww, hh) {
       return { width: ww, height: hh, data: new Uint8ClampedArray(ww * hh * 4) };
     },
-    putImageData() { calls.putImageData++; },
-    drawImage() { calls.drawImage++; },
+    putImageData(img) { calls.putImageData++; seen.images = [img]; },
+    drawImage(from) {
+      calls.drawImage++;
+      if (from && from._ctx && ctx._shown) ctx._shown(from._ctx._seen.images[0]);
+    },
     createLinearGradient() { return { addColorStop() {} }; },
     createRadialGradient() { return { addColorStop() {} }; },
   };
@@ -65,6 +69,7 @@ function makeEl(tag) {
       // The context is created once and the canvas is resized afterwards, exactly as a browser
       // does it: `canvas.width = n` resets the bitmap without replacing the context object.
       this._ctx.canvas.width = this.width;
+      this._ctx._shown = this._shown;
       this._ctx.canvas.height = this.height;
       return this._ctx;
     },
@@ -147,12 +152,26 @@ function load(path, opts) {
   opts = opts || {};
   const html = fs.readFileSync(path, 'utf8');
   const { byId, canvases } = parse(html);
+  // A run changed before the viewer reads it, for a question the shipped runs do not put.
+  if (opts.edit) {
+    const run = JSON.parse(byId.run.textContent);
+    opts.edit(run);
+    byId.run.textContent = JSON.stringify(run);
+  }
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   const code = scripts[scripts.length - 1];
   if (!code || code.trim().length < 200) throw new Error('no viewer script in ' + path);
 
+  const images = [];
+  for (const c of canvases) {
+    c._shown = (i) => {
+      if (i) images.push({ slot: c.dataset.slot, width: i.width, height: i.height, data: i.data });
+    };
+  }
   const rafQueue = [];
   const keys = [];
+  const printing = [];
+  const watched = [];
   const requestAnimationFrame = (f) => rafQueue.push(f);
   const created = [];
   const document = {
@@ -166,7 +185,10 @@ function load(path, opts) {
   };
   const win = {
     matchMedia: () => ({ matches: !!opts.reducedMotion, addEventListener() {}, addListener() {} }),
-    addEventListener(k, f) { if (k === 'keydown') keys.push(f); },
+    addEventListener(k, f) {
+      if (k === 'keydown') keys.push(f);
+      if (k === 'beforeprint') printing.push(f);
+    },
     devicePixelRatio: opts.dpr || 1,
     requestAnimationFrame,
     innerWidth: 1200, innerHeight: 900, location: { href: '' },
@@ -175,15 +197,31 @@ function load(path, opts) {
     ResizeObserver: opts.noResizeObserver ? undefined : Observer,
   };
   function Observer(cb) { this.observe = () => {}; this.disconnect = () => {}; this._cb = cb; }
+  // Says nothing until `scroll` is called, as a browser's says nothing until it has laid out.
+  win.IntersectionObserver = function (cb) { this.observe = (e) => watched.push([cb, e]); };
+  // `opts.slow` is what a raycast is to seem to cost at full quality, in milliseconds: each reading
+  // of the clock is that much after the last, times the share of the pixels the last one had, and
+  // one reading is taken either side of a drawing.
+  let ticks = 0;
+  const clock = opts.slow ? {
+    now: () => {
+      const i = images[images.length - 1];
+      return (ticks += api.slow * (i ? i.width * i.height / 44200 : 1));
+    },
+  } : performance;
 
+  const api = { slow: opts.slow };
   const fn = new Function(
     'document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame',
-    'setTimeout', 'clearTimeout', 'ResizeObserver', code,
+    'setTimeout', 'clearTimeout', 'ResizeObserver', 'IntersectionObserver', 'performance', code,
   );
-  fn(document, win, requestAnimationFrame, () => {}, () => 0, () => {}, win.ResizeObserver);
+  fn(document, win, requestAnimationFrame, () => {}, () => 0, () => {}, win.ResizeObserver,
+     win.IntersectionObserver, clock);
 
   let now = 0;
-  const api = {
+  Object.assign(api, {
+    /** Every image a view was handed, in order, with the slot it went to. */
+    images,
     byId, canvases, rafQueue, html, window: win, path,
     /** Advance the animation loop `n` times, returning the milliseconds each frame took.
      *
@@ -203,6 +241,14 @@ function load(path, opts) {
       }
       return out;
     },
+    /** Scroll so that these views are on the screen and no others. */
+    scroll(slots) {
+      for (const [cb, e] of watched) {
+        cb([{ target: e, isIntersecting: slots.includes(e.dataset.slot) }]);
+      }
+    },
+    /** Print the page. */
+    print() { printing.forEach((f) => f({})); },
     /** Press a key, the way a reader would. */
     press(key) { keys.forEach((f) => f({ key, target: { tagName: 'BODY' }, preventDefault() {} })); },
     /** Move the pointer over a view and read back what it says. */
@@ -232,7 +278,7 @@ function load(path, opts) {
       const el = byId['cap-' + slot];
       return el ? el.textContent : '';
     },
-  };
+  });
   return api;
 }
 

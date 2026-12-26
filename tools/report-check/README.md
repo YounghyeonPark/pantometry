@@ -9,7 +9,7 @@ node tools/report-check/check.js /tmp/w.html
 ```
 
 It needs node and nothing else — no npm, no `package.json`, no install step. CI runs it as its own
-job over ten reports covering all six view kinds; see `.github/workflows/ci.yml`. It is **not**
+job over twelve reports covering all eight view kinds; see `.github/workflows/ci.yml`. It is **not**
 part of the gate in `CONTRIBUTING.md`, for the same reason `bindings/python` is not:
 the gate is the toolchain a Rust change needs, and this needs another one.
 
@@ -77,6 +77,18 @@ it did, the bodies view drew every scene as its mirror image with `y` up and the
 Circles are recorded too, where they land and how big. `checkBalls` holds every body that says its
 radius to the distance the page's camera puts between its centre and the point one radius to the
 right of it. It needs a run with such a body in it, so CI sets `REPORT_CHECK_BALLS`, which fails a
-set of reports that has none.
+set of reports that has none, or that has none of one of the four kinds of 3D view.
+
+How much of its picture a scene fills is arithmetic too. `checkFit` holds the furthest corner of
+what a view frames to 0.85 of the way to the edge, with a camera of its own and not the page's: a
+bodies view by the box it draws, a volume by the outline of a run whose every sample is lit, and
+each of them again as a thin strip, which is the one shape the picture's width holds. Nothing
+used to look, and all 52 of the 3D views the shipped scenes opened with were between a half and a
+seventh of the size they could have been.
+
+`checkSkips` scrolls. A view that is off the screen must do no work when the frame moves, and must be
+drawn when it is scrolled to or printed. `load(path, { slow: 1000 })` makes every drawing seem to
+cost a second, which is how a run that cannot keep up is asked for: it must be drawn rough while it
+plays, and in full when it is paused, saved, or catches up.
 
 For that, open the file.

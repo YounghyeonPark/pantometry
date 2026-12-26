@@ -172,6 +172,9 @@ jobs:
           for scene in 04-heater-and-bar 06-orbits 10-lamp-on-a-mirror 14-a-world                        15-a-hot-spot-in-a-block 16-a-room-with-a-ceiling                        26-poiseuille-in-a-cooling-channel 27-a-cavity-ringing-at-its-own-frequency                        29-a-designed-bracket-becomes-cells 40-two-balls-in-two-balls-out; do
             (cd app && cargo run --locked --release -- run                 "pantometry-world/scenes/$scene.json" "../target/reports/$scene.html")
           done
+          # The other two kinds of 3D view, paths and a solid, which no scene has.
+          cargo run --locked --release --example optical_bench -- target/reports/optical_bench.html
+          cargo run --locked --release --example portafilter_flow -- target/reports/portafilter_flow.html
       - name: run the viewer and assert on what it drew
         env:
           REPORT_CHECK_BALLS: '1'
