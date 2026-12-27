@@ -7,7 +7,7 @@ over_model=0
 cover=3640
 unwritable=0
 callbacks=1
-viewport=738,58 559x474
+viewport=738,58 559x500
 view=738,58 754x604
       16     4    20  File
       60     4    23  Edit
@@ -31,10 +31,13 @@ view=738,58 754x604
      316    54    47  Settings
      387    54    40  Source
     1332    66   152  bracket peak 51.8655 °C
+     775    78     7  z
     1332    80   152  bracket mean 43.2410 °C
      308    84   405  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
       54    86   228  a designed bracket carrying a module's heat along its own shape to its bolts: 1 domain(s), 200.000 s in 13 frames
     1312    94   172  bracket coldest 30.2982 °C
+     751   101     7  y
+     802   102     7  x
     1352   108   132  bracket absorbed 0 J
       66   110    51  Domains
      308   117   397  note: bracket/parts[0]: parts/l-bracket.stl filled 4100 cells at 2 mm — volume -0.61%, 38% of it in boundary cells, 0 thin run(s), 0 triangle(s) under a cell
@@ -59,38 +62,35 @@ view=738,58 754x604
      308   312    40  frames
      463   312    15  13
       66   316    23  Run
-    1196   334    21  max
      308   336   133  conservation tolerance
      459   336    58  1.0000e-8
       70   340    43  bracket
      261   341    30  Field
+    1194   346    21  max
       66   362    53  Readings
       78   386    43  bracket
       82   408    28  peak
       82   432    32  mean
-     775   452     7  z
       82   454    42  coldest
-     992   470    40  bracket
-     751   475     7  y
-     802   476     7  x
       82   478    54  absorbed
+     993   481    40  bracket
      308   492    37  Assets
      675   492    38  rescan
       82   500    60  generated
      316   524     7  +
      339   526   126  parts/heat-sink.stl
-     746   538   287  bracket: false colour — nothing here is hot enough to glow
        8   544    54  Inspector
      316   548     7  +
      339   548   126  parts/l-bracket.stl
-    1185   548    72  bracket / °C
-    1265   561    42  30.2517
-    1349   561    42  41.0586
-    1434   561    42  51.8655
+     746   560   287  bracket: false colour — nothing here is hot enough to glow
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     801   578    30  20 mm
+    1185   574    72  bracket / °C
+     800   578    30  20 mm
+    1265   587    42  30.2517
+    1349   587    42  41.0586
+    1434   587    42  51.8655
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +

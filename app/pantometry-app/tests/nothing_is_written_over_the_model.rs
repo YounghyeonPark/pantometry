@@ -70,6 +70,89 @@ fn no_scene_writes_over_its_own_model() {
     }
 }
 
+/// **Nor in a small window.** At 1100 by 720 the view is 366 by 374, and the walk above never
+/// looked at one: scene 18's readings and scene 33's were written across the model, and scene 39's
+/// 33 over the colour bar and the frame slider, the last six off the end of the view with nothing
+/// said. The readings now go across the top there, and the stage keeps the whole width.
+#[test]
+fn a_small_window_writes_nothing_over_the_model_either() {
+    // What is under the stage: 52 points of transport, then 26 for the two bars or 52 when the
+    // colour bar's name does not clear the scale bar, then 26 for a note or 10 without one.
+    for (prefix, strip) in [
+        ("02-", 130.0),
+        ("18-", 104.0),
+        ("29-", 104.0),
+        ("31-", 88.0),
+        ("33-", 88.0),
+        ("39-", 104.0),
+        ("40-", 88.0),
+        ("46-", 88.0),
+    ] {
+        let d = dump(&[
+            &scene(prefix),
+            "--ran",
+            "--width",
+            "1100",
+            "--height",
+            "720",
+        ]);
+        assert!(header(&d, "cover") > 0, "{prefix}: no surfaces:\n{d}");
+        assert_eq!(
+            (header(&d, "over_model"), header(&d, "overlap")),
+            (0, 0),
+            "{prefix}: a string over the model (^) or over another (=):\n{d}"
+        );
+        let (_, y, w, h) = viewport(&d);
+        let (top, of) = d
+            .lines()
+            .find_map(|l| l.strip_prefix("view="))
+            .and_then(|l| l.split_once(' '))
+            .and_then(|(at, size)| Some((at.split_once(',')?.1, size.split_once('x')?)))
+            .map(|(y, (w, h))| {
+                let f = |s: &str| s.parse::<f32>().unwrap();
+                (f(y), (f(w), f(h)))
+            })
+            .expect("a view");
+        assert_eq!(top + of.1 - y - h, strip, "{prefix}: under the stage");
+        assert!(
+            w * h > 0.5 * of.0 * of.1,
+            "{prefix}: the model has {w}x{h} of {of:?}"
+        );
+    }
+}
+
+/// **Readings that do not fit are counted, and the count is right.** Scene 39 has 33, all written
+/// in the default window.
+#[test]
+fn the_readings_left_out_are_counted() {
+    let s = scene("39-");
+    let written = |d: &str| {
+        let names = ["thin ", "thick "];
+        // A reading ends in its value and unit; the domains' own names do not have a number.
+        d.lines()
+            .filter_map(|l| l.get(22..))
+            .filter(|t| names.iter().any(|n| t.starts_with(n)))
+            .filter(|t| t.chars().any(|c| c.is_ascii_digit()) && !t.contains("false colour"))
+            .count()
+    };
+    let all = written(&dump(&[&s, "--ran"]));
+    assert_eq!(all, 33);
+    let d = dump(&[&s, "--ran", "--width", "1100", "--height", "720"]);
+    let more: usize = d
+        .lines()
+        .find_map(|l| l.strip_suffix(" more: Results, Readings"))
+        .and_then(|l| l.split_whitespace().last())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no count of the rest:\n{d}"));
+    let shown = written(&d);
+    assert!(shown > 0 && more > 0);
+    assert_eq!(
+        shown + more,
+        all,
+        "{shown} written and {more} counted:\n{d}"
+    );
+}
+
 /// **A compartment diagram writes none of its labels over another.** Scene 34 has no surfaces, so
 /// `cover` is zero and it is not in the walk above. Its diagram wrote the gut's `1.21e-39 mg` into
 /// the liver's `CL 60.0 L/h` — the clearance label was anchored by the sign of its arrow's `x`

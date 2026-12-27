@@ -230,7 +230,7 @@ pub fn drawn_extent(scene: Option<String>, run_path: &str) -> Result<String, Str
 
     let world = app.world().unwrap_or([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
     let framing = viewer_core::Framing::of(world);
-    let (solid, lines, _, _) = app.batches(&framing);
+    let ([solid, lines, _], _, _) = app.batches(&framing);
 
     let box_of = |b: &render::Batch| {
         if b.positions.is_empty() {
@@ -820,6 +820,107 @@ fn reading_line(r: &viewer_core::Reading) -> String {
     )
 }
 
+/// One band of the strip under the stage: the scale bar's, the colour bar's, the notes'.
+///
+/// `colour_bar` occupies `bottom - 34 .. bottom - 10` of whatever rect it is given and the scale
+/// bar `bottom - 33 .. bottom - 14`.
+const BAND: f32 = 26.0;
+
+/// How far the bars reach above the bands they are in, when no note is written over them.
+const OVER_BAND: f32 = 10.0;
+
+/// A line of the readings, and how far the first is below the viewport's top.
+const READING_LINE: f32 = 14.0;
+const READING_TOP: f32 = 8.0;
+
+/// How far from the view's left edge the scale bar and its label can reach: 16 points in, a fifth
+/// of the view long at the most, and a label wider than a short bar hanging past its end.
+fn scale_bar_reach(width: f32) -> f32 {
+    16.0 + width * 0.2 + 24.0
+}
+
+/// Where the picture goes in the viewport, and what is written round it.
+///
+/// **Decided by sizes alone, never by where the camera points**: a layout that depended on the
+/// view would jump while the model is turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stage {
+    /// What the model is projected into.
+    rect: egui::Rect,
+    /// How many lines the readings may take, the line that counts the rest included.
+    lines: usize,
+}
+
+impl Stage {
+    /// `strip` is the height under the stage, `most` the most readings any frame has and `widest`
+    /// the widest of them in points.
+    ///
+    /// **The readings go down the right or across the top, whichever leaves the stage's shorter
+    /// side longer.** They always went down the right, for as wide as the widest is, however few
+    /// they were: at 1100 points three lines under 40 points tall kept the model in a third of
+    /// the view.
+    ///
+    /// Across the top they get a third of the height at the most and the last line counts the rest,
+    /// which Results lists. Down the right they get the stage's height. Scene 39's 33 ran over the
+    /// colour bar and the frame slider, and its last six off the end of the view.
+    fn of(whole: egui::Rect, strip: f32, most: usize, widest: f32) -> Stage {
+        // Never less than half the viewport: a small window keeps a picture, and the readouts may
+        // then reach into it, which is legible; a stage of no size is not.
+        let bottom = (whole.max.y - strip).max(whole.center().y);
+        let open = egui::Rect::from_min_max(whole.min, egui::pos2(whole.max.x, bottom));
+        if most == 0 {
+            return Stage {
+                rect: open,
+                lines: 0,
+            };
+        }
+        let fit = |height: f32| (((height - READING_TOP) / READING_LINE).floor() as usize).max(1);
+        let right = (open.width() - widest - 16.0).max(0.0);
+        let lines = fit(open.height() / 3.0).min(most);
+        let top = READING_TOP + lines as f32 * READING_LINE;
+        if right.min(open.height()) >= open.width().min(open.height() - top) {
+            Stage {
+                rect: egui::Rect::from_min_size(open.min, egui::vec2(right, open.height())),
+                lines: fit(open.height()).min(most),
+            }
+        } else {
+            Stage {
+                rect: egui::Rect::from_min_max(egui::pos2(open.min.x, open.min.y + top), open.max),
+                lines,
+            }
+        }
+    }
+
+    /// How many of `n` readings are written, and how many the last line says there are more of.
+    fn split(&self, n: usize) -> (usize, usize) {
+        if n <= self.lines {
+            (n, 0)
+        } else {
+            let shown = self.lines.saturating_sub(1);
+            (shown, n - shown)
+        }
+    }
+}
+
+/// What the colour bar shows: its ends, its name with its unit, and whether zero is its middle.
+struct Legend {
+    lo: f64,
+    hi: f64,
+    label: String,
+    signed: bool,
+}
+
+impl Legend {
+    /// The name with everything it says, which is what is written when there is room.
+    fn full(&self) -> String {
+        if self.signed {
+            format!("{}  (0 at the middle)", self.label)
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
 /// Whether a screen triangle and a rect share any point: a corner of either inside the other, or
 /// an edge of the one crossing an edge of the other. Exact for the convex pair; a string's rect is
 /// small against a model, so the cheap bounding-box test turns almost every triangle away first.
@@ -1312,6 +1413,14 @@ struct App {
     /// [`App::needs_fit`] or [`App::pending_frame`]. So there is one rule and no second list of
     /// places to keep in step.
     framing_hold: Option<viewer_core::Framing>,
+    /// The box the camera was last fitted to and the stage's width over height then, so that a
+    /// stage of another shape shows the same box. See [`App::settle_framing`].
+    fitted: Option<([f64; 6], f64)>,
+    /// The most readings a frame of the run has and the most characters in one, over the frames
+    /// counted so far of the run of that generation: `(generation, frames, readings, characters)`.
+    ///
+    /// Over the run and not the frame, or the stage would change size as it plays.
+    column: (u64, usize, usize, usize),
 
     /// The value whose surface to draw instead of the object's outside, if any.
     ///
@@ -1455,6 +1564,8 @@ impl App {
             iso: None,
             section: None,
             framing_hold: None,
+            fitted: None,
+            column: (0, 0, 0, 0),
             start: false,
             recent: Vec::new(),
             from_disk,
@@ -3252,6 +3363,10 @@ impl App {
     ///
     /// A selection with no size — one body — keeps the current framing and says so: a zero box
     /// has no scale to frame at, and `Framing::of` would invent one metre for it.
+    ///
+    /// **A stage of another shape shows what the last one did.** The scale is measured in the
+    /// stage's height, so a window made narrower kept the model's height and cut its sides off.
+    /// The scale changes by the ratio of the two fits, which leaves alone what the reader did.
     fn settle_framing(&mut self, world: [f64; 6], aspect: f64) -> viewer_core::Framing {
         if std::mem::take(&mut self.pending_frame) {
             let want = self
@@ -3263,6 +3378,7 @@ impl App {
                     let framing = viewer_core::Framing::of(b);
                     self.framing_hold = Some(framing);
                     self.camera.fit(b, &framing, aspect, 0.85);
+                    self.fitted = Some((b, aspect));
                     // A fit asked for in the same frame is overruled, as it always was: the
                     // selection's fit used to run second and replace the world's.
                     self.needs_fit = false;
@@ -3284,6 +3400,19 @@ impl App {
             .get_or_insert_with(|| viewer_core::Framing::of(world));
         if std::mem::take(&mut self.needs_fit) {
             self.camera.fit(world, &framing, aspect, 0.85);
+            self.fitted = Some((world, aspect));
+        }
+        if let Some((b, was)) = self.fitted.filter(|(_, was)| *was != aspect) {
+            let scale_at = |aspect| {
+                let mut c = self.camera;
+                c.fit(b, &framing, aspect, 0.85);
+                c.scale
+            };
+            let by = scale_at(aspect) / scale_at(was);
+            if by.is_finite() && by > 0.0 {
+                self.camera.scale *= by;
+            }
+            self.fitted = Some((b, aspect));
         }
         framing
     }
@@ -4523,7 +4652,7 @@ impl App {
         bounds
     }
 
-    /// The two batches the shaded pass draws: surfaces, and lines.
+    /// The three batches the shaded pass draws: surfaces, lines, and a dot in each small ball.
     ///
     /// Framing-local, in `f64` until the last step — see `render`'s module docs on why the centre
     /// must not be folded into the matrix instead.
@@ -4531,14 +4660,10 @@ impl App {
     fn batches(
         &self,
         framing: &viewer_core::Framing,
-    ) -> (
-        render::Batch,
-        render::Batch,
-        Vec<Probed>,
-        Vec<(String, &'static str)>,
-    ) {
+    ) -> ([render::Batch; 3], Vec<Probed>, Vec<(String, &'static str)>) {
         let mut solid = render::Batch::new();
         let mut lines = render::Batch::new();
+        let mut dots = render::Batch::new();
         let mut probes: Vec<Probed> = Vec::new();
         let mut notes: Vec<(String, &'static str)> = Vec::new();
 
@@ -4623,14 +4748,14 @@ impl App {
         }
 
         let Some(view) = &self.run else {
-            return (solid, lines, probes, notes);
+            return ([solid, lines, dots], probes, notes);
         };
         let Some(frame) = view
             .run
             .frames
             .get(view.frame.min(view.run.frames.len().saturating_sub(1)))
         else {
-            return (solid, lines, probes, notes);
+            return ([solid, lines, dots], probes, notes);
         };
 
         for panel in &frame.panels {
@@ -4803,6 +4928,13 @@ impl App {
                             },
                         );
                         let colour = colouring.linear(values[i]);
+                        // Only for a ball that is a dot's size when the whole of the scene is in
+                        // view. A section through a bigger one would show its dot, in a ball with
+                        // nothing in it.
+                        if radii[i] < 0.01 * framing.span {
+                            dots.indices.push(dots.vertices());
+                            dots.push(framing.local(*centre), [0.0, 0.0, 1.0], colour);
+                        }
                         let base = solid.vertices();
                         for (p, n) in sphere.positions.iter().zip(&sphere.normals) {
                             solid.push(
@@ -4919,7 +5051,7 @@ impl App {
                 }
             }
         }
-        (solid, lines, probes, notes)
+        ([solid, lines, dots], probes, notes)
     }
 
     /// Which side panels there is room for, and the first one that had to go.
@@ -4999,6 +5131,72 @@ impl App {
         (width - VIEWPORT_FLOOR - mins - gaps).max(0.0) / shown as f32
     }
 
+    /// The scale the colour bar shows. The first drawn panel that has one: a viewport holding two
+    /// quantities cannot draw one bar for both, and drawing the first with its name on it beats
+    /// drawing none.
+    fn legend(&self) -> Option<Legend> {
+        let view = self.run.as_ref()?;
+        let frame = view
+            .run
+            .frames
+            .get(view.frame.min(view.run.frames.len().saturating_sub(1)))?;
+        frame
+            .panels
+            .iter()
+            .filter(|p| self.draws(p.name()) && p.of().is_none())
+            .find_map(|panel| {
+                let host = panel.name();
+                let panel = editor_core::coloured(
+                    frame,
+                    panel,
+                    self.colour_by.get(host).map(String::as_str),
+                );
+                let scale = view.run.scale_of(panel.name());
+                scale.map(|(lo, hi)| Legend {
+                    lo,
+                    hi,
+                    label: format!("{} / {}", panel.name(), panel.unit()),
+                    signed: editor_core::scale_is_signed(scale),
+                })
+            })
+    }
+
+    /// Whether the strip carries a line of notes: how to read a field's colours, or the count of
+    /// what the shaded pass drew.
+    fn noted(&self) -> bool {
+        self.run.as_ref().is_some_and(|v| {
+            (self.shaded && self.draw_counts)
+                || v.run.frames.get(v.frame).is_some_and(|f| {
+                    f.panels.iter().any(|p| {
+                        matches!(p, viewer_core::Panel::Field { .. })
+                            && p.of().is_none()
+                            && self.draws(p.name())
+                    })
+                })
+        })
+    }
+
+    /// The most readings a frame of the run has, and the most characters in one: see
+    /// [`App::column`]. Counts only the frames it has not.
+    fn readings_extent(&mut self) -> (usize, usize) {
+        let Some(view) = &self.run else {
+            return (0, 0);
+        };
+        let frames = &view.run.frames;
+        let (generation, counted, ..) = self.column;
+        if generation != self.run_generation || counted > frames.len() {
+            self.column = (self.run_generation, 0, 0, 0);
+        }
+        for f in &frames[self.column.1..] {
+            self.column.2 = self.column.2.max(f.readings.len());
+            for r in &f.readings {
+                self.column.3 = self.column.3.max(reading_line(r).chars().count());
+            }
+        }
+        self.column.1 = frames.len();
+        (self.column.2, self.column.3)
+    }
+
     /// The 3D viewport: wireframe extents from the text, run panels over them by shape.
     fn viewport(&mut self, ui: &mut egui::Ui) {
         let (response, painter) =
@@ -5015,10 +5213,7 @@ impl App {
         //
         // Counted, not measured, for the reason the transport is: a row for the frame slider
         // with its time, three for the isosurface level with its name and its note, 22 points a
-        // widget row; then three bands of 26, the scale bar's, the colour bar's and the notes'.
-        // `colour_bar` occupies `bottom - 34 .. bottom - 10` of whatever rect it is given, and
-        // the scale bar `bottom - 33 .. bottom - 14`, so one band is 26 points.
-        const BAND: f32 = 26.0;
+        // widget row; then the bands of the bars and the notes, as many as there are.
         let rows = usize::from(self.run.as_ref().is_some_and(|v| v.run.frames.len() > 1)) * 2
             + usize::from(self.iso.is_some()) * 3
             + usize::from(self.section.is_some() && self.run.is_some()) * 2;
@@ -5027,39 +5222,29 @@ impl App {
         } else {
             8.0 + rows as f32 * 22.0
         };
-        // **And the readings have the column at the right.** A run's readings are listed down the
-        // viewport's right edge, and a fitted model reached under them: scene 25's `stress peak
-        // von Mises` and three more were written across the module, scene 18's four across the
-        // puck. The stage stops where the widest of them starts.
-        let column = self
-            .run
-            .as_ref()
-            .and_then(|v| v.run.frames.get(v.frame))
-            .map_or(0.0, |f| {
-                f.readings
-                    .iter()
-                    .map(|r| {
-                        painter
-                            .layout_no_wrap(
-                                reading_line(r),
-                                egui::FontId::monospace(11.0),
-                                egui::Color32::WHITE,
-                            )
-                            .size()
-                            .x
-                            + 16.0
-                    })
-                    .fold(0.0, f32::max)
-            });
-        // Never less than half the viewport either way: a small window keeps a picture, and the
-        // readouts may then reach into it, which is legible; a stage of no size is not.
-        let rect = egui::Rect::from_min_max(
-            whole.min,
-            egui::pos2(
-                (whole.max.x - column).max(whole.center().x),
-                (whole.max.y - reserved - 3.0 * BAND).max(whole.center().y),
-            ),
-        );
+        // **The two bars share a band when they clear each other**, the colour bar's name whole and
+        // the scale bar as long as it can be. A band each is what a narrow view needs — `room / Pa
+        // (0 at the middle)` sat on `1 m` at 900 and 500 points — and 26 points off the model in
+        // every other. The notes' band is there when there is a note.
+        let legend = self.legend();
+        let one_band = legend.as_ref().is_none_or(|l| {
+            colour_name_room(&painter, whole, l, scale_bar_reach(whole.width()))
+                >= bar_text_width(&painter, &l.full())
+        });
+        let bars = if one_band { 1.0 } else { 2.0 };
+        let strip = reserved + bars * BAND + if self.noted() { BAND } else { OVER_BAND };
+        // **And the readings go down the right or across the top**: see `Stage::of`.
+        let (most, characters) = self.readings_extent();
+        let widest = painter
+            .layout_no_wrap(
+                "0".repeat(characters),
+                egui::FontId::monospace(11.0),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x;
+        let stage = Stage::of(whole, strip, most, widest);
+        let rect = stage.rect;
         let aspect = (rect.width() / rect.height().max(1.0)) as f64;
 
         // **The world this paint frames**, hoisted above the camera because the handles need it
@@ -5395,13 +5580,14 @@ impl App {
         if self.shaded {
             let key = self.geometry_key(&framing);
             if self.built != Some(key) {
-                let (solid, lines, probes, notes) = self.batches(&framing);
+                let ([solid, lines, dots], probes, notes) = self.batches(&framing);
                 if self.dumping {
                     self.solid_copy = Some((solid.positions.clone(), solid.indices.clone()));
                 }
                 if let Ok(mut gpu) = self.gpu.lock() {
                     gpu.pending_solid = Some(solid);
                     gpu.pending_lines = Some(lines);
+                    gpu.pending_dots = Some(dots);
                 }
                 self.shaded_probes = probes;
                 self.shaded_notes = notes;
@@ -5422,6 +5608,7 @@ impl App {
                         }
                         let px = info.viewport_in_pixels();
                         if let Ok(mut shared) = gpu.lock() {
+                            shared.pixels_per_point = info.pixels_per_point;
                             shared.paint(
                                 glow_painter.gl(),
                                 glow_painter.intermediate_fbo(),
@@ -5534,11 +5721,11 @@ impl App {
         // reported `overlap=2` and marked `13`, `frame` and `0 triangles, 0 lines, 0 paints` as
         // sitting on each other.
         //
-        // **Counted, not measured** — see `BAND` at the top, where the stage is cut from the
+        // **Counted, not measured** — see `strip` at the top, where the stage is cut from the
         // same numbers. A number arrived at that way is exactly the kind that goes quietly wrong,
         // so `a_frame_of_the_editor_can_be_read` asserts `overlap` is zero on a run with both.
-        // Three bands of the strip above the transport: the scale bar, the colour bar, and the
-        // fields' notes with, when asked for, the count of what the shaded pass drew.
+        // The bands of the strip above the transport: the scale bar and the colour bar, in one or
+        // in two, and the fields' notes with, when asked for, the count of what the shaded pass drew.
         let floor =
             egui::Rect::from_min_max(whole.min, egui::pos2(whole.max.x, whole.max.y - reserved));
 
@@ -5960,11 +6147,6 @@ impl App {
             }
             let frame = &view.run.frames[view.frame.min(frames - 1)];
 
-            // The scale the colour bar will show. The first panel that has one: a viewport holding
-            // two quantities cannot draw one bar for both, and drawing the first with its name on it
-            // beats drawing none.
-            let mut legend: Option<(f64, f64, String, bool)> = None;
-
             for panel in &frame.panels {
                 if !visible_names.iter().any(|n| n == panel.name()) {
                     continue;
@@ -5979,16 +6161,6 @@ impl App {
                     self.colour_by.get(host).map(String::as_str),
                 );
                 let scale = view.run.scale_of(panel.name());
-                if legend.is_none() {
-                    if let Some((lo, hi)) = scale {
-                        legend = Some((
-                            lo,
-                            hi,
-                            format!("{} / {}", panel.name(), panel.unit()),
-                            editor_core::scale_is_signed(scale),
-                        ));
-                    }
-                }
                 match panel {
                     viewer_core::Panel::Points {
                         name,
@@ -6143,19 +6315,12 @@ impl App {
             // The colour bar. Without it the viewport says *more* and *less* and never *how much* —
             // which is the whole difference between a picture and a reading, and the report grew one
             // for every view for the same reason.
-            if let Some((lo, hi, label, signed)) = legend {
-                // **Its own band, not the scale bar's.** The two are drawn at the same height
-                // and separated only by being right- and left-aligned, which clears on a wide
-                // window and meets on a narrow one: `overlap=1` at 900 and 500 points, `room / Pa
-                // (0 at the middle)` sitting on `1 m`. A band each is the arrangement that does
-                // not depend on the width. `colour_bar` occupies `bottom - 34 .. bottom - 10` of
-                // whatever rect it is given, and the scale bar `bottom - 33 .. bottom - 14`, so
-                // one band is 26 points.
-                let above = egui::Rect::from_min_max(
-                    floor.min,
-                    egui::pos2(floor.max.x, floor.max.y - BAND),
-                );
-                colour_bar(&painter, above, lo, hi, &label, signed, ui.visuals());
+            if let Some(legend) = &legend {
+                // Beside the scale bar or in the band above it: see `one_band`.
+                let up = if one_band { 0.0 } else { BAND };
+                let above =
+                    egui::Rect::from_min_max(floor.min, egui::pos2(floor.max.x, floor.max.y - up));
+                colour_bar(&painter, above, legend, ui.visuals());
             }
 
             // The frame's readings, top-right: the numbers for everything that has no picture.
@@ -6163,21 +6328,30 @@ impl App {
             // `editor_core::magnitude`, not `{:.4}` — a cavity holding 3.19e-10 J printed `0.0000`
             // here beside a field the same run reported at 921 V/m.
             //
-            // In the column `rect` leaves at the viewport's right, which is as wide as the widest
-            // of these: see `column` at the top.
+            // In the room `Stage::of` left them, and no further: what does not fit is counted.
             let readings = &frame.readings;
-            if !readings.is_empty() {
-                let mut y = whole.top() + 8.0;
-                for r in readings {
-                    painter.text(
-                        egui::pos2(whole.right() - 8.0, y),
-                        egui::Align2::RIGHT_TOP,
-                        reading_line(r),
-                        egui::FontId::monospace(11.0),
-                        ui.visuals().text_color(),
-                    );
-                    y += 14.0;
-                }
+            let (shown, more) = stage.split(readings.len());
+            let mut lines: Vec<(String, egui::Color32)> = readings[..shown]
+                .iter()
+                .map(|r| (reading_line(r), ui.visuals().text_color()))
+                .collect();
+            if more > 0 {
+                lines.push((
+                    format!("{more} more: Results, Readings"),
+                    ui.visuals().weak_text_color(),
+                ));
+            }
+            for (i, (line, ink)) in lines.into_iter().enumerate() {
+                painter.text(
+                    egui::pos2(
+                        whole.right() - 8.0,
+                        whole.top() + READING_TOP + i as f32 * READING_LINE,
+                    ),
+                    egui::Align2::RIGHT_TOP,
+                    line,
+                    egui::FontId::monospace(11.0),
+                    ink,
+                );
             }
 
             // The shaded view's readout, from the cache rather than from a fresh mesh.
@@ -6191,9 +6365,9 @@ impl App {
                 }
             }
 
-            // The third band of the strip: how to read the colours, left, and what the shaded pass
+            // The band over the bars: how to read the colours, left, and what the shaded pass
             // drew, right, when the View menu asks for it.
-            let third = floor.bottom() - 3.0 * BAND + 6.0;
+            let noted = floor.bottom() - (bars + 1.0) * BAND + 2.0;
             if !field_notes.is_empty() {
                 let line = field_notes
                     .iter()
@@ -6207,7 +6381,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("   ·   ");
                 painter.text(
-                    egui::pos2(floor.left() + 8.0, third),
+                    egui::pos2(floor.left() + 8.0, noted),
                     egui::Align2::LEFT_TOP,
                     line,
                     egui::FontId::proportional(11.0),
@@ -6220,7 +6394,7 @@ impl App {
                 if let Ok(gpu) = self.gpu.lock() {
                     let (tris, lines, paints) = gpu.drawn;
                     painter.text(
-                        egui::pos2(floor.right() - 8.0, third),
+                        egui::pos2(floor.right() - 8.0, noted),
                         egui::Align2::RIGHT_TOP,
                         format!("{tris} triangles, {lines} lines, {paints} paints"),
                         egui::FontId::monospace(10.0),
@@ -6248,11 +6422,20 @@ impl App {
             }
         }
 
-        // Which way the axes point, in the stage's bottom-left corner and over the model, so the
-        // model cannot hide the one thing that says which way it is facing. Under the readouts.
+        // Which way the axes point, over the model so that it cannot hide the one thing that says
+        // which way it is facing. In the top left: beside the readings when they are across the
+        // top and leave room, and under the line that says a run is still streaming. It was in the
+        // bottom left, which is where the camera a scene opens on puts the near end of a long
+        // model and the names of its domains: scene 39's `thick heat` was written over the `z`.
+        const TRIAD: f32 = 88.0;
+        let top = if whole.width() - widest - 16.0 >= TRIAD {
+            whole.top()
+        } else {
+            rect.top()
+        };
         axis_triad(
             &painter,
-            egui::pos2(rect.left() + 40.0, rect.bottom() - 40.0),
+            egui::pos2(whole.left() + 40.0, top + 60.0),
             &self.camera,
             ui.visuals().weak_text_color(),
         );
@@ -6360,36 +6543,55 @@ impl Probe {
     }
 }
 
+/// How wide a string is in the bars' type.
+fn bar_text_width(painter: &egui::Painter, s: &str) -> f32 {
+    painter
+        .layout_no_wrap(
+            s.to_string(),
+            egui::FontId::monospace(10.0),
+            egui::Color32::WHITE,
+        )
+        .rect
+        .width()
+}
+
+/// How long the colour bar is in `rect`.
+///
+/// **Wide enough for its two ends and two characters between them.** The width was a share of the
+/// viewport and nothing else, with a floor of 120 points — and `3.9674e-11` is 60 of them, so on
+/// `docs/editor-protein.png` the two ends filled the floor exactly and read as
+/// `3.9674e-119.5054e-11`. The middle label can be dropped; the ends cannot, so the bar grows.
+fn colour_bar_width(painter: &egui::Painter, rect: egui::Rect, legend: &Legend) -> f32 {
+    let scale = Some((legend.lo, legend.hi));
+    let end = |u: f64| {
+        bar_text_width(
+            painter,
+            &editor_core::magnitude(editor_core::bar_value(u, scale)),
+        )
+    };
+    let ends = end(0.0) + end(1.0) + bar_text_width(painter, "00");
+    (rect.width() * 0.28).clamp(120.0, 280.0).max(ends)
+}
+
+/// How much room the colour bar's name has left of it, when what is `left` of the view is taken.
+fn colour_name_room(painter: &egui::Painter, rect: egui::Rect, legend: &Legend, left: f32) -> f32 {
+    let bar = rect.right() - 16.0 - colour_bar_width(painter, rect, legend);
+    bar - 8.0 - (rect.left() + left + 8.0)
+}
+
 /// A bar of the scale in use, with the numbers a reader needs to invert it.
 ///
 /// The ends are `editor_core::bar_value`'s, so a diverging scale is labelled with the deflection
 /// it actually covers rather than with the data's range — the two differ whenever the range is
 /// not symmetric about zero, and labelling a symmetric scale with an asymmetric range is a lie
 /// about where the neutral colour sits.
-fn colour_bar(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    lo: f64,
-    hi: f64,
-    label: &str,
-    signed: bool,
-    visuals: &egui::Visuals,
-) {
-    let scale = Some((lo, hi));
+fn colour_bar(painter: &egui::Painter, rect: egui::Rect, legend: &Legend, visuals: &egui::Visuals) {
+    let Legend { lo, hi, label, .. } = legend;
+    let scale = Some((*lo, *hi));
     let font = egui::FontId::monospace(10.0);
     let label_of = |u: f64| editor_core::magnitude(editor_core::bar_value(u, scale));
-    let span = |s: &str| {
-        painter
-            .layout_no_wrap(s.to_string(), font.clone(), visuals.weak_text_color())
-            .rect
-            .width()
-    };
-    // **Wide enough for its two ends and two characters between them.** The width was a share of
-    // the viewport and nothing else, with a floor of 120 points — and `3.9674e-11` is 60 of them,
-    // so on `docs/editor-protein.png` the two ends filled the floor exactly and read as
-    // `3.9674e-119.5054e-11`. The middle label can be dropped; the ends cannot, so the bar grows.
-    let ends = span(&label_of(0.0)) + span(&label_of(1.0)) + span("00");
-    let w = (rect.width() * 0.28).clamp(120.0, 280.0).max(ends);
+    let span = |s: &str| bar_text_width(painter, s);
+    let w = colour_bar_width(painter, rect, legend);
     let x0 = rect.right() - 16.0 - w;
     let y = rect.bottom() - 34.0;
     let steps = w as usize;
@@ -6439,12 +6641,8 @@ fn colour_bar(
     // middle)` ran out of the viewport's left edge and over the asset section beside it — measured
     // at a 900-point window once the view had a column beside it rather than a gap. What does not
     // fit loses the note about the middle first, then its own end, and says so with an ellipsis.
-    let room_left = x0 - 8.0 - (rect.left() + 8.0);
-    let full = if signed {
-        format!("{label}  (0 at the middle)")
-    } else {
-        label.to_string()
-    };
+    let room_left = colour_name_room(painter, rect, legend, 0.0);
+    let full = legend.full();
     let name = if span(&full) <= room_left {
         full
     } else if span(label) <= room_left {
@@ -7171,7 +7369,7 @@ mod tests {
             view.run.panels()
         );
         let picture = |app: &App| {
-            let (solid, lines, _, _) = app.batches(&framing);
+            let ([solid, lines, _], _, _) = app.batches(&framing);
             assert!(!solid.indices.is_empty(), "the strip draws a solid");
             (
                 solid.positions,
@@ -7232,7 +7430,7 @@ mod tests {
             "the mesh cache cannot tell the stress from the displacement"
         );
 
-        let (solid, _, probes, _) = app.batches(&framing);
+        let ([solid, ..], probes, _) = app.batches(&framing);
         let view = app.run.as_ref().expect("a run");
         let frame = &view.run.frames[view.frame];
         let rider = frame
@@ -7272,7 +7470,7 @@ mod tests {
             "the stress's own shell is not what the viewport drew"
         );
         assert!(
-            solid.colours != own.0.colours,
+            solid.colours != own.0[0].colours,
             "colouring by the stress left the colours as they were"
         );
 
@@ -7324,7 +7522,7 @@ mod tests {
         assert!(app.colour("strip", "strip"));
         let back = app.batches(&framing);
         assert!(
-            back.0.colours == own.0.colours && back.0.positions == own.0.positions,
+            back.0[0].colours == own.0[0].colours && back.0[0].positions == own.0[0].positions,
             "colouring by its own field is not the picture it opened on"
         );
         assert_eq!(app.geometry_key(&framing), own_key);
@@ -7603,7 +7801,7 @@ mod tests {
             .expect("scene 14 places a bar");
         // Every box is drawn here and each pushes its eight corners in order.
         assert!(app.checked.boxes.iter().all(|b| app.draws(&b.name)));
-        let (_, lines, _, _) = app.batches(&framing);
+        let ([_, lines, _], _, _) = app.batches(&framing);
         let corner = |k: usize| {
             let i = 3 * (8 * at + k);
             [
@@ -7956,6 +8154,16 @@ mod tests {
     }
 
     fn seen(screen: &crate::offscreen::Offscreen, scene: &str, seconds: f64) -> Seen {
+        seen_with(screen, scene, seconds, true)
+    }
+
+    /// As above, with the dots in small balls or without them.
+    fn seen_with(
+        screen: &crate::offscreen::Offscreen,
+        scene: &str,
+        seconds: f64,
+        dots: bool,
+    ) -> Seen {
         let path = format!(
             "{}/../pantometry-world/scenes/{scene}",
             env!("CARGO_MANIFEST_DIR")
@@ -7988,6 +8196,9 @@ mod tests {
         atlas.0.append(textures_delta);
         // The surfaces alone: a wire is a pixel wide and has no inside to hold.
         app.gpu.lock().expect("the pass").pending_lines = None;
+        if !dots {
+            app.gpu.lock().expect("the pass").pending_dots = None;
+        }
         let bare: Vec<_> = shapes
             .iter()
             .filter(|s| !matches!(s.shape, egui::Shape::Callback(_)))
@@ -8092,6 +8303,193 @@ mod tests {
             spoiled, 0,
             "pixels outside the viewport that the pass changed"
         );
+    }
+
+    fn view(w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(738.0, 58.0), egui::vec2(w, h))
+    }
+
+    /// The two views this was measured in, by hand. In 366 by 374 with an 88 point strip, five
+    /// lines 179 points wide: down the right the stage is 171 across, over the top it is 286 - 78 =
+    /// 208 high. In 754 by 604: 559 by 516 down the right, and 438 high across the top.
+    #[test]
+    fn the_readings_go_where_they_leave_the_model_more_room() {
+        let narrow = Stage::of(view(366.0, 374.0), 88.0, 5, 179.0);
+        assert_eq!(narrow.rect.size(), egui::vec2(366.0, 208.0));
+        assert_eq!(narrow.rect.top(), 58.0 + 78.0, "under the readings");
+        let wide = Stage::of(view(754.0, 604.0), 88.0, 5, 179.0);
+        assert_eq!(wide.rect.size(), egui::vec2(559.0, 516.0));
+        assert_eq!(wide.rect.top(), 58.0, "beside them");
+        let none = Stage::of(view(366.0, 374.0), 88.0, 0, 0.0);
+        assert_eq!(none.rect.size(), egui::vec2(366.0, 286.0));
+    }
+
+    /// Whatever the view, no line of the readings is written on the stage or under it, and every
+    /// reading is either written or counted.
+    #[test]
+    fn readings_that_do_not_fit_are_counted() {
+        let mut counted = 0;
+        for w in [280.0, 366.0, 500.0, 754.0, 1200.0] {
+            for h in [200.0, 320.0, 374.0, 604.0, 900.0] {
+                for most in [1, 3, 16, 33, 80] {
+                    let whole = view(w, h);
+                    let s = Stage::of(whole, 114.0, most, 252.0);
+                    assert!(whole.contains_rect(s.rect));
+                    assert!(s.rect.width() >= 0.5 * w - 0.01 || s.rect.height() >= h / 3.0);
+                    let (shown, more) = s.split(most);
+                    assert_eq!(shown + more, most, "{w}x{h}, {most} readings");
+                    let written = shown + usize::from(more > 0);
+                    assert!(
+                        written >= 1 && written <= s.lines,
+                        "{w}x{h}, {most} readings"
+                    );
+                    let end = whole.top() + READING_TOP + written as f32 * READING_LINE;
+                    let left = whole.right() - 8.0 - 252.0;
+                    assert!(
+                        end <= s.rect.top() + 0.01
+                            || (left >= s.rect.right() && end <= s.rect.bottom() + 0.01),
+                        "{w}x{h}: {most} readings end at {end}, the stage is {:?}",
+                        s.rect
+                    );
+                    counted += usize::from(more > 0);
+                }
+            }
+        }
+        assert!(counted > 10, "only {counted} views were too short for all");
+    }
+
+    /// **A window made narrower keeps the model inside it, as large as a fresh fit would**, and
+    /// keeps what the reader zoomed to. The scale is in the stage's height, so the model kept its
+    /// height and lost its sides.
+    #[test]
+    fn a_stage_of_another_shape_shows_the_same_box() {
+        let mut app = App::new(None);
+        let world = [0.0, 0.0, 0.0, 3.0, 1.0, 0.4];
+        let worst = |app: &mut App, aspect| {
+            let framing = app.settle_framing(world, aspect);
+            (0..8)
+                .map(|i| {
+                    let p = [0, 1, 2].map(|a| world[a + if i >> a & 1 == 0 { 0 } else { 3 }]);
+                    let q = app.camera.project(p, &framing, aspect);
+                    q.x.abs().max(q.y.abs())
+                })
+                .fold(0.0, f64::max)
+        };
+        app.needs_fit = true;
+        assert!((worst(&mut app, 2.5) - 0.85).abs() < 1e-9);
+        for aspect in [0.6, 1.0, 3.0, 0.4] {
+            let w = worst(&mut app, aspect);
+            assert!((w - 0.85).abs() < 1e-9, "at {aspect} the box reaches {w}");
+        }
+        let fitted = app.camera.scale;
+        app.camera.scale *= 2.0;
+        let _ = worst(&mut app, 2.5);
+        let _ = worst(&mut app, 0.4);
+        assert!(
+            (app.camera.scale / fitted - 2.0).abs() < 1e-9,
+            "twice as large stays twice as large"
+        );
+    }
+
+    /// The readings are measured over the run, so the stage does not change size as it plays.
+    #[test]
+    fn the_stage_is_the_same_at_every_frame() {
+        let scene = "46-a-green-read-uphill-down-and-across.json";
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../pantometry-world/scenes/");
+        let mut app = App::new(Some(format!("{dir}{scene}")));
+        app.run_here().expect("the scene runs");
+        // One frame a reading short and another with a longer one, whatever the scene writes.
+        let frames = &mut app.run.as_mut().expect("a run").run.frames;
+        assert!(frames.len() > 2 && frames[0].readings.len() > 1);
+        frames[0].readings.pop();
+        frames[1].readings[0]
+            .label
+            .push_str(" and what it was before");
+        app.run_generation += 1;
+        let frames = &app.run.as_ref().expect("a run").run.frames;
+        let lines = |f: &viewer_core::Frame| {
+            let of = |r| reading_line(r).chars().count();
+            (
+                f.readings.len(),
+                f.readings.iter().map(of).max().unwrap_or(0),
+            )
+        };
+        let each: Vec<_> = frames.iter().map(lines).collect();
+        let most = each.iter().map(|e| e.0).max().expect("frames");
+        let widest = each.iter().map(|e| e.1).max().expect("frames");
+        assert!(
+            each[0].0 < most && each[0].1 < widest && each[2].1 < widest,
+            "every frame is the same, so this says nothing"
+        );
+        for frame in [0, each.len() - 1] {
+            app.run.as_mut().expect("a run").frame = frame;
+            assert_eq!(app.readings_extent(), (most, widest));
+        }
+        // Another run is counted from nothing, one of as many frames too.
+        for f in &mut app.run.as_mut().expect("a run").run.frames {
+            f.readings.truncate(1);
+        }
+        app.run_generation += 1;
+        assert_eq!(app.readings_extent().0, 1);
+    }
+
+    /// **Balls 43 mm across on a green metres long are there to be seen.** Each is a pixel or two
+    /// across and stood out from the background by 56 to 123 of 255, summed over its pixels and
+    /// their three colours. With its dot it is 624 to 629.
+    ///
+    /// Over the scene's whole five seconds: at half a second the balls are close together, the
+    /// span is small, and none has a dot.
+    #[test]
+    fn a_ball_of_a_pixel_or_two_is_seen() {
+        crate::offscreen::testing::on_a_screen([1100, 720], |screen| {
+            let scene = "46-a-green-read-uphill-down-and-across.json";
+            let s = seen(screen, scene, 5.0);
+            let bare = seen_with(screen, scene, 5.0, false);
+            let mut balls: Vec<egui::Pos2> = Vec::new();
+            for t in &s.cover {
+                assert!(
+                    egui::Rect::from_points(t).size().max_elem() < 1.0,
+                    "a triangle as large as a pixel is a ball that shows by itself"
+                );
+                if balls.iter().all(|b| b.distance(t[0]) > 4.0) {
+                    balls.push(t[0]);
+                }
+            }
+            assert!(balls.len() >= 2, "balls apart on the screen: {balls:?}");
+            for b in balls {
+                // How far the picture is from the background round the ball, summed.
+                let stands_out = |s: &Seen| -> u32 {
+                    (-3..=3)
+                        .flat_map(|j| (-3..=3).map(move |i| (i, j)))
+                        .map(|(i, j)| {
+                            let (x, y) = ((b.x as i32 + i) as usize, (b.y as i32 + j) as usize);
+                            let k = y * s.size[0] + x;
+                            (0..3)
+                                .map(|c| u32::from(s.with[k][c].abs_diff(s.without[k][c])))
+                                .sum::<u32>()
+                        })
+                        .sum()
+                };
+                let (dotted, alone) = (stands_out(&s), stands_out(&bare));
+                assert!(dotted > alone, "{dotted} with a dot, {alone} without");
+            }
+        });
+    }
+
+    /// A dot is for a small ball only: a section through a big one would show it.
+    #[test]
+    fn only_a_small_ball_has_a_dot() {
+        let dots = |scene: &str| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../pantometry-world/scenes/");
+            let mut app = App::new(Some(format!("{dir}{scene}")));
+            app.run_here().expect("the scene runs");
+            let framing = viewer_core::Framing::of(app.world().expect("a world"));
+            let ([solid, _, dots], ..) = app.batches(&framing);
+            assert!(solid.vertices() > 0, "{scene} draws no balls");
+            (dots.vertices(), dots.indices.len())
+        };
+        assert_eq!(dots("46-a-green-read-uphill-down-and-across.json"), (3, 3));
+        assert_eq!(dots("40-two-balls-in-two-balls-out.json"), (0, 0));
     }
 
     #[test]

@@ -36,10 +36,20 @@ use eframe::glow::{self, HasContext};
 pub struct Shared {
     solid: Option<Mesh>,
     lines: Option<Mesh>,
+    dots: Option<Mesh>,
     /// Uploaded on the next callback, then dropped. `None` means what is on the GPU is current.
     pub pending_solid: Option<Batch>,
     /// As above, for the line pass.
     pub pending_lines: Option<Batch>,
+    /// As above, for the dots: one at the middle of each ball that may be too small to see.
+    ///
+    /// **[`DOT`] points across however far away it is, and behind the ball it marks.** Scene 46's
+    /// golf balls are 43 mm on a green metres across, a pixel or two, and a sphere of that size is a
+    /// smudge that a glance passes over. A ball big enough to see hides its own dot, and so does whatever is in
+    /// front of it, which a circle painted over the picture would not know.
+    pub pending_dots: Option<Batch>,
+    /// How many pixels a point is, for the size of a dot. Zero, as made, is one.
+    pub pixels_per_point: f32,
     /// Why there is no shaded viewport, if there is not.
     ///
     /// A machine whose driver will not give a 3.3 core context should lose the surfaces and keep the
@@ -79,17 +89,13 @@ impl Shared {
         if self.error.is_some() {
             return;
         }
-        for (slot, pending, lines) in [
-            (0usize, self.pending_solid.take(), false),
-            (1, self.pending_lines.take(), true),
+        for (held, pending, mode) in [
+            (&mut self.solid, self.pending_solid.take(), glow::TRIANGLES),
+            (&mut self.lines, self.pending_lines.take(), glow::LINES),
+            (&mut self.dots, self.pending_dots.take(), glow::POINTS),
         ] {
-            let held = if slot == 0 {
-                &mut self.solid
-            } else {
-                &mut self.lines
-            };
             if held.is_none() {
-                match Mesh::new(gl, lines) {
+                match Mesh::new(gl, mode) {
                     Ok(m) => *held = Some(m),
                     Err(why) => {
                         // On stderr as well as in the struct: losing the 3D view of a 3D editor is
@@ -162,15 +168,18 @@ impl Shared {
             // Off, because a slice through a voxel boundary shows its inside faces and a solid with
             // its far side culled reads as a shell of the wrong thickness.
             gl.disable(glow::CULL_FACE);
+            // A dot's size is the vertex shader's to say.
+            gl.enable(glow::PROGRAM_POINT_SIZE);
         }
 
-        for mesh in [self.solid.as_ref(), self.lines.as_ref()]
+        for mesh in [self.solid.as_ref(), self.lines.as_ref(), self.dots.as_ref()]
             .into_iter()
             .flatten()
         {
-            mesh.draw(gl, clip, plane);
+            mesh.draw(gl, clip, plane, DOT * self.pixels_per_point.max(1.0));
         }
         unsafe {
+            gl.disable(glow::PROGRAM_POINT_SIZE);
             gl.disable(glow::CLIP_DISTANCE0);
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(false);
@@ -259,7 +268,7 @@ impl Shared {
     /// Give everything back. Called from `eframe::App::on_exit`, which is where the context still
     /// exists — dropping these without a context leaks the driver's objects for the process's life.
     pub fn destroy(&self, gl: &glow::Context) {
-        for mesh in [self.solid.as_ref(), self.lines.as_ref()]
+        for mesh in [self.solid.as_ref(), self.lines.as_ref(), self.dots.as_ref()]
             .into_iter()
             .flatten()
         {
@@ -472,7 +481,10 @@ impl Samples {
     }
 }
 
-/// One mesh on the GPU: triangles, or lines.
+/// How many points across a dot is: enough to be found and to have a colour.
+pub const DOT: f32 = 3.0;
+
+/// One mesh on the GPU: triangles, lines or dots.
 struct Mesh {
     program: glow::Program,
     vao: glow::VertexArray,
@@ -480,7 +492,8 @@ struct Mesh {
     /// How many indices to draw. Zero is a valid state — a run with nothing present — and draws
     /// nothing rather than being an error.
     count: i32,
-    lines: bool,
+    /// `TRIANGLES`, `LINES` or `POINTS`.
+    mode: u32,
 }
 
 /// What to draw, with a colour already resolved for every vertex.
@@ -495,7 +508,7 @@ pub struct Batch {
     pub normals: Vec<f32>,
     /// Linear RGB, three floats a vertex.
     pub colours: Vec<f32>,
-    /// Triangles, or vertex pairs for a line batch.
+    /// Triangles, vertex pairs for a line batch, or a vertex a dot.
     pub indices: Vec<u32>,
 }
 
@@ -538,6 +551,8 @@ uniform mat4 u_clip;
 // The section plane, `viewer_core::Section::local`: what is where dot(n, p) > w is not drawn.
 // (0, 0, 0, 1) when there is none, which removes nothing.
 uniform vec4 u_plane;
+// How many pixels across a dot is. Nothing else reads it.
+uniform float u_dot;
 
 out vec3 v_normal;
 out vec3 v_colour;
@@ -555,6 +570,7 @@ void main() {
     v_normal = mat3(u_clip) * a_normal;
     v_colour = a_colour;
     gl_Position = u_clip * vec4(a_position, 1.0);
+    gl_PointSize = u_dot;
 }
 "#;
 
@@ -635,7 +651,7 @@ fn link(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Progra
 
 impl Mesh {
     /// Compile the program and allocate the buffers, or say why not.
-    fn new(gl: &glow::Context, lines: bool) -> Result<Mesh, String> {
+    fn new(gl: &glow::Context, mode: u32) -> Result<Mesh, String> {
         let program = link(gl, SHADER_VERTEX, SHADER_FRAGMENT)?;
         unsafe {
             let vao = gl
@@ -653,7 +669,7 @@ impl Mesh {
                 vao,
                 buffers,
                 count: 0,
-                lines,
+                mode,
             })
         }
     }
@@ -692,7 +708,7 @@ impl Mesh {
     }
 
     /// Draw it. Depth state is the caller's, because both passes share one buffer.
-    fn draw(&self, gl: &glow::Context, clip: &[f32; 16], plane: [f32; 4]) {
+    fn draw(&self, gl: &glow::Context, clip: &[f32; 16], plane: [f32; 4], dot: f32) {
         if self.count == 0 {
             return;
         }
@@ -704,16 +720,14 @@ impl Mesh {
             if let Some(u) = gl.get_uniform_location(self.program, "u_plane") {
                 gl.uniform_4_f32_slice(Some(&u), &plane);
             }
+            if let Some(u) = gl.get_uniform_location(self.program, "u_dot") {
+                gl.uniform_1_f32(Some(&u), dot);
+            }
             if let Some(u) = gl.get_uniform_location(self.program, "u_lit") {
-                gl.uniform_1_i32(Some(&u), i32::from(!self.lines));
+                gl.uniform_1_i32(Some(&u), i32::from(self.mode == glow::TRIANGLES));
             }
             gl.bind_vertex_array(Some(self.vao));
-            let mode = if self.lines {
-                glow::LINES
-            } else {
-                glow::TRIANGLES
-            };
-            gl.draw_elements(mode, self.count, glow::UNSIGNED_INT, 0);
+            gl.draw_elements(self.mode, self.count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(None);
         }
     }
@@ -868,6 +882,54 @@ mod tests {
             assert!(!has_depth(gl, Some(onto)));
             onto
         }
+    }
+
+    /// A pass with only dots in it, over what `solid` draws.
+    fn dotted(
+        screen: &Offscreen,
+        pass: &mut Shared,
+        solid: Batch,
+        dots: &[([f32; 3], [f32; 3])],
+        plane: [f32; 4],
+    ) -> Picture {
+        let mut b = Batch::new();
+        for (at, colour) in dots {
+            b.indices.push(b.vertices());
+            b.push(*at, UP, *colour);
+        }
+        pass.pending_dots = Some(b);
+        drawn(screen, pass, solid, Batch::new(), plane, VIEW)
+    }
+
+    /// **A dot is a few pixels across wherever it is, and is hidden by what is in front of it.**
+    #[test]
+    fn a_dot_is_a_few_pixels_and_hidden_by_a_nearer_face() {
+        on_a_screen(SCREEN, |screen| {
+            let mut pass = Shared::default();
+            let green = [0.0, 1.0, 0.0];
+            // Neither unlit nor lit changes a colour of one.
+            let is = |p: &Picture| p.0.iter().filter(|c| c[1] > c[0].max(c[2])).count();
+            // In front of the red face, behind it, and where there is no face.
+            let front = [([0.0, 0.0, -0.9], green)];
+            let behind = [([0.0, 0.0, 0.0], green)];
+            let alone = [([0.9, 0.9, 0.0], green)];
+            // A disc three across is 7.07 pixels, and touches 16 at the most.
+            let n = is(&dotted(screen, &mut pass, two(true), &front, UNCUT));
+            assert!((5..=16).contains(&n), "{n} pixels in front");
+            let n = is(&dotted(screen, &mut pass, two(true), &behind, UNCUT));
+            assert_eq!(n, 0, "seen through a face");
+            let n = is(&dotted(screen, &mut pass, two(true), &alone, UNCUT));
+            assert!((5..=16).contains(&n), "{n} pixels where nothing is");
+            // Past the section it goes with the rest.
+            let cut = [1.0, 0.0, 0.0, 0.25];
+            let n = is(&dotted(screen, &mut pass, two(true), &alone, cut));
+            assert_eq!(n, 0, "drawn past the section");
+            // As large to the eye on a screen of twice the pixels.
+            pass.pixels_per_point = 2.0;
+            let n = is(&dotted(screen, &mut pass, two(true), &alone, UNCUT));
+            assert!((24..=49).contains(&n), "{n} pixels at two a point");
+            pass.destroy(&screen.gl);
+        });
     }
 
     /// Red in front of blue, the red one put in first or last.

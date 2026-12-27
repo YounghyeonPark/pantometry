@@ -101,6 +101,17 @@ protects nothing.
   with no window. Depth, the section, smoothed edges, light, and what is left untouched are held in
   pixels against arithmetic, and a bracket's and five balls' surfaces against where their labels say
   they are. It needs OpenGL 3.3, so CI skips it and says so.
+- **The editor's 3D view keeps its room for the model.** The readings always took a column down the
+  right, as wide as the widest of them, so in a window of 1100 by 720 the model had a third of the
+  view. They go across the top when that leaves it more, and it has over half in 39 of the 41 scenes
+  drawn in 3D; scene 20 has 44% and scene 14, whose readings stay at the right, 39%. Readings
+  that do not fit are counted, "29 more: Results, Readings"; scene 39's last six ran off the end with
+  nothing said, and scenes 18 and 33 had theirs written over the model. The scale bar and the colour
+  bar share a line when they clear each other. A window made narrower keeps the model inside it, and
+  the axes are drawn in the top left.
+- **A ball too small to see is a dot** in the editor, three points across and hidden by whatever is
+  in front of it. Scene 46's golf balls are a pixel or two across, and stand out from the
+  background five to eleven times as much with it.
 - **`settle_framing` no longer keeps the origin in the box**, so bodies that never go near it are
   drawn at the size they are and in the middle.
 - **`pantometry_mechanics::rebound`**: `resolve` against something that does not move.

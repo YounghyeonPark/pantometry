@@ -7,7 +7,7 @@ over_model=0
 cover=8832
 unwritable=0
 callbacks=1
-viewport=738,58 513x474
+viewport=738,58 513x516
 view=738,58 754x604
       16     4    20  File
       60     4    23  Edit
@@ -31,10 +31,13 @@ view=738,58 754x604
      316    54    47  Settings
      387    54    40  Source
     1265    66   219  crambin softest mode 2.1837e11 Hz
+     775    78     7  z
     1305    80   179  crambin spread 5.7185e-11 m
      308    84   396  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
       54    86   224  crambin at body temperature, moving along the collective modes its own fold has: 1 domain(s), 0.000 s in 16 frames
     1265    94   219  crambin displacement 5.2996e-11 m
+     751   101     7  y
+     802   102     7  x
     1305   108   179  crambin energy 5.6523e-19 J
       66   110    51  Domains
      308   117   268  note: crambin: 46 residues, 688 springs at 15 A
@@ -63,9 +66,6 @@ view=738,58 754x604
       82   340    74  temperature
       82   362    68  rigid modes
       82   386    98  mode separation
-     775   452     7  z
-     751   475     7  y
-     802   476     7  x
      308   492    37  Assets
      675   492    38  rescan
      316   524     7  +
@@ -73,14 +73,14 @@ view=738,58 754x604
        8   544    54  Inspector
      316   548     7  +
      339   548   126  parts/l-bracket.stl
-    1191   548    66  crambin / m
-    1265   561    60  3.9674e-11
-    1340   561    60  6.7364e-11
-    1416   561    60  9.5054e-11
      316   570     7  +
      339   572    93  parts/pipe.stl
        8   573   279  nothing selected — pick a row in the outliner, or click something in the viewport
-     783   578    24  1 nm
+    1191   574    66  crambin / m
+     787   578    24  1 nm
+    1265   587    60  3.9674e-11
+    1340   587    60  6.7364e-11
+    1416   587    60  9.5054e-11
      316   594     7  +
      339   594    99  parts/plate.stl
      316   616     7  +
