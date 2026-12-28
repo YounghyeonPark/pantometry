@@ -5175,6 +5175,41 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: {left} N·s is not a pile at rest"
                 );
             }
+            // **Three balls spinning on the spot, one to a floor.** Each slows at `5 s g / 2 r^2`,
+            // `s` the lever, so what it has over lying there is `(1 - t / T)^2` of what it began
+            // with until it stops at `T`. Each lever is half the last, so each stops twice as late.
+            "47-three-spinning-balls-stop-in-turn.json" => {
+                let (g, r, m, w) = (9.80665, 0.028575, 0.17, 30.0);
+                let had = 0.5 * 0.4 * m * r * r * w * w;
+                for (ball, lever) in [("first", 0.5e-3), ("second", 0.25e-3), ("third", 0.125e-3)] {
+                    let stops = 2.0 * r * r * w / (5.0 * lever * g);
+                    assert!(stops < last.time_s, "{name}: {ball} is still spinning");
+                    for frame in &frames {
+                        let energy = frame
+                            .readings
+                            .iter()
+                            .find(|r| r.domain == ball && r.label == "mechanical energy")
+                            .expect("balls read their energy")
+                            .value;
+                        let left = (1.0 - frame.time_s / stops).max(0.0);
+                        let want = m * g * r + had * left * left;
+                        assert!(
+                            (energy - want).abs() < 1e-11,
+                            "{name}: {ball} has {energy} J at {} s and not {want}",
+                            frame.time_s
+                        );
+                    }
+                }
+                assert!(peak < 1e-12, "{name}: one went somewhere, at {peak} m/s");
+                let heat = last
+                    .readings
+                    .iter()
+                    .find(|r| r.domain == "floor" && r.label == "absorbed")
+                    .expect("the floor reads what it took")
+                    .value;
+                let all = 3.0 * had;
+                assert!((heat - all).abs() < 1e-10, "{name}: {heat} J of {all}");
+            }
             // **A green, read the way a greenkeeper reads one.** Rolling at `v`, `A = g sin / 1.4`
             // pulls down the slope and `B = c g cos / 1.4` against the motion, `c` the lever over
             // the radius. Up it stops after `v^2 / 2 (B + A)`, down after `v^2 / 2 (B - A)`, and
@@ -5345,7 +5380,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **101** labels the forty-six scenes emit, so a new one fails here and has to be decided
+    // **101** labels the forty-seven scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:

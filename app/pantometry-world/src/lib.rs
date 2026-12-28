@@ -607,6 +607,11 @@ pub struct WallSpec {
     /// It needs the domain's `contact_step_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolling_resistance_mm: Option<f64>,
+    /// How hard the wall resists a ball spinning on the spot: the moment, over the force that
+    /// presses the ball on. Without it such a ball spins for ever. It needs the domain's
+    /// `contact_step_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spinning_resistance_mm: Option<f64>,
 }
 
 impl WallSpec {
@@ -632,7 +637,10 @@ impl WallSpec {
                 friction: self.friction,
             },
         );
-        Ok(wall.with_rolling_resistance(Length::mm(self.rolling_resistance_mm.unwrap_or(0.0))))
+        let lever = |mm: Option<f64>| Length::mm(mm.unwrap_or(0.0));
+        Ok(wall
+            .with_rolling_resistance(lever(self.rolling_resistance_mm))
+            .with_spinning_resistance(lever(self.spinning_resistance_mm)))
     }
 }
 
@@ -1555,6 +1563,9 @@ pub enum DomainSpec {
         /// The resistance to one ball rolling on another, as a wall states its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rolling_resistance_mm: Option<f64>,
+        /// The resistance to one ball spinning on another, about the line between them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spinning_resistance_mm: Option<f64>,
         /// Flat walls, each a whole plane: one is a floor and four more make it a tray.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         walls: Vec<WallSpec>,
@@ -3271,6 +3282,7 @@ impl DomainSpec {
                 restitution,
                 friction,
                 rolling_resistance_mm,
+                spinning_resistance_mm,
                 walls,
                 contact_step_ms,
             } => {
@@ -3301,6 +3313,9 @@ impl DomainSpec {
                 }
                 if let Some(mm) = rolling_resistance_mm {
                     system = system.with_rolling_resistance(Length::mm(*mm));
+                }
+                if let Some(mm) = spinning_resistance_mm {
+                    system = system.with_spinning_resistance(Length::mm(*mm));
                 }
                 if let Some(ms) = contact_step_ms {
                     system = system.with_contact_step(Time::from_si(ms * 1e-3));

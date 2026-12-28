@@ -10,7 +10,7 @@
 //!
 //! The impulses are found one contact at a time, over and over (projected Gauss-Seidel). None
 //! may pull, none may rub harder than its friction times what presses it, and none may resist
-//! rolling harder than its rolling resistance times the same.
+//! rolling, or spinning on the spot, harder than its resistance to that times the same.
 
 use glam::DVec3;
 use pantometry_units::VelocityVec;
@@ -68,16 +68,19 @@ pub(crate) struct Touch {
     /// How far a unit impulse across it slides them, which counts the turning too, 1/kg.
     pub slides: f64,
     pub friction: f64,
-    /// How far a unit moment along the surface turns the two against each other, 1/(kg m^2).
+    /// How far a unit moment, about any axis, turns the two against each other, 1/(kg m^2).
     pub turns: f64,
     /// The most moment against rolling, for each newton pressing them together, m.
     pub rolling: f64,
+    /// And the most against spinning on the spot, for each newton, m.
+    pub spinning: f64,
     /// Relative acceleration, which is gravity at a wall and nothing between two balls.
     pub pull: DVec3,
     /// Given earlier in this stretch and not to be taken back.
     pub before: f64,
     pub before_grip: DVec3,
     pub before_brake: DVec3,
+    pub before_drag: f64,
     /// How much of the stretch was left when the two came together, s.
     pub since: f64,
     /// Given by the solve in hand, along the normal and across it, N·s.
@@ -85,14 +88,18 @@ pub(crate) struct Touch {
     pub grip: DVec3,
     /// And the moment against rolling, N·m·s.
     pub brake: DVec3,
+    /// And the moment about the normal, against spinning on the spot, N·m·s.
+    pub drag: f64,
 }
 
-/// What a contact has been given: along the normal, across it, and against rolling.
+/// What a contact has been given: along the normal, across it, against rolling, and about the
+/// normal against spinning.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Given {
     pub load: f64,
     pub grip: DVec3,
     pub brake: DVec3,
+    pub drag: f64,
 }
 
 impl Given {
@@ -103,6 +110,7 @@ impl Given {
             load: self.load,
             grip: flat(self.grip),
             brake: flat(self.brake),
+            drag: self.drag,
         }
     }
 }
@@ -150,13 +158,18 @@ impl Touch {
         }
     }
 
+    /// How fast the second turns against the first.
+    fn turn(&self, balls: &[Sphere]) -> DVec3 {
+        match self.hit {
+            Hit::Pair(i, j) => balls[j].spin - balls[i].spin,
+            Hit::Wall(i, _) => balls[i].spin,
+        }
+    }
+
     /// How fast the second rolls over the first: what they turn against each other, less the part
     /// about the normal, which is spinning on the spot.
     fn rolls(&self, balls: &[Sphere]) -> DVec3 {
-        let turn = match self.hit {
-            Hit::Pair(i, j) => balls[j].spin - balls[i].spin,
-            Hit::Wall(i, _) => balls[i].spin,
-        };
+        let turn = self.turn(balls);
         turn - self.normal * turn.dot(self.normal)
     }
 
@@ -219,6 +232,7 @@ impl Touch {
             load: self.before + self.load,
             grip: self.before_grip + self.grip,
             brake: self.before_brake + self.brake,
+            drag: self.before_drag + self.drag,
         }
     }
 }
@@ -266,6 +280,9 @@ pub(crate) fn press(
         if t.rolling > 0.0 {
             t.twist(balls, t.brake);
         }
+        if t.spinning > 0.0 {
+            t.twist(balls, t.normal * t.drag);
+        }
     }
     let mut worst = f64::INFINITY;
     let mut settled = false;
@@ -278,6 +295,10 @@ pub(crate) fn press(
         .iter()
         .map(|t| t.rolling * (t.before + t.load))
         .collect();
+    let mut drags: Vec<f64> = touches
+        .iter()
+        .map(|t| t.spinning * (t.before + t.load))
+        .collect();
     for sweep in 0..SWEEPS {
         worst = 0.0;
         // Limits that jump with every load can chase the loads round for ever, and did, in a tray
@@ -289,8 +310,8 @@ pub(crate) fn press(
             1 => 0.1,
             _ => 0.0,
         };
-        let bounds = limits.iter_mut().zip(&mut brakes);
-        for ((t, came), (limit, most)) in touches.iter_mut().zip(&came).zip(bounds) {
+        let bounds = limits.iter_mut().zip(&mut brakes).zip(&mut drags);
+        for ((t, came), ((limit, most), slowest)) in touches.iter_mut().zip(&came).zip(bounds) {
             let (centres, _) = t.rate(balls);
             let load = (t.load + t.short(centres, half) / t.gives).max(0.0);
             let more = load - t.load;
@@ -333,6 +354,20 @@ pub(crate) fn press(
                 // the load as friction does.
                 let lever = (t.rolling / t.reach).max(1.0);
                 worst = worst.max((more.length() + off) * t.turns * t.reach / lever);
+            }
+
+            if t.spinning > 0.0 {
+                // About one axis, so there is no direction to be late in, as there is in `against`.
+                let held = t.before_drag + t.drag;
+                let left = t.turn(balls).dot(t.normal) - held * t.turns;
+                let behind = t.spinning * (t.before + t.load) - *slowest;
+                *slowest += follow * behind;
+                let off = follow * behind.abs();
+                let more = (-left / t.turns).clamp(-*slowest, *slowest) - held;
+                t.drag += more;
+                t.twist(balls, t.normal * more);
+                let lever = (t.spinning / t.reach).max(1.0);
+                worst = worst.max((more.abs() + off) * t.turns * t.reach / lever);
             }
         }
         let tired = sweep as f64 / PATIENCE as f64;
@@ -765,6 +800,11 @@ mod tests {
 
     /// Eighteen balls of three sizes and masses, over a square tray.
     fn tray(surface: Surface, lever: Length, h: f64) -> HardSpheres {
+        tray_of(surface, lever, Length::ZERO, h)
+    }
+
+    /// And with a resistance to spinning, at the walls and between the balls alike.
+    fn tray_of(surface: Surface, lever: Length, spin: Length, h: f64) -> HardSpheres {
         let mut balls = Vec::new();
         for i in 0..18usize {
             let nudge = ((i * 29) % 17) as f64 / 17.0 - 0.5;
@@ -778,14 +818,19 @@ mod tests {
                 ),
             ));
         }
+        let resists = |wall: Wall| {
+            wall.with_rolling_resistance(lever)
+                .with_spinning_resistance(spin)
+        };
         let mut system = HardSpheres::new("tray", &balls, down(), surface)
-            .with_wall(Wall::new(Ground::floor(), surface).with_rolling_resistance(lever))
+            .with_wall(resists(Wall::new(Ground::floor(), surface)))
             .with_rolling_resistance(lever)
+            .with_spinning_resistance(spin)
             .with_contact_step(Time::s(h));
         for axis in [DVec3::X, DVec3::Y] {
             system = system
-                .with_wall(plane(axis, 0.0, surface).with_rolling_resistance(lever))
-                .with_wall(plane(-axis, -0.34, surface).with_rolling_resistance(lever));
+                .with_wall(resists(plane(axis, 0.0, surface)))
+                .with_wall(resists(plane(-axis, -0.34, surface)));
         }
         system
     }
@@ -795,16 +840,18 @@ mod tests {
     #[test]
     fn a_heap_settles_and_weighs_what_its_balls_do() {
         let kinds = [
-            (0.0, 0.5, 0.0),
-            (0.6, 0.0, 0.0),
-            (0.4, 0.3, 0.0),
-            (0.2, 1.0, 0.0),
+            (0.0, 0.5, 0.0, 0.0),
+            (0.6, 0.0, 0.0, 0.0),
+            (0.4, 0.3, 0.0, 0.0),
+            (0.2, 1.0, 0.0, 0.0),
+            (0.4, 0.3, 2e-3, 0.0),
+            (0.0, 0.0, 2e-3, 0.0),
+            (0.4, 0.3, 2e-3, 1e-3),
+            (0.4, 0.3, 0.0, 1e-3),
         ];
-        for (e, mu, lever) in kinds
-            .into_iter()
-            .chain([(0.4, 0.3, 2e-3), (0.0, 0.0, 2e-3)])
-        {
-            let mut heap = tray(Surface::new(e, mu), Length::m(lever), 2e-3);
+        for (e, mu, lever, spin) in kinds {
+            let (rolls, spins) = (Length::m(lever), Length::m(spin));
+            let mut heap = tray_of(Surface::new(e, mu), rolls, spins, 2e-3);
             let weight: f64 = (0..18).map(|i| heap.ball(i).mass.to_si() * G).sum();
             let energy = |s: &HardSpheres| {
                 s.ledger()
@@ -829,7 +876,7 @@ mod tests {
                     }
                 }
             }
-            let what = format!("e = {e}, mu = {mu}, lever = {lever}");
+            let what = format!("e = {e}, mu = {mu}, levers = {lever} and {spin}");
             let lost = started - energy(&heap);
             assert!(
                 (lost - heat).abs() < 1e-11 * started,
@@ -1088,6 +1135,16 @@ mod tests {
             .with_contact_step(Time::s(h))
     }
 
+    /// [`on_a_plane`] with a resistance to spinning.
+    fn spinner(b: Sphere, n: DVec3, mu: f64, lever: f64, spin: f64, h: f64) -> HardSpheres {
+        let wall = plane(n, 0.0, Surface::new(0.5, mu))
+            .with_rolling_resistance(Length::m(lever))
+            .with_spinning_resistance(Length::m(spin));
+        HardSpheres::new("plane", &[b], down(), Surface::new(0.5, 0.0))
+            .with_wall(wall)
+            .with_contact_step(Time::s(h))
+    }
+
     /// On the level a rolling ball slows at `c g / (1 + k)`, `c` the lever over the radius: it
     /// stops after `v^2 (1 + k) / 2 c g`, all it had is heat, and it lies where it stopped. The
     /// slowing is exact, and only the step it stops in is out, by less than `c g h^2`.
@@ -1300,14 +1357,17 @@ mod tests {
                 friction: 0.0,
                 turns: 1.0 / ia + 1.0 / ib,
                 rolling: 0.01,
+                spinning: 0.0,
                 pull: DVec3::ZERO,
                 before,
                 before_grip: DVec3::ZERO,
                 before_brake: DVec3::ZERO,
+                before_drag: 0.0,
                 since: 0.0,
                 load: 0.0,
                 grip: DVec3::ZERO,
                 brake: DVec3::ZERO,
+                drag: 0.0,
             }];
             let heat = press(&mut balls, &mut touch, Half::Closing, 1e-14, 1e-14).unwrap();
             let now = balls[0].spin * ia + balls[1].spin * ib;
@@ -1323,34 +1383,268 @@ mod tests {
         }
     }
 
+    /// Spinning on the spot about a level floor's normal a ball slows at `s g / (k r^2)`, `s` the
+    /// lever: it stops after `k r^2 w / (s g)`, stays stopped, and all it had is heat. Half way there
+    /// the heat is `s m g` times the angle it has turned through. The slowing is exact, and it
+    /// goes nowhere.
+    #[test]
+    fn a_spinning_ball_stops_when_the_closed_form_says() {
+        let (m, r) = (0.2, 0.05);
+        let shapes: [fn(Mass, Length, LengthVec) -> Sphere; 3] =
+            [Sphere::solid, Sphere::shell, Sphere::hoop];
+        for (shape, k) in shapes.into_iter().zip([0.4, 2.0 / 3.0, 1.0]) {
+            for s in [2e-4, 3e-3] {
+                for h in [1e-2, 7e-4] {
+                    for w in [20.0, -20.0] {
+                        let slowing = s * G / (k * r * r);
+                        let stops = 20.0 / slowing;
+                        let mut b = rolling(shape, DVec3::Z, DVec3::ZERO);
+                        b.spin = DVec3::Z * w;
+                        let mut system = spinner(b, DVec3::Z, 0.4, 0.0, s, h);
+                        let what = format!("k = {k:.2}, s = {s}, h = {h}, w = {w}");
+
+                        let mut heat = run(&mut system, 0.5 * stops, 2);
+                        let left = system.ball(0).spin - DVec3::Z * (0.5 * w);
+                        assert!(left.length() < 1e-10, "{what}: {left}");
+                        let turned = 0.375 * 20.0 * stops;
+                        let rubbed = s * m * G * turned;
+                        assert!((heat - rubbed).abs() < 1e-11, "{what}: {heat} of {rubbed}");
+
+                        heat += run(&mut system, 0.499 * stops, 2);
+                        let left = system.ball(0).spin.z / w;
+                        assert!((left - 1e-3).abs() < 1e-11, "{what}: {left}");
+                        heat += run(&mut system, 0.001 * stops + 2.0 * h, 1);
+                        assert!(system.ball(0).spin.length() < 1e-10, "{what}");
+                        let had = 0.5 * k * m * r * r * w * w;
+                        assert!((heat - had).abs() < 1e-11, "{what}: {heat} of {had}");
+                        run(&mut system, 2.0, 3);
+                        assert!(system.ball(0).spin.length() < 1e-10, "{what}: off again");
+                        let gone = position(&system, 0) - DVec3::Z * r;
+                        assert!(gone.length() < 1e-11, "{what}: it went {gone}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// On a slope the ball presses at `g cos`, so it spins on for longer by that, and what it spins
+    /// about the normal does not show in how it rolls: it goes where one with no spin goes, whether
+    /// or not something resists the rolling too. Hits elsewhere that cut the steps change nothing.
+    #[test]
+    fn a_ball_spins_down_as_it_rolls_and_rolls_as_if_it_did_not_spin() {
+        let (r, s, t, w) = (0.05, 1e-3, 0.5, 30.0);
+        let (sin, cos) = 20f64.to_radians().sin_cos();
+        let normal = DVec3::new(sin, 0.0, cos);
+        let along = DVec3::new(cos, 0.0, -sin);
+        for lever in [0.0, 1e-3] {
+            for busy in [false, true] {
+                let mut b = rolling(Sphere::solid, normal, DVec3::ZERO);
+                b.spin = normal * w;
+                let wall = plane(normal, 0.0, Surface::new(0.5, 1.0))
+                    .with_rolling_resistance(Length::m(lever))
+                    .with_spinning_resistance(Length::m(s));
+                let mut balls = vec![b];
+                if busy {
+                    // Three in a row far above, falling with it: the one between goes to and fro,
+                    // three times in a contact step.
+                    let up = normal * 50.0;
+                    balls.push(ball(1e6, r, up - DVec3::Y * 0.21));
+                    let between =
+                        ball(0.2, r, up).with_velocity(VelocityVec::from_si(DVec3::Y * 70.0));
+                    balls.push(between);
+                    balls.push(ball(1e6, r, up + DVec3::Y * 0.21));
+                }
+                let elastic = Surface::frictionless_elastic();
+                let mut system = HardSpheres::new("slope", &balls, down(), elastic)
+                    .with_wall(wall)
+                    .with_contact_step(Time::ms(10.0));
+                run(&mut system, t, 1);
+                assert_eq!(system.hits() > 100, busy, "{}", system.hits());
+                let what = format!("lever = {lever}, busy = {busy}");
+                let slower = s * G * cos / (0.4 * r * r) * t;
+                let left = system.ball(0).spin.dot(normal) - (w - slower);
+                assert!(slower > 1.0 && left.abs() < 1e-10, "{what}: {left:e}");
+                let a = G * (sin - lever / r * cos) * 5.0 / 7.0;
+                let gone = position(&system, 0) - normal * r - along * (0.5 * a * t * t);
+                assert!(gone.length() < 1e-11, "{what}: out by {gone}");
+            }
+        }
+    }
+
+    /// One ball spinning on top of another turns it the other way until they turn as one: the
+    /// lower gains what the upper loses, and what is lost is heat. Weighing the same on a floor
+    /// with no resistance of its own, they end at half the spin after half the time a floor takes.
+    #[test]
+    fn two_balls_one_on_the_other_end_turning_as_one() {
+        let (m, r, s, w) = (0.2, 0.05, 1e-3, 40.0);
+        let mut balls = [ball(m, r, DVec3::Z * r), ball(m, r, DVec3::Z * 3.0 * r)];
+        balls[1].spin = DVec3::Z * w;
+        let mut system = HardSpheres::new("two", &balls, down(), Surface::new(0.0, 0.3))
+            .with_wall(Wall::new(Ground::floor(), Surface::new(0.0, 0.3)))
+            .with_spinning_resistance(Length::m(s))
+            .with_contact_step(Time::ms(1.0));
+        let inertia = balls[0].inertia;
+        let slowing = s * m * G / inertia;
+        let meet = 0.5 * w / slowing;
+        let mut heat = run(&mut system, 0.5 * meet, 1);
+        let (lower, upper) = (system.ball(0).spin.z, system.ball(1).spin.z);
+        assert!((lower - 0.25 * w).abs() < 1e-9, "{lower}");
+        assert!((upper - 0.75 * w).abs() < 1e-9, "{upper}");
+        heat += run(&mut system, meet, 1);
+        for i in 0..2 {
+            let left = system.ball(i).spin - DVec3::Z * (0.5 * w);
+            assert!(left.length() < 1e-9, "ball {i}: {left}");
+        }
+        let lost = 0.25 * inertia * w * w;
+        assert!((heat - lost).abs() < 1e-10, "{heat} of {lost}");
+    }
+
+    /// Between two balls the moment about the line between them is one and its opposite, and it
+    /// leaves what they roll alone.
+    #[test]
+    fn two_balls_pressed_together_stop_spinning_on_each_other() {
+        let balls = {
+            let mut b = [
+                ball(0.3, 0.05, DVec3::ZERO),
+                ball(0.1, 0.02, DVec3::X * 0.07),
+            ];
+            b[0].spin = DVec3::new(3.0, 10.0, -4.0);
+            b[1].spin = DVec3::new(-7.0, -20.0, 6.0);
+            b
+        };
+        let (ia, ib) = (balls[0].inertia, balls[1].inertia);
+        let was = balls[0].spin * ia + balls[1].spin * ib;
+        for (before, stops) in [(1.0, true), (1e-3, false)] {
+            let mut now = balls;
+            let mut touch = [Touch {
+                hit: Hit::Pair(0, 1),
+                normal: DVec3::X,
+                apart: DVec3::X * 0.07,
+                gap: 0.0,
+                keep: 0.0,
+                reach: 0.07,
+                gives: 1.0 / 0.3 + 1.0 / 0.1,
+                slides: 1.0,
+                friction: 0.0,
+                turns: 1.0 / ia + 1.0 / ib,
+                rolling: 0.0,
+                spinning: 0.01,
+                pull: DVec3::ZERO,
+                before,
+                before_grip: DVec3::ZERO,
+                before_brake: DVec3::ZERO,
+                before_drag: 0.0,
+                since: 0.0,
+                load: 0.0,
+                grip: DVec3::ZERO,
+                brake: DVec3::ZERO,
+                drag: 0.0,
+            }];
+            let heat = press(&mut now, &mut touch, Half::Closing, 1e-14, 1e-14).unwrap();
+            assert!((now[0].spin * ia + now[1].spin * ib - was).length() < 1e-15);
+            assert!(heat > 0.0);
+            for (a, b) in now.iter().zip(&balls) {
+                assert_eq!((a.spin.y, a.spin.z), (b.spin.y, b.spin.z));
+            }
+            let apart = now[1].spin.x - now[0].spin.x;
+            assert_eq!(apart.abs() < 1e-10, stops, "{before}: {apart}");
+            if !stops {
+                assert!((touch[0].drag - 0.01 * before).abs() < 1e-18);
+            }
+        }
+    }
+
+    /// Four in a row, pressed too hard to spin on each other, turn as one the moment one is turned:
+    /// each contact changes what the next has to do, and it goes on until none has anything left.
+    #[test]
+    fn a_row_pressed_together_turns_as_one() {
+        let mut balls: Vec<Sphere> = (0..4)
+            .map(|i| ball(0.2, 0.05, DVec3::X * 0.1 * i as f64))
+            .collect();
+        balls[0].spin = DVec3::X * 8.0;
+        let turns = 2.0 / balls[0].inertia;
+        let mut touches: Vec<Touch> = (0..3)
+            .map(|i| Touch {
+                hit: Hit::Pair(i, i + 1),
+                normal: DVec3::X,
+                apart: DVec3::X * 0.1,
+                gap: 0.0,
+                keep: 0.0,
+                reach: 0.1,
+                gives: 10.0,
+                slides: 1.0,
+                friction: 0.0,
+                turns,
+                rolling: 0.0,
+                spinning: 0.01,
+                pull: DVec3::ZERO,
+                before: 1.0,
+                before_grip: DVec3::ZERO,
+                before_brake: DVec3::ZERO,
+                before_drag: 0.0,
+                since: 0.0,
+                load: 0.0,
+                grip: DVec3::ZERO,
+                brake: DVec3::ZERO,
+                drag: 0.0,
+            })
+            .collect();
+        press(&mut balls, &mut touches, Half::Closing, 1e-13, 1e-13).unwrap();
+        for (i, b) in balls.iter().enumerate() {
+            let off = b.spin - DVec3::X * 2.0;
+            assert!(off.length() < 1e-10, "ball {i} turns at {}", b.spin);
+        }
+    }
+
     /// A lever that is no length is refused by name, and so is one nothing would use: without a
     /// contact step every contact is over at once. One given afterwards answers it.
     #[test]
-    fn a_rolling_resistance_nothing_can_use_is_refused() {
+    fn a_resistance_nothing_can_use_is_refused() {
+        for kind in ["rolling", "spinning"] {
+            refused_as(kind);
+        }
+    }
+
+    fn refused_as(kind: &str) {
+        let spins = kind == "spinning";
         let make = |wall: f64, balls: f64| {
             let still = Wall::new(Ground::floor(), Surface::new(0.0, 0.1));
             let other = plane(-DVec3::Z, -1.0, Surface::new(0.0, 0.1));
-            HardSpheres::new(
+            let (wall, balls) = (Length::m(wall), Length::m(balls));
+            let system = HardSpheres::new(
                 "bad",
                 &[ball(0.1, 0.02, DVec3::Z * 0.02)],
                 down(),
                 Surface::new(0.0, 0.0),
             )
-            .with_wall(still)
-            .with_wall(other.with_rolling_resistance(Length::m(wall)))
-            .with_rolling_resistance(Length::m(balls))
+            .with_wall(still);
+            if spins {
+                system
+                    .with_wall(other.with_spinning_resistance(wall))
+                    .with_spinning_resistance(balls)
+            } else {
+                system
+                    .with_wall(other.with_rolling_resistance(wall))
+                    .with_rolling_resistance(balls)
+            }
         };
         for bad in [-1e-3, f64::NAN, f64::INFINITY] {
             for (system, whose) in [
-                (make(bad, 0.0), "the rolling resistance of wall 1, m"),
+                (
+                    make(bad, 0.0),
+                    format!("the {kind} resistance of wall 1, m"),
+                ),
                 (
                     make(0.0, bad),
-                    "the rolling resistance between the balls, m",
+                    format!("the {kind} resistance between the balls, m"),
                 ),
             ] {
                 for system in [system, make(bad, bad)] {
                     let named = system.refusal().expect("refused").to_string();
-                    assert!(named.contains("the rolling resistance"), "{bad}: {named}");
+                    assert!(
+                        named.contains(&format!("the {kind} resistance")),
+                        "{bad}: {named}"
+                    );
                 }
                 let mut system = make(
                     if whose.contains("wall") { bad } else { 0.0 },
@@ -1358,7 +1652,7 @@ mod tests {
                 )
                 .with_contact_step(Time::ms(1.0));
                 let named = system.refusal().expect("refused").to_string();
-                assert!(named.contains(whose), "{bad}: {named}");
+                assert!(named.contains(&whose), "{bad}: {named}");
                 let stepped = system.step(Time::ZERO, Time::ms(1.0), &mut Exchange::new());
                 assert_eq!(stepped.unwrap_err().to_string(), named);
             }
@@ -1368,8 +1662,9 @@ mod tests {
             (0.0, 1e-3, "between the balls acts"),
         ] {
             let named = make(wall, balls).refusal().expect("refused").to_string();
+            let whose = format!("the {kind} resistance {whose}");
             assert!(
-                named.contains(whose) && named.contains("contact step"),
+                named.contains(&whose) && named.contains("contact step"),
                 "{named}"
             );
             let mut answered = make(wall, balls).with_contact_step(Time::ms(1.0));

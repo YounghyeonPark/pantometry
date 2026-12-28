@@ -1,4 +1,4 @@
-//! The forty-six shipped scenes, offered as starting points.
+//! The forty-seven shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,8 +20,8 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 48 427 bytes for all forty-six as committed, measured
-//! 2026-12-26 — a working copy can hold more, since
+//! there is no disk to read a scene off. 49 681 bytes for all forty-seven as committed, measured
+//! 2026-12-27 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -133,7 +133,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 46] = [
+pub const PRESETS: [Preset; 47] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -547,5 +547,14 @@ pub const PRESETS: [Preset; 46] = [
         files: &[],
         json: include_str!("../scenes/46-a-green-read-uphill-down-and-across.json"),
         thumb: Some(include_bytes!("../thumbnails/46-a-green-read-uphill-down-and-across.png")),
+    },
+    Preset {
+        file: "47-three-spinning-balls-stop-in-turn.json",
+        area: "contact",
+        title: "three balls spinning on the spot stop in turn, each twice as late as the last",
+        kinds: &["balls", "lump"],
+        files: &[],
+        json: include_str!("../scenes/47-three-spinning-balls-stop-in-turn.json"),
+        thumb: Some(include_bytes!("../thumbnails/47-three-spinning-balls-stop-in-turn.png")),
     },
 ];

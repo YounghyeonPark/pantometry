@@ -213,6 +213,56 @@ fn a_rolling_resistance_stops_a_ball_where_it_says() {
     assert!(fell[2] < 0.3, "it stayed: {fell:?}");
 }
 
+/// A wall's `spinning_resistance_mm` is the wall's and the domain's is between two balls, each in
+/// millimetres. A ball spinning at 20 rad/s slows by `5 s g / 2 r^2` a second, and the energy it
+/// has left says how fast it still turns. One on top of another is slowed by the other instead.
+#[test]
+fn a_spinning_resistance_slows_a_ball_as_it_says() {
+    let of = |floor: &str, between: &str, balls: &str| {
+        let json = text(
+            1.0,
+            "",
+            &format!(
+                r#""radius_mm": 50, "mass_kg": 0.2, "balls": [ {balls} ],
+                   "restitution": 0, "friction": 1 {between},
+                   "walls": [ {{ "normal": [0, 0, 1], "restitution": 0, "friction": 1 {floor} }} ],
+                   "contact_step_ms": 1"#
+            ),
+            r#", { "kind": "lump", "name": "floor", "volume_cm3": 100, "thickness_mm": 10,
+                 "initial_c": 20, "ambient_c": 20, "area_cm2": 100 }"#,
+        );
+        reading(&last(&json), "mechanical energy")
+    };
+    let inertia = 0.4 * 0.2 * 0.05 * 0.05;
+    let lever = r#", "spinning_resistance_mm": 1"#;
+    let one = r#"{ "at_m": [0, 0, 0.05], "spin_rad_per_s": [0, 0, 20] }"#;
+    let slower = 5.0 * 0.001 * G / (2.0 * 0.05 * 0.05);
+    let rests = 0.2 * G * 0.05;
+    for (floor, between, left) in [
+        (lever, "", 20.0 - slower),
+        ("", lever, 20.0),
+        ("", "", 20.0),
+    ] {
+        let read = of(floor, between, one) - rests;
+        let want = 0.5 * inertia * left * left;
+        assert!((read - want).abs() < 1e-12, "{read} J and {want}");
+    }
+
+    // The lower one turns the other way as fast as the upper slows.
+    let two = format!(
+        r#"{{ "at_m": [0, 0, 0.05] }}, {{ "at_m": [0, 0, 0.15], {} }}"#,
+        r#""spin_rad_per_s": [0, 0, 20]"#
+    );
+    let rests = 4.0 * rests;
+    let gained = slower.min(10.0);
+    let shared = (20.0 - gained).powi(2) + gained.powi(2);
+    for (floor, between, squares) in [("", lever, shared), ("", "", 400.0)] {
+        let read = of(floor, between, &two) - rests;
+        let want = 0.5 * inertia * squares;
+        assert!((read - want).abs() < 1e-11, "{read} J and {want}");
+    }
+}
+
 /// What `verify` makes finer is the contact step, and nothing else of the scene. Balls that only
 /// hit are exact, and have nothing to make finer.
 #[test]
@@ -343,7 +393,7 @@ fn what_cannot_be_is_refused_before_anything_runs() {
         )),
         &["contact step"],
     );
-    // A resistance to rolling is for a contact that lasts, and nothing here lets one.
+    // A resistance to rolling or spinning is for a contact that lasts, and nothing here lets one.
     let rolls = |ball: &str, wall: &str, step: &str| {
         of(&format!(
             r#""radius_mm": 10, "mass_kg": 1, "balls": [ {{ "at_m": [0, 0, 1] }} ], {hit} {ball},
@@ -352,30 +402,25 @@ fn what_cannot_be_is_refused_before_anything_runs() {
                              "friction": 0 {wall} }} ] {step}"#
         ))
     };
-    let (some, step) = (
-        r#", "rolling_resistance_mm": 1"#,
-        r#", "contact_step_ms": 1"#,
-    );
-    refused(
-        &rolls("", some, ""),
-        &["rolling resistance", "wall 1", "contact step"],
-    );
-    refused(
-        &rolls(some, "", ""),
-        &["rolling resistance", "between the balls", "contact step"],
-    );
-    let less = r#", "rolling_resistance_mm": -1"#;
-    refused(
-        &rolls("", less, step),
-        &["rolling resistance", "wall 1", "-0.001"],
-    );
-    refused(
-        &rolls(less, "", step),
-        &["rolling resistance", "between the balls", "-0.001"],
-    );
-    for (ball, wall) in [("", some), (some, "")] {
-        if let Err(why) = build(&rolls(ball, wall, step)) {
-            panic!("{why}");
+    let step = r#", "contact_step_ms": 1"#;
+    for kind in ["rolling", "spinning"] {
+        let some = &format!(r#", "{kind}_resistance_mm": 1"#);
+        let less = &format!(r#", "{kind}_resistance_mm": -1"#);
+        let named = &format!("the {kind} resistance");
+        refused(&rolls("", some, ""), &[named, "wall 1", "contact step"]);
+        refused(
+            &rolls(some, "", ""),
+            &[named, "between the balls", "contact step"],
+        );
+        refused(&rolls("", less, step), &[named, "wall 1", "-0.001"]);
+        refused(
+            &rolls(less, "", step),
+            &[named, "between the balls", "-0.001"],
+        );
+        for (ball, wall) in [("", some.as_str()), (some, "")] {
+            if let Err(why) = build(&rolls(ball, wall, step)) {
+                panic!("{why}");
+            }
         }
     }
     // A key nobody reads would be a ball that ran without it.

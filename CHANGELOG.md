@@ -80,6 +80,16 @@ protects nothing.
   solid ball stops after `7 v^2 r / 10 b g`, a ball at rest stays on a slope up to `b / r`, and one
   rolled across a slope curls to rest where its closed form says. Stated without a contact step it
   is refused by name, since a hit rolls nowhere. A ball given none rolls for ever, as before.
+- **A ball spinning on the spot stops.** Rolling resistance leaves out what a ball turns about the
+  line it is pressed along, so a ball that spun like a top never stopped.
+  `Wall::with_spinning_resistance` and `HardSpheres::with_spinning_resistance` take a lever, the most
+  moment for each newton pressing the two together, and `spinning_resistance_mm` is the scene's key
+  for both. A solid ball stops after `2 r^2 w / 5 s g`, and one on top of another turns it until the
+  two turn as one. It is refused and left out on the terms rolling resistance is, and balls given
+  none move as they did, to the bit. Fast spin does not make a ball slide more easily here, as it
+  does a real one.
+- **Scene 47, three spinning balls stop in turn**: at 2.00, 4.00 and 7.99 s, on levers each half the
+  last, with the energy of each held to its closed form at every frame.
 - **Friction on a path that curls is second order in the contact step.** It was read at the end
   of each half step, so the slip of a ball thrown across a slope was 0.4 mm/s out at a
   millisecond and halved with it. It is 1.3e-7 m/s out now. A slide in a straight line was exact

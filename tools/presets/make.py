@@ -49,7 +49,7 @@ AREA = {
     "27": "radio",
     "06": "orbits",
     "07": "contact", "40": "contact", "41": "contact", "42": "contact", "43": "contact",
-    "46": "contact",
+    "46": "contact", "47": "contact",
     "38": "mechanics", "39": "mechanics",
     "14": "everything",
 }
@@ -72,7 +72,7 @@ AREAS = [
     ("everything", "All of it at once", "five domains, four crates, one clock and one audit"),
 ]
 
-HEADER = r"""//! The forty-six shipped scenes, offered as starting points.
+HEADER = r"""//! The forty-seven shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -94,8 +94,8 @@ HEADER = r"""//! The forty-six shipped scenes, offered as starting points.
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 48 427 bytes for all forty-six as committed, measured
-//! 2026-12-26 — a working copy can hold more, since
+//! there is no disk to read a scene off. 49 681 bytes for all forty-seven as committed, measured
+//! 2026-12-27 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -270,8 +270,8 @@ def strings(value):
 
 def main():
     # `--rust-only` writes `presets.rs` from the tiles already committed, for a change to the
-    # table that is not a change to any picture. Rendering all forty-one again for it would
-    # put forty PNGs in a diff about something else.
+    # table that is not a change to any picture. Rendering all forty-two again for it would
+    # put forty-one PNGs in a diff about something else.
     if "--rust-only" in sys.argv[1:]:
         rows = rust(set(p.stem for p in THUMBS.glob("*.png")))
         print("%d presets written from the committed tiles" % len(rows))
