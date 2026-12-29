@@ -101,6 +101,13 @@ protects nothing.
   Newton's rule for a bounce, with friction and off the middle of a body, can hand back more energy
   than there was: 167 of 10 021 random hits would have, and each is moved as little as loses
   what it would without friction.
+- **Bodies that are not round can be written in a scene.** The kind `clumps` states each body's
+  place, a `turn` about it, its velocity and spin, and the balls it is made of; walls and resistances
+  are written as `balls` writes them. `contact_step_ms` is required, and is what `verify` halves. The
+  editor's forms, the report, the numbers and the surfaces draw it as they draw any bodies.
+- **Scene 48, three columns on one slope and the tallest falls**: layers of four balls, three, four
+  and five high, on a slope of 2 in 9, which `n` layers stand on only under 1 in `n`. Two stand to
+  rounding and the third falls within 1.1e-6 s of the integral of its energy.
 - **Friction on a path that curls is second order in the contact step.** It was read at the end
   of each half step, so the slip of a ball thrown across a slope was 0.4 mm/s out at a
   millisecond and halved with it. It is 1.3e-7 m/s out now. A slide in a straight line was exact

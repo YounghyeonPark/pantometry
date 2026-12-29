@@ -1,4 +1,4 @@
-//! The forty-seven shipped scenes, offered as starting points.
+//! The forty-eight shipped scenes, offered as starting points.
 //!
 //! **A chooser asked "what are you simulating?" and answered with `bar`, `block` and `hall`.**
 //! That is the scene format's vocabulary, which is the right vocabulary for a file and the wrong
@@ -20,8 +20,8 @@
 //! # Embedded, because a binary does not know where the repository is
 //!
 //! `include_str!`, for the reason `templates` gives: `editor-core` compiles to `wasm32`, where
-//! there is no disk to read a scene off. 49 681 bytes for all forty-seven as committed, measured
-//! 2026-12-27 — a working copy can hold more, since
+//! there is no disk to read a scene off. 52 329 bytes for all forty-eight as committed, measured
+//! 2026-12-29 — a working copy can hold more, since
 //! git may check a scene out with CRLF, and one here held 35 062 for thirty-seven. It said 35 524
 //! for thirty-eight, 34 720 for thirty-seven; 30 318 for thirty-six, where the commit that wrote it holds 29 777; 29 462
 //! for thirty-five, 28 758 for thirty-four, and twenty-seven kilobytes for thirty-three, which was
@@ -120,7 +120,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
     (
         "contact",
         "Balls and contact",
-        "a cradle, a break, a race down a slope, a pile, and a bounce",
+        "a cradle, a break, a race down a slope, a pile, a column that tips, and a bounce",
     ),
     (
         "everything",
@@ -133,7 +133,7 @@ pub const AREAS: [(&str, &str, &str); AREA_COUNT] = [
 pub const AREA_COUNT: usize = 14;
 
 /// Every shipped scene, as a starting point.
-pub const PRESETS: [Preset; 47] = [
+pub const PRESETS: [Preset; 48] = [
     Preset {
         file: "01-room-mode.json",
         area: "rooms",
@@ -556,5 +556,14 @@ pub const PRESETS: [Preset; 47] = [
         files: &[],
         json: include_str!("../scenes/47-three-spinning-balls-stop-in-turn.json"),
         thumb: Some(include_bytes!("../thumbnails/47-three-spinning-balls-stop-in-turn.png")),
+    },
+    Preset {
+        file: "48-three-columns-on-one-slope-and-the-tallest-falls.json",
+        area: "contact",
+        title: "three columns on one slope: the two that lean over their feet stand, the third falls",
+        kinds: &["clumps", "lump"],
+        files: &[],
+        json: include_str!("../scenes/48-three-columns-on-one-slope-and-the-tallest-falls.json"),
+        thumb: Some(include_bytes!("../thumbnails/48-three-columns-on-one-slope-and-the-tallest-falls.png")),
     },
 ];

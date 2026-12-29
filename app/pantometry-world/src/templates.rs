@@ -14,7 +14,7 @@
 //! Rust cannot list an enum's variants, so no compiler check can prove this list is complete.
 //! What can be proved is that it agrees with a set maintained somewhere else entirely, and one
 //! exists: **every kind the format defines appears in at least one shipped scene.** Measured, not
-//! assumed — twenty-three variants, twenty-three distinct kinds across the forty-seven scenes. So the
+//! assumed — twenty-four variants, twenty-four distinct kinds across the forty-eight scenes. So the
 //! test compares the two sets **in both directions**, which is the same shape as
 //! `counts_in_prose`: a template with no scene fires one half, a twenty-fourth domain with a scene
 //! fires the other.
@@ -88,7 +88,7 @@ impl Template {
 /// The examples, keyed by the `kind` the scene format spells.
 ///
 /// Sorted by kind, so a menu built from this is in a stable order.
-pub const TEMPLATES: [Template; 23] = [
+pub const TEMPLATES: [Template; 24] = [
     Template {
         kind: "atoms",
         about: "A Lennard-Jones fluid in a periodic box",
@@ -157,6 +157,20 @@ pub const TEMPLATES: [Template; 23] = [
         json: r#"{ "kind": "channel", "name": "channel", "cells": [4, 16, 4], "cell_mm": 0.125,
           "fluid": "water", "walls": {"lower_m_per_s": 0.0, "upper_m_per_s": 0.0},
           "drive_m_per_s2": [0.02, 0.0, 0.0] }"#,
+    },
+    Template {
+        kind: "clumps",
+        about: "Bodies that are not round, which tip, spin and lie down",
+        duration_s: 1.5,
+        frames: 60,
+        json: r#"{ "kind": "clumps", "name": "clumps", "radius_mm": 20.0, "mass_kg": 0.1,
+          "clumps": [ { "at_m": [-0.3, 0.02, 0.02], "velocity_m_per_s": [1.0, 0.0, 0.0],
+                        "balls": [ { "at_mm": [0, -20, 0] }, { "at_mm": [0, 20, 0] } ] },
+                      { "at_m": [0.0, 0.0, 0.02],
+                        "balls": [ { "at_mm": [0, -40, 0] }, { "at_mm": [0, 0, 0] }, { "at_mm": [0, 40, 0] } ] } ],
+          "restitution": 1.0, "friction": 0.0,
+          "walls": [ { "normal": [0, 0, 1], "restitution": 1.0, "friction": 0.0 } ],
+          "contact_step_ms": 1.0 }"#,
     },
     Template {
         kind: "compartments",
@@ -380,9 +394,11 @@ pub struct Entry {
 
 /// The entries, sorted by kind and then key.
 ///
-/// **Every list in the format, not only the ones a scene uses.** Twenty-three lists of objects across
-/// five kinds of domain, which is what the format's `Vec<…Spec>` fields come to; the shipped scenes
-/// use twenty-one of them, and `infusions` and `pressed` appear in none. A test holds the shipped
+/// **Every list a domain states, not only the ones a scene uses.** Twenty-five lists of objects across
+/// six kinds of domain, which is what the kinds' own `Vec<…Spec>` fields come to; the shipped scenes
+/// use twenty-three of them, and `infusions` and `pressed` appear in none. A list inside an entry,
+/// the balls of a clump, is not here: the editor adds to a domain's own lists, and a clump's entry
+/// arrives with its balls. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -390,7 +406,7 @@ pub struct Entry {
 /// template's own, so each builds there. In another scene they may name nothing, and the build
 /// says which name, which is the sentence a person can act on. What an entry says about *where in
 /// a grid* is different, and [`entry_for`] fits it to the grid the entry lands in.
-pub const ENTRIES: [Entry; 23] = [
+pub const ENTRIES: [Entry; 25] = [
     Entry {
         kind: "balls",
         key: "balls",
@@ -435,6 +451,16 @@ pub const ENTRIES: [Entry; 23] = [
         kind: "block",
         key: "shapes",
         json: r#"{ "shape": "sphere", "radius_mm": 2.75, "at_mm": [5.5, 5.5, 5.5], "material": "aluminium" }"#,
+    },
+    Entry {
+        kind: "clumps",
+        key: "clumps",
+        json: r#"{ "at_m": [0.3, 0.0, 0.02], "balls": [ { "at_mm": [0, -20, 0] }, { "at_mm": [0, 20, 0] } ] }"#,
+    },
+    Entry {
+        kind: "clumps",
+        key: "walls",
+        json: r#"{ "through_m": [0.6, 0.0, 0.0], "normal": [-1, 0, 0], "restitution": 1.0, "friction": 0.0 }"#,
     },
     Entry {
         kind: "compartments",

@@ -3,7 +3,7 @@
 
 use pantometry::electrical::Winding;
 use pantometry::prelude::*;
-use pantometry_world::{DomainSpec, Scene, World};
+use pantometry_world::{DomainSpec, Frame, PanelData, Scene, World};
 
 /// How far the atoms wandered, and whether that grew like `t`, like `t²`, or not at all.
 ///
@@ -5175,6 +5175,110 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                     "{name}: {left} N·s is not a pile at rest"
                 );
             }
+            // **A column leans over its feet or it falls.** Built of `n` layers of two balls by two,
+            // its middle is `n` radii up and its feet one radius to each side, so it stands on any
+            // slope under 1 in `n`. This one is 2 in 9: three layers stand, four stand, and five
+            // go over. How it goes is its energy's to say: the lower feet roll, so at an angle `p`
+            // it turns at `sqrt(2 (U(0) - U(p)) / (I + m |dx/dp|^2))`, and the integral of one
+            // over that is when it gets there.
+            "48-three-columns-on-one-slope-and-the-tallest-falls.json" => {
+                let (g, r, m) = (9.80665f64, 0.02f64, 0.05f64);
+                let (down, off) = (2.0 / 85f64.sqrt(), 9.0 / 85f64.sqrt());
+                let places = |frame: &Frame| -> Vec<[f64; 3]> {
+                    match &frame.panels[0].data {
+                        PanelData::Points { positions, .. } => positions.clone(),
+                        other => panic!("{name}: columns are bodies, got {other:?}"),
+                    }
+                };
+                let began = places(&frames[0]);
+                assert_eq!(began.len(), 12 + 16 + 20);
+                let moved = |frame: &Frame| -> f64 {
+                    let (now, then) = (places(frame), &began);
+                    (0..28)
+                        .flat_map(|i| (0..3).map(move |k| (i, k)))
+                        .map(|(i, k)| (now[i][k] - then[i][k]).abs())
+                        .fold(0.0, f64::max)
+                };
+                for frame in &frames {
+                    // Its own rounding, 5e-16 m, taken in the first step and not added to after.
+                    let far = moved(frame);
+                    assert!(far < 1e-14, "{name}: a column that stands went {far} m");
+                }
+
+                let mass = 20.0 * m;
+                let inertia: f64 = (0..5)
+                    .map(|k| 2.0 * r * f64::from(k) - 4.0 * r)
+                    .map(|up| 4.0 * m * (r * r + up * up + 0.4 * r * r))
+                    .sum();
+                // Along the slope and off it, of the middle, once the lower feet have rolled `p`.
+                let middle = |p: f64| {
+                    let (s, c) = p.sin_cos();
+                    [r * p - r * c + 4.0 * r * s, r + r * s + 4.0 * r * c]
+                };
+                let high = |p: f64| middle(p)[1] * off - middle(p)[0] * down;
+                let rate = |p: f64| {
+                    let (s, c) = p.sin_cos();
+                    let (along, up) = (r + r * s + 4.0 * r * c, r * c - 4.0 * r * s);
+                    let moves = inertia + mass * (along * along + up * up);
+                    (2.0 * mass * g * (high(0.0) - high(p)) / moves).sqrt()
+                };
+                // `p = s^2` takes the root off the end the fall starts at.
+                let when = |p: f64| -> f64 {
+                    let (n, end) = (4000, p.sqrt());
+                    (0..n)
+                        .map(|i| (f64::from(i) + 0.5) * end / f64::from(n))
+                        .map(|s| 2.0 * s / rate(s * s))
+                        .sum::<f64>()
+                        * end
+                        / f64::from(n)
+                };
+                let mut compared = 0;
+                for frame in &frames[1..] {
+                    // One of the lower feet, and the ball at the top of the same corner.
+                    let (foot, top) = (places(frame)[30], places(frame)[46]);
+                    let up = [top[0] - foot[0], top[2] - foot[2]];
+                    let along = up[0] * off - up[1] * down;
+                    let p = along.atan2(up[0] * down + up[1] * off);
+                    // Past this the feet no longer press hard enough to roll, and slip.
+                    if p > 1.0 {
+                        break;
+                    }
+                    compared += 1;
+                    // Second order in a contact step of 1 ms: 1.1e-6 s at the most here.
+                    let late = frame.time_s - when(p);
+                    assert!(
+                        late.abs() < 2e-6,
+                        "{name}: at {p} rad it is {late} s from its energy's integral"
+                    );
+                }
+                assert_eq!(compared, 23, "{name}: frames of the fall");
+
+                // It ends lying on ten of its balls, once it has done rocking: its two rows of feet
+                // land together and are taken one after the other. The slope has what the fall came
+                // to.
+                let ends = places(last);
+                let mut lost = 0.0;
+                for (i, (at, was)) in ends.iter().zip(&began).enumerate() {
+                    lost += m * g * (was[2] - at[2]);
+                    if i >= 28 {
+                        let above = at[0] * down + at[2] * off;
+                        // The upper balls of each layer were at the back, two of every four.
+                        let want = if i % 4 < 2 { 3.0 * r } else { r };
+                        assert!(
+                            (above - want).abs() < 1e-7,
+                            "{name}: ball {i} is {above} m off the slope and not {want}"
+                        );
+                    }
+                }
+                assert!(peak < 1e-9, "{name}: it still goes at {peak} m/s");
+                let heat = last
+                    .readings
+                    .iter()
+                    .find(|r| r.domain == "slope" && r.label == "absorbed")
+                    .expect("the slope reads what it took")
+                    .value;
+                assert!((heat - lost).abs() < 1e-9, "{name}: {heat} J of {lost}");
+            }
             // **Three balls spinning on the spot, one to a floor.** Each slows at `5 s g / 2 r^2`,
             // `s` the lever, so what it has over lying there is `(1 - t / T)^2` of what it began
             // with until it stops at `T`. Each lever is half the last, so each stops twice as late.
@@ -5380,7 +5484,7 @@ fn every_scene_that_ships_runs_and_says_something_true() {
     // would be compared across grids as though it converged to something, and nothing would say.
     // `verify::DIAGNOSTICS` was that list; `Domain::diagnostics` replaced it, so a domain now says
     // which of its own readings describe the solve. This is what stops the drift. It pins all
-    // **101** labels the forty-seven scenes emit, so a new one fails here and has to be decided
+    // **101** labels the forty-eight scenes emit, so a new one fails here and has to be decided
     // about.
     //
     // What the sweep did without it, on `17-a-busbar-with-a-notch`:

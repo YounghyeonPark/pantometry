@@ -1,0 +1,360 @@
+//! The `clumps` kind: what the file says is what tips and turns, and what it cannot mean is refused
+//! by name.
+//!
+//! How a body flies, hits and stands is `pantometry-mechanics`' own to check. What is checked here
+//! is the way from the file to it: where a body's balls land once it is turned, whose velocity and
+//! spin it states, units, defaults, and which resistance is whose. Scene 48 has the physics of a
+//! column falling over, in `scene.rs`.
+
+use pantometry_world::{Frame, PanelData, Scene, World};
+
+const G: f64 = 9.80665;
+
+const FREE: &str = r#""environment": { "gravity_m_per_s2": 0.0 },"#;
+const LUMP: &str = r#", { "kind": "lump", "name": "floor", "volume_cm3": 100, "thickness_mm": 10,
+    "initial_c": 20, "ambient_c": 20, "area_cm2": 100 }"#;
+
+/// A scene of one `clumps` domain, with whatever else is asked for beside it.
+fn text(seconds: f64, stage: &str, clumps: &str, beside: &str) -> String {
+    format!(
+        r#"{{ "title": "clumps", "duration_s": {seconds}, "frames": 2, {stage}
+  "domains": [ {{ "kind": "clumps", "name": "bodies", {clumps} }} {beside} ] }}"#
+    )
+}
+
+fn build(json: &str) -> Result<World, String> {
+    let scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    World::build(scene).map_err(|e| e.to_string())
+}
+
+fn frames(json: &str) -> Vec<Frame> {
+    let mut world = build(json).unwrap_or_else(|e| panic!("{e}\n{json}"));
+    world.run().unwrap_or_else(|e| panic!("{e}\n{json}"))
+}
+
+fn last(json: &str) -> Frame {
+    frames(json).last().expect("a frame").clone()
+}
+
+fn places(frame: &Frame) -> (Vec<[f64; 3]>, Vec<f64>) {
+    let panel = frame
+        .panels
+        .iter()
+        .find(|p| p.name == "bodies")
+        .expect("the bodies have a panel");
+    match &panel.data {
+        PanelData::Points {
+            positions, radii, ..
+        } => (positions.clone(), radii.clone()),
+        other => panic!("they are bodies, got {other:?}"),
+    }
+}
+
+fn reading(frame: &Frame, label: &str) -> f64 {
+    frame
+        .readings
+        .iter()
+        .find(|r| r.domain == "bodies" && r.label == label)
+        .unwrap_or_else(|| panic!("no {label} in {:?}", frame.readings))
+        .value
+}
+
+fn close(got: &[[f64; 3]], want: &[[f64; 3]], within: f64) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        for i in 0..3 {
+            assert!((g[i] - w[i]).abs() < within, "{got:?}\nand not {want:?}");
+        }
+    }
+}
+
+fn refused(json: &str, words: &[&str]) {
+    let why = match build(json) {
+        Ok(_) => panic!("it built:\n{json}"),
+        Err(why) => why,
+    };
+    for word in words {
+        assert!(why.contains(word), "{why:?} does not say {word:?}");
+    }
+}
+
+/// Every ball of the first body and then every ball of the next, each where the body's `at_m`, its
+/// `turn` about that point and the ball's own `at_mm` put it, at the size it states or the
+/// domain's.
+#[test]
+fn a_ball_is_where_its_body_puts_it() {
+    let json = text(
+        0.01,
+        FREE,
+        r#""radius_mm": 10, "mass_kg": 0.1, "clumps": [
+             { "at_m": [1, 2, 3], "turn": { "axis": [0, 0, 5], "degrees": 90 },
+               "balls": [ { "at_mm": [0, 0, 7] }, { "at_mm": [40, 0, 0], "radius_mm": 5 } ] },
+             { "at_m": [-1, 0, 0], "balls": [ { "at_mm": [0, 30, 0] } ] } ],
+           "restitution": 1, "friction": 0, "contact_step_ms": 1"#,
+        "",
+    );
+    let (at, radii) = places(&frames(&json)[0]);
+    // A quarter turn about z takes x to y.
+    let want = [[1.0, 2.0, 3.007], [1.0, 2.04, 3.0], [-1.0, 0.03, 0.0]];
+    close(&at, &want, 1e-15);
+    assert_eq!(radii, [0.01, 0.005, 0.01]);
+}
+
+/// The velocity is the centre of mass's and the spin is about the scene's axes, whichever way the
+/// body was turned. A dumb-bell of 1 and 3 parts turns about a point a quarter of the way along,
+/// and that point goes in a straight line.
+#[test]
+fn a_velocity_is_the_middles_and_a_spin_is_about_the_scenes_axes() {
+    // Written along z and turned to lie along x, so its own axes are not the scene's.
+    let json = text(
+        0.7,
+        FREE,
+        r#""radius_mm": 10, "mass_kg": 0.1, "clumps": [
+             { "at_m": [0, 0, 0], "turn": { "axis": [0, 1, 0], "degrees": 90 },
+               "velocity_m_per_s": [0.5, 0, 2], "spin_rad_per_s": [0, 0, 3],
+               "balls": [ { "at_mm": [0, 0, 0], "mass_kg": 0.3 }, { "at_mm": [0, 0, 80] } ] } ],
+           "restitution": 1, "friction": 0, "contact_step_ms": 1"#,
+        "",
+    );
+    let (sin, cos) = (3.0f64 * 0.7).sin_cos();
+    let mid = [0.02 + 0.35, 0.0, 1.4];
+    let want = [(-0.02), 0.06].map(|d| [mid[0] + d * cos, mid[1] + d * sin, mid[2]]);
+    close(&places(&last(&json)).0, &want, 1e-12);
+}
+
+/// It falls at the stage's gravity, and at Earth's where no stage is stated; and a skin spins on
+/// less energy than its size and weight would say, which is `filled`.
+#[test]
+fn a_body_falls_at_the_gravity_of_the_stage_and_keeps_how_it_is_filled() {
+    let of = |filled: &str| {
+        format!(
+            r#""radius_mm": 50, "mass_kg": 0.2, "clumps": [
+                 {{ "at_m": [0, 0, 3], "spin_rad_per_s": [0, 10, 0],
+                    "balls": [ {{ "at_mm": [0, 0, 0], "filled": "{filled}" }} ] }} ],
+               "restitution": 1, "friction": 0, "contact_step_ms": 1"#
+        )
+    };
+    for (stage, g) in [
+        ("", G),
+        (r#""environment": { "gravity_m_per_s2": 1.62 },"#, 1.62),
+    ] {
+        let z = places(&last(&text(0.5, stage, &of("solid"), ""))).0[0][2];
+        let want = 3.0 - 0.5 * g * 0.25;
+        assert!((z - want).abs() < 1e-12, "{z} against {want}");
+    }
+    for (filled, k) in [("solid", 0.4), ("shell", 2.0 / 3.0)] {
+        let read = reading(
+            &last(&text(0.5, FREE, &of(filled), "")),
+            "mechanical energy",
+        );
+        let want = 0.5 * k * 0.2 * 0.05 * 0.05 * 100.0;
+        assert!((read - want).abs() < 1e-14, "{filled}: {read} J and {want}");
+    }
+}
+
+/// A wall's resistances are the wall's and the domain's are between two bodies, each in
+/// millimetres. A ball rolling at 0.7 m/s stops after `7 v^2 r / 10 b g`; one spinning at 20 rad/s
+/// slows by `5 s g / 2 r^2` a second, and one spinning on top of another gives it half.
+#[test]
+fn each_resistance_is_whose_the_file_says() {
+    let of = |floor: &str, between: &str, bodies: &str, seconds: f64| {
+        last(&text(
+            seconds,
+            "",
+            &format!(
+                r#""radius_mm": 50, "mass_kg": 0.2, "clumps": [ {bodies} ],
+                   "restitution": 0, "friction": 1 {between},
+                   "walls": [ {{ "normal": [0, 0, 1], "restitution": 0, "friction": 1 {floor} }} ],
+                   "contact_step_ms": 1"#
+            ),
+            LUMP,
+        ))
+    };
+    let one = r#""balls": [ { "at_mm": [0, 0, 50] } ]"#;
+    let rolled = format!(
+        r#"{{ "at_m": [0, 0, 0], "velocity_m_per_s": [0.7, 0, 0], "spin_rad_per_s": [0, 14, 0], {one} }}"#
+    );
+    let lever = r#", "rolling_resistance_mm": 2"#;
+    let far = 0.7 * 0.49 * 0.05 / (0.002 * G);
+    for (floor, between, want) in [(lever, "", far), ("", lever, 2.8), ("", "", 2.8)] {
+        let gone = places(&of(floor, between, &rolled, 4.0)).0[0][0];
+        assert!((gone - want).abs() < 1e-6, "{gone} m and not {want}");
+    }
+
+    let lever = r#", "spinning_resistance_mm": 1"#;
+    let inertia = 0.4 * 0.2 * 0.05 * 0.05;
+    let slower = 5.0 * 0.001 * G / (2.0 * 0.05 * 0.05);
+    let still = 0.2 * G * 0.05;
+    let spun = format!(r#"{{ "at_m": [0, 0, 0], "spin_rad_per_s": [0, 0, 20], {one} }}"#);
+    let two = format!(
+        r#"{{ "at_m": [0, 0, 0], {one} }},
+           {{ "at_m": [0, 0, 0.1], "spin_rad_per_s": [0, 0, 20], {one} }}"#
+    );
+    let gained = slower.min(10.0);
+    let shared = (20.0 - gained).powi(2) + gained.powi(2);
+    for (floor, between, bodies, weight, squares) in [
+        (lever, "", &spun, 1.0, (20.0 - slower).powi(2)),
+        ("", lever, &spun, 1.0, 400.0),
+        ("", lever, &two, 4.0, shared),
+        ("", "", &two, 4.0, 400.0),
+    ] {
+        let read = reading(&of(floor, between, bodies, 1.0), "mechanical energy");
+        let want = weight * still + 0.5 * inertia * squares;
+        assert!((read - want).abs() < 1e-10, "{read} J and {want}");
+    }
+}
+
+/// What `verify` makes finer is the contact step, and nothing else of the scene.
+#[test]
+fn a_contact_step_is_what_gets_finer() {
+    let of = |step: f64| -> Scene {
+        let json = text(
+            1.0,
+            "",
+            &format!(
+                r#""radius_mm": 10, "mass_kg": 1,
+                   "clumps": [ {{ "at_m": [0, 0, 1], "balls": [ {{ "at_mm": [0, 0, 0] }} ] }} ],
+                   "restitution": 1, "friction": 0, "contact_step_ms": {step}"#
+            ),
+            "",
+        );
+        serde_json::from_str(&json).expect("parses")
+    };
+    let json = |s: &Scene| serde_json::to_value(s).expect("serialises");
+    let finer = of(2.0).refined().expect("it has a step");
+    assert_eq!(json(&finer), json(&of(1.0)));
+}
+
+/// What a hit loses is heat, and it is given to whoever takes it. Two dumb-bells meet end on at
+/// 2 m/s each way and stop dead.
+#[test]
+fn what_a_hit_loses_warms_the_lump() {
+    let bell = r#""balls": [ { "at_mm": [0, 0, 0] }, { "at_mm": [30, 0, 0] } ]"#;
+    let frame = last(&text(
+        0.6,
+        FREE,
+        &format!(
+            r#""radius_mm": 10, "mass_kg": 0.5, "clumps": [
+                 {{ "at_m": [-0.5, 0, 0], "velocity_m_per_s": [2, 0, 0], {bell} }},
+                 {{ "at_m": [0.5, 0, 0], "velocity_m_per_s": [-2, 0, 0], {bell} }} ],
+               "restitution": 0, "friction": 0, "contact_step_ms": 1"#
+        ),
+        LUMP,
+    ));
+    assert_eq!(reading(&frame, "hits"), 1.0);
+    assert!((reading(&frame, "dissipated") - 4.0).abs() < 1e-12);
+    let took = frame
+        .readings
+        .iter()
+        .find(|r| r.domain == "floor" && r.label == "absorbed")
+        .expect("the lump reads what it took")
+        .value;
+    assert!((took - 4.0).abs() < 1e-12, "it took {took} J");
+}
+
+/// Everything the file can say that no body or wall can be, refused at the build and by name.
+#[test]
+fn what_cannot_be_is_refused_before_anything_runs() {
+    let of = |rest: &str, clumps: &str, step: &str| {
+        text(
+            1.0,
+            "",
+            &format!(r#"{rest} "friction": 0, "clumps": [ {clumps} ], "contact_step_ms": {step}"#),
+            "",
+        )
+    };
+    let all = r#""radius_mm": 10, "mass_kg": 1, "restitution": 1,"#;
+    let good = r#"{ "at_m": [9, 0, 1], "balls": [ { "at_mm": [0, 0, 0] } ] }"#;
+    if let Err(why) = build(&of(all, good, "1")) {
+        panic!("{why}");
+    }
+    refused(&of(all, "", "1"), &["`clumps` is empty"]);
+    // The second body each time, so the index is the body's and not the list's first.
+    let second = |body: &str| format!("{good}, {body}");
+    refused(
+        &of(all, &second(r#"{ "at_m": [0, 0, 1], "balls": [] }"#), "1"),
+        &["body 1 has no balls"],
+    );
+    let lacks = r#"{ "at_m": [0, 0, 1], "balls": [
+        { "at_mm": [0, 0, 0], "radius_mm": 1, "mass_kg": 1 },
+        { "at_mm": [9, 0, 0], "radius_mm": 1, "mass_kg": 1 }, { "at_mm": [5, 0, 0] } ] }"#;
+    let stated = r#"{ "at_m": [9, 0, 1], "balls": [
+        { "at_mm": [0, 0, 0], "radius_mm": 1, "mass_kg": 1 } ] }"#;
+    for (rest, key) in [
+        (r#""mass_kg": 1, "restitution": 1,"#, "radius_mm"),
+        (r#""radius_mm": 1, "restitution": 1,"#, "mass_kg"),
+    ] {
+        refused(
+            &of(rest, &format!("{stated}, {lacks}"), "1"),
+            &["ball 2 of body 1", key],
+        );
+    }
+    for (turn, word) in [
+        (r#"{ "axis": [0, 0, 0], "degrees": 5 }"#, "no direction"),
+        (
+            r#"{ "axis": [0, 0, 1], "degrees": 5, "about": 1 }"#,
+            "about",
+        ),
+    ] {
+        let body = format!(
+            r#"{{ "at_m": [0, 0, 1], "turn": {turn}, "balls": [ {{ "at_mm": [0, 0, 0] }} ] }}"#
+        );
+        refused(&of(all, &second(&body), "1"), &[word]);
+    }
+    let body = r#"{ "at_m": [0, 0, 1], "turn": { "axis": [0, 0, 0], "degrees": 5 },
+                    "balls": [ { "at_mm": [0, 0, 0] } ] }"#;
+    refused(&of(all, &second(body), "1"), &["bodies: body 1", "turn"]);
+    // Clamped, it would have run as 1.
+    refused(
+        &of(
+            r#""radius_mm": 10, "mass_kg": 1, "restitution": 1.2,"#,
+            good,
+            "1",
+        ),
+        &["restitution", "between the bodies"],
+    );
+    let near = r#"{ "at_m": [9.019, 0, 1], "balls": [ { "at_mm": [0, 0, 0] } ] }"#;
+    refused(&of(all, &second(near), "1"), &["overlapping"]);
+    refused(&of(all, good, "0"), &["contact step"]);
+    // Named in seconds, which is where the file's milliseconds are read.
+    refused(&of(all, good, "-3"), &["contact step", "-0.003"]);
+    let wall = |wall: &str| {
+        let rest = format!(
+            r#"{all} "walls": [ {{ "normal": [0, 0, 1], "restitution": 1, "friction": 0 }}, {wall} ],"#
+        );
+        of(&rest, good, "1")
+    };
+    refused(
+        &wall(r#"{ "normal": [0, 0, 0], "restitution": 1, "friction": 0 }"#),
+        &["wall 1", "nowhere"],
+    );
+    refused(
+        &wall(r#"{ "normal": [1, 0, 0], "restitution": 1.2, "friction": 0 }"#),
+        &["restitution", "wall 1"],
+    );
+    for kind in ["rolling", "spinning"] {
+        let rest = format!(r#"{all} "{kind}_resistance_mm": -1,"#);
+        refused(
+            &of(&rest, good, "1"),
+            &[kind, "between the bodies", "-0.001"],
+        );
+    }
+    // A key nobody reads would be a body that ran without it, and there is no default for the step.
+    refused(
+        &of(
+            all,
+            r#"{ "at_m": [0, 0, 1], "balls": [ { "at_m": [0, 0, 0] } ] }"#,
+            "1",
+        ),
+        &["at_m"],
+    );
+    refused(
+        &text(
+            1.0,
+            "",
+            &format!(r#"{all} "friction": 0, "clumps": [ {good} ]"#),
+            "",
+        ),
+        &["contact_step_ms"],
+    );
+}

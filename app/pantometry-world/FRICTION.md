@@ -1305,7 +1305,7 @@ diagnostic, because `is_diagnostic` keys on the label alone and a new domain rep
 *answer* would otherwise be dropped from the sweep with nothing to say so.
 
 **Not fixed in the library, and the reason is the field list.** `Reading`'s fields are public, so
-adding one is a breaking change to a published crate for a flag that five readings in forty-seven
+adding one is a breaking change to a published crate for a flag that five readings in forty-eight
 need. The right shape is probably a constructor — `Reading::diagnostic(...)` beside
 `Reading::new(...)` — with the flag behind a method, which is additive; it is worth doing at the
 next break rather than on its own.
@@ -1655,7 +1655,7 @@ one sample as a fact:
 ```
 
 The absolute wanders by a third between runs of the same tree; the **share does not**. That one
-test is `a_streamed_run_reads_back`, which drives all forty-seven scenes through the editor's streaming
+test is `a_streamed_run_reads_back`, which drives all forty-eight scenes through the editor's streaming
 path in a *debug* build, and the next three together are 300–400 s. A scene that gains a second
 gains it thirty times there before it costs anything anywhere else, and that is the number to act
 on.

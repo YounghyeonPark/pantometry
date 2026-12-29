@@ -2091,6 +2091,17 @@ impl DomainSpec {
                 }
                 finer
             }),
+            // The same step for the same reason, and bodies that turn are flown over it too.
+            DomainSpec::Clumps { .. } => {
+                let mut finer = self.clone();
+                if let DomainSpec::Clumps {
+                    contact_step_ms, ..
+                } = &mut finer
+                {
+                    *contact_step_ms /= 2.0;
+                }
+                Some(finer)
+            }
             // The system, not a discretisation of one. A heater is a tank, an orbit is its
             // radii, a fluid is its atoms, a network is its nodes; twice as many atoms is a
             // different piece of matter.

@@ -20,7 +20,7 @@
 
 use pantometry::core::mixture::Mix;
 // `Surface` is one of this format's own words already, for what a face radiates or a cut follows.
-use pantometry::mechanics::{Sphere, Surface as Bounciness, Wall};
+use pantometry::mechanics::{Clump, Clumps, Sphere, Surface as Bounciness, Wall};
 use pantometry::prelude::*;
 use pantometry::units::{DynamicViscosity, ThermalConductivity};
 // `Reading` belongs below the layers, because it crosses one: a domain produces it and a view
@@ -423,7 +423,7 @@ pub struct PoseSpec {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnSpec {
-    /// The axis, in the domain's own coordinates. Normalised on the way in; a zero vector is
+    /// The axis, in the domain's own coordinates, or the body's own. Normalised on the way in; a zero vector is
     /// refused rather than normalised into a NaN.
     pub axis: [f64; 3],
     /// How far to turn about it, in degrees. Degrees because a file is written by a person.
@@ -443,22 +443,32 @@ impl PoseSpec {
         let Some(turn) = &self.turn else {
             return Ok(Pose::at(translation));
         };
-        if !turn.axis.iter().all(|v| v.is_finite()) || !turn.degrees.is_finite() {
-            return Err(format!(
-                "poses.{site}: the turn is not a number — axis {:?}, {} degrees",
-                turn.axis, turn.degrees
-            ));
-        }
-        let axis = glam::DVec3::new(turn.axis[0], turn.axis[1], turn.axis[2]);
-        if axis.length() < 1e-12 {
-            return Err(format!(
-                "poses.{site}: the turn's axis is {:?}, which has no direction — a rotation needs one, and normalising a zero vector gives a NaN rather than an error",
-                turn.axis
-            ));
-        }
         Ok(Pose::new(
             translation,
-            glam::DQuat::from_axis_angle(axis.normalize(), turn.degrees.to_radians()),
+            turn.rotation(&format!("poses.{site}"))?,
+        ))
+    }
+}
+
+impl TurnSpec {
+    /// The rotation this describes, or why it is not one, said of `whose`.
+    fn rotation(&self, whose: &str) -> Result<glam::DQuat, String> {
+        if !self.axis.iter().all(|v| v.is_finite()) || !self.degrees.is_finite() {
+            return Err(format!(
+                "{whose}: the turn is not a number — axis {:?}, {} degrees",
+                self.axis, self.degrees
+            ));
+        }
+        let axis = glam::DVec3::from(self.axis);
+        if axis.length() < 1e-12 {
+            return Err(format!(
+                "{whose}: the turn's axis is {:?}, which has no direction — a rotation needs one, and normalising a zero vector gives a NaN rather than an error",
+                self.axis
+            ));
+        }
+        Ok(glam::DQuat::from_axis_angle(
+            axis.normalize(),
+            self.degrees.to_radians(),
         ))
     }
 }
@@ -588,7 +598,82 @@ impl BallSpec {
     }
 }
 
-/// One flat wall of a `balls` domain: a whole plane, solid behind it.
+/// One body in a `clumps` domain: balls held rigidly together.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClumpSpec {
+    /// Where the point its balls are measured from starts.
+    pub at_m: [f64; 3],
+    /// A turn about that point, made before anything moves: how a body that is written down
+    /// upright stands on a slope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnSpec>,
+    /// How fast its centre of mass starts.
+    #[serde(default, skip_serializing_if = "at_rest")]
+    pub velocity_m_per_s: [f64; 3],
+    /// How fast it starts turning, about each of the scene's axes.
+    #[serde(default, skip_serializing_if = "at_rest")]
+    pub spin_rad_per_s: [f64; 3],
+    /// The balls it is made of.
+    pub balls: Vec<MemberSpec>,
+}
+
+/// One ball of a [`ClumpSpec`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberSpec {
+    /// Where its centre is on the body, before the body's `turn`.
+    pub at_mm: [f64; 3],
+    /// Its own radius, in place of the domain's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_mm: Option<f64>,
+    /// Its own mass, in place of the domain's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f64>,
+    /// How its mass is spread.
+    #[serde(default)]
+    pub filled: Filled,
+}
+
+impl ClumpSpec {
+    /// The body, or which ball of it was never given a size.
+    fn build(
+        &self,
+        name: &str,
+        index: usize,
+        radius_mm: Option<f64>,
+        mass_kg: Option<f64>,
+    ) -> Result<Clump, String> {
+        let from = glam::DVec3::from(self.at_m);
+        let turn = match &self.turn {
+            Some(turn) => turn.rotation(&format!("{name}: body {index}"))?,
+            None => glam::DQuat::IDENTITY,
+        };
+        let mut balls = Vec::with_capacity(self.balls.len());
+        for (j, ball) in self.balls.iter().enumerate() {
+            let given = |own: Option<f64>, all: Option<f64>, key: &str| {
+                own.or(all).ok_or_else(|| {
+                    format!(
+                        "{name}: ball {j} of body {index} has no `{key}`, and the domain states \
+                         none for all"
+                    )
+                })
+            };
+            let radius = Length::from_si(given(ball.radius_mm, radius_mm, "radius_mm")? * 1e-3);
+            let mass = Mass::kg(given(ball.mass_kg, mass_kg, "mass_kg")?);
+            let at = LengthVec::from_si(from + turn * (glam::DVec3::from(ball.at_mm) * 1e-3));
+            balls.push(match ball.filled {
+                Filled::Solid => Sphere::solid(mass, radius, at),
+                Filled::Shell => Sphere::shell(mass, radius, at),
+            });
+        }
+        Ok(Clump::new(&balls)
+            .with_velocity(VelocityVec::from_si(self.velocity_m_per_s.into()))
+            .with_spin(self.spin_rad_per_s.into()))
+    }
+}
+
+/// One flat wall of a `balls` or a `clumps` domain: a whole plane, solid behind it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallSpec {
@@ -1573,6 +1658,41 @@ pub enum DomainSpec {
         /// comes to rest, or rolls, is refused by name when it does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contact_step_ms: Option<f64>,
+    },
+    /// Bodies that are not round: balls held rigidly together, hitting each other and the flat
+    /// walls around them, standing, tipping and lying.
+    ///
+    /// `pantometry-mechanics`. Such a body is as flat as its balls: one that stands stands on as
+    /// many points as it has balls that touch. Gravity is the stage's, along −z, and every ball is
+    /// drawn. What the hits and the rubbing lose is heat on the bus, as `balls`' is.
+    Clumps {
+        /// Domain name.
+        name: String,
+        /// Radius of every ball that does not state its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius_mm: Option<f64>,
+        /// Mass of every ball that does not state its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mass_kg: Option<f64>,
+        /// The bodies. The run lists every ball of the first, then every ball of the next.
+        clumps: Vec<ClumpSpec>,
+        /// Between two bodies: 1 gives back all of the speed they met at and 0 none of it.
+        restitution: f64,
+        /// Coulomb's coefficient between two bodies.
+        friction: f64,
+        /// The resistance to one body rolling on another, as a wall states its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rolling_resistance_mm: Option<f64>,
+        /// The resistance to one body spinning on another, about the line their contact presses
+        /// along.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spinning_resistance_mm: Option<f64>,
+        /// Flat walls, each a whole plane: one is a floor and four more make it a tray.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        walls: Vec<WallSpec>,
+        /// The longest stretch flown and solved at once. A body that turns has no closed form to
+        /// be marched from hit to hit by, so unlike `balls` this always has one.
+        contact_step_ms: f64,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -2750,6 +2870,7 @@ impl DomainSpec {
             | DomainSpec::Orbit { name, .. }
             | DomainSpec::Bounce { name, .. }
             | DomainSpec::Balls { name, .. }
+            | DomainSpec::Clumps { name, .. }
             | DomainSpec::Atoms { name, .. }
             | DomainSpec::Protein { name, .. }
             | DomainSpec::Molecule { name, .. }
@@ -3321,6 +3442,54 @@ impl DomainSpec {
                     system = system.with_contact_step(Time::from_si(ms * 1e-3));
                 }
                 // The domain would refuse its first step with these words. Here nothing has run.
+                if let Some(why) = system.refusal() {
+                    return Err(why.to_string());
+                }
+                Box::new(system)
+            }
+            DomainSpec::Clumps {
+                name,
+                radius_mm,
+                mass_kg,
+                clumps,
+                restitution,
+                friction,
+                rolling_resistance_mm,
+                spinning_resistance_mm,
+                walls,
+                contact_step_ms,
+            } => {
+                if clumps.is_empty() {
+                    return Err(format!(
+                        "{name}: `clumps` is empty, so there is nothing to move"
+                    ));
+                }
+                let g = environment.map_or(G0.to_si(), |e| e.gravity_m_per_s2);
+                let set = clumps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| c.build(name, i, *radius_mm, *mass_kg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // As `Balls`: the fields and not `Surface::new`, which clamps.
+                let mut system = Clumps::new(
+                    name.clone(),
+                    &set,
+                    AccelerationVec::from_si(-glam::DVec3::Z * g),
+                    Bounciness {
+                        restitution: *restitution,
+                        friction: *friction,
+                    },
+                    Time::from_si(contact_step_ms * 1e-3),
+                );
+                for (w, wall) in walls.iter().enumerate() {
+                    system = system.with_wall(wall.build(name, w)?);
+                }
+                if let Some(mm) = rolling_resistance_mm {
+                    system = system.with_rolling_resistance(Length::mm(*mm));
+                }
+                if let Some(mm) = spinning_resistance_mm {
+                    system = system.with_spinning_resistance(Length::mm(*mm));
+                }
                 if let Some(why) = system.refusal() {
                     return Err(why.to_string());
                 }
@@ -8910,6 +9079,7 @@ impl DomainSpec {
             DomainSpec::Orbit { .. }
             | DomainSpec::Bounce { .. }
             | DomainSpec::Balls { .. }
+            | DomainSpec::Clumps { .. }
             | DomainSpec::Atoms { .. }
             | DomainSpec::Protein { .. }
             | DomainSpec::Molecule { .. } => Placement::default(),
