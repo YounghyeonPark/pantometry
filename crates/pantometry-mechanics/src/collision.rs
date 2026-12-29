@@ -43,8 +43,8 @@ use crate::rigid::Inertia;
 ///
 /// A sphere because its inertia is the same about every axis, which removes the
 /// orientation from the dynamics entirely: a rolling ball's contact behaviour does not
-/// depend on which way up it is. Anything else would need the full orientation carried
-/// through the collision, and that is a different module.
+/// depend on which way up it is. Anything else needs the full orientation carried through the
+/// collision, and [`Clumps`](crate::Clumps) is where that is done.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sphere {
     /// How much of it there is.

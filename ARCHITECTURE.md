@@ -142,7 +142,7 @@ way to **touch** — are closed; *What is missing, in the order it blocks things
 | `pantometry-core` | The kernel: conservation audits, fixed-step integrators, fields, shared boundaries, multi-domain scheduling, deterministic sampling, parallel ensembles for Monte Carlo, closed-form rigid motion |
 | `pantometry-optics` | Light: spectral radiometry, surface optics, dispersion, ray geometry, diffraction |
 | `pantometry-thermal` | Heat: lumped masses, conduction in one dimension and in three, on whole cells and on cut cells, networks of bodies joined by conductances, radiative and convective loss |
-| `pantometry-mechanics` | Motion under force: N-body, Barnes-Hut, penalty contact, rigid rotation, balls colliding |
+| `pantometry-mechanics` | Motion under force: N-body, Barnes-Hut, penalty contact, rigid rotation, balls colliding, bodies made of balls tipping and tumbling |
 | `pantometry-acoustic` | Sound: the wave equation on a staggered grid in one, two and three dimensions, impedance boundaries |
 | `pantometry-molecular` | Matter atom by atom: Lennard-Jones fluids in periodic boxes, cell lists, a Langevin bath, radial distributions |
 | `pantometry-electrical` | Electricity: resistive dissipation into the heat channel, conductors whose resistance moves with temperature, and a **field** formulation where `I²R` is solved out of a shape rather than stated |
@@ -309,11 +309,12 @@ is unpublished. A file format is a compatibility promise, and this one is not re
 it renamed a field once already and nothing failed, because serde discards unknown keys by
 default — which is how `deny_unknown_fields` came to be on every type in it.
 
-Rigid bodies are spheres where they collide. `RigidBody` rotates with an applied torque
-and an arbitrary inertia tensor, but `Sphere`, `Rolling` and `HardSpheres` are the only things
-that touch anything, and a sphere is chosen because its inertia is the same about every axis
-— so a contact does not have to carry the orientation through. Boxes hitting boxes is a
-different module. `HardSpheres` goes from hit to hit and refuses a ball that comes to rest on a
+Rigid bodies are balls where they touch. A ball's inertia is the same about every axis, so
+`Sphere`, `Rolling` and `HardSpheres` have no orientation to carry through a contact, and between
+hits a ball's path is a parabola, which is what lets `HardSpheres` find the next one exactly.
+`Clumps` holds balls together into bodies that do have one, and tips, rocks and tumbles them, at a
+step its answer is second order in. A flat face is still only as flat as the balls it is made of:
+boxes hitting boxes is a different module. `HardSpheres` goes from hit to hit and refuses a ball that comes to rest on a
 floor, unless it is given a contact step to solve lasting contacts over. A ball that
 rolls, or spins on the spot, is stopped by a resistance to that if its floor states one, and goes on
 for ever if not.

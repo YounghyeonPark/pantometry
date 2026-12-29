@@ -8,7 +8,7 @@
 //! converged coupling. `Puck` and `Waves` both did it. The puck did not claim
 //! `Domain::supports_restore`, so nothing could reach it; `Waves` did.
 //!
-//! A domain's own tests restore once, which cannot see it. So this holds each of the twenty
+//! A domain's own tests restore once, which cannot see it. So this holds each of the twenty-one
 //! domains in the library that claim a restore, one of them twice, to the schedule's use of one:
 //! checkpointed,
 //! stepped, and restored three times, each restore giving back what the checkpoint showed and each
@@ -320,6 +320,53 @@ fn claimants() -> Vec<Claimant> {
             for i in 0..s.count() {
                 let w = s.ball(i).spin;
                 shown.push(format!("spin {} {} {}", bits(w.x), bits(w.y), bits(w.z)));
+            }
+            shown
+        })
+        .listed(),
+        claimant(|| {
+            let ball = |x: f64, y: f64, z: f64| {
+                Sphere::solid(Mass::kg(0.1), Length::mm(5.0), LengthVec::mm(x, y, z))
+            };
+            Clumps::new(
+                "rods",
+                // Two pairs that close at 60 m/s across 4 mm and meet off their middles, turning,
+                // over a floor 1 mm under them; and a pair lying on it and sliding, whose contacts
+                // go from each step into the next.
+                &[
+                    Clump::new(&[ball(-5.0, 0.0, 6.0), ball(5.0, 0.0, 6.0)])
+                        .with_velocity(VelocityVec::m_per_s(30.0, 0.0, -9.0))
+                        .with_spin(DVec3::new(0.0, 0.0, 20.0)),
+                    Clump::new(&[ball(19.0, 1.0, 6.0), ball(29.0, 1.0, 6.0)])
+                        .with_velocity(VelocityVec::m_per_s(-30.0, 0.0, -11.0)),
+                    Clump::new(&[ball(0.0, 90.0, 5.0), ball(10.0, 90.0, 5.0)])
+                        .with_velocity(VelocityVec::m_per_s(0.0, 1.0, 0.0)),
+                ],
+                AccelerationVec::from_si(DVec3::new(0.0, 0.0, -9.81)),
+                Surface::new(0.9, 0.2),
+                Time::ms(0.05),
+            )
+            .with_wall(Wall::new(Ground::floor(), Surface::new(0.8, 0.3)))
+        })
+        .stepped_by(Time::ms(0.1))
+        .showing(|s: &Clumps| {
+            let p = s.impulse_on_wall(0);
+            let mut shown = vec![
+                format!("hits {}", s.hits()),
+                format!("dissipated {}", bits(s.dissipated_energy().to_si())),
+                format!("wall {} {} {}", bits(p.x), bits(p.y), bits(p.z)),
+            ];
+            for i in 0..s.count() {
+                let c = s.clump(i);
+                let (w, q) = (c.angular_momentum(), c.orientation());
+                shown.push(format!("turning {} {} {}", bits(w.x), bits(w.y), bits(w.z)));
+                shown.push(format!(
+                    "facing {} {} {} {}",
+                    bits(q.x),
+                    bits(q.y),
+                    bits(q.z),
+                    bits(q.w)
+                ));
             }
             shown
         })
@@ -836,9 +883,9 @@ fn every_claim_in_the_library_is_in_the_list() {
     }
     // What it could not read first, because a header it cannot read is also one it did not count.
     assert!(unread.is_empty(), "a claim this cannot read: {unread:?}");
-    // **A walk that found nothing would pass for ever.** Twenty-five is how many the library has.
+    // **A walk that found nothing would pass for ever.** Twenty-seven is how many the library has.
     assert!(
-        impls >= 25,
+        impls >= 27,
         "only {impls} `impl Domain for` found under crates/"
     );
 
@@ -851,5 +898,5 @@ fn every_claim_in_the_library_is_in_the_list() {
         missing.is_empty() && extra.is_empty(),
         "claimed and not tested here: {missing:?}; listed and not claimed: {extra:?}"
     );
-    assert_eq!(claims.len(), 20, "the count this file's prose states");
+    assert_eq!(claims.len(), 21, "the count this file's prose states");
 }

@@ -1013,7 +1013,7 @@ impl HardSpheres {
 }
 
 /// What is wrong with a surface, and the number that is.
-fn bad_surface(surface: &Surface) -> Option<(&'static str, f64)> {
+pub(crate) fn bad_surface(surface: &Surface) -> Option<(&'static str, f64)> {
     let (e, mu) = (surface.restitution, surface.friction);
     if !(0.0..=1.0).contains(&e) {
         return Some(("the restitution", e));

@@ -90,6 +90,17 @@ protects nothing.
   does a real one.
 - **Scene 47, three spinning balls stop in turn**: at 2.00, 4.00 and 7.99 s, on levers each half the
   last, with the energy of each held to its closed form at every frame.
+- **`pantometry_mechanics::Clumps`**: bodies that are not round. A `Clump` is any number of balls held
+  rigidly together, with their mass, middle and inertia, and `Clumps` hits them against each other
+  and flat walls, leans, tips, rocks and tumbles them. It is a domain of its own and not an option
+  of `HardSpheres`, whose hits are found exactly because a ball flies along a parabola and a ball on a
+  body that turns does not. In flight a body keeps its angular momentum to the bit and its energy
+  to rounding. A stool stands on a slope half a percent under the angle its weight leaves its feet
+  at and falls half a percent over; a rod falling over on ice and a ball weighted low rocking on a
+  floor keep time with their closed forms, out by a quarter as much each time the step is halved.
+  Newton's rule for a bounce, with friction and off the middle of a body, can hand back more energy
+  than there was: 167 of 10 021 random hits would have, and each is moved as little as loses
+  what it would without friction.
 - **Friction on a path that curls is second order in the contact step.** It was read at the end
   of each half step, so the slip of a ball thrown across a slope was 0.4 mm/s out at a
   millisecond and halved with it. It is 1.3e-7 m/s out now. A slide in a straight line was exact

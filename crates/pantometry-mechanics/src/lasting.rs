@@ -244,7 +244,7 @@ impl Touch {
 /// same half, so the motion it leaves is a quarter of a stretch late, and against that a ball that
 /// curls is out in the first order. One that turns back has no mean to speak of, and the cosine
 /// drops what it came with. It never gives energy: the mean is at least as long as `left`.
-fn against(left: DVec3, came: DVec3, most: f64) -> DVec3 {
+pub(crate) fn against(left: DVec3, came: DVec3, most: f64) -> DVec3 {
     let sizes = came.length() * left.length();
     let alike = if sizes > 0.0 {
         (came.dot(left) / sizes).max(0.0)

@@ -1,0 +1,1730 @@
+//! Bodies that are not round: balls held rigidly together, hitting, leaning, tipping and rolling.
+//!
+//! [`HardSpheres`](crate::HardSpheres) knows when its next hit comes because a ball's centre flies
+//! along a parabola. A ball fixed to a body that turns does not, so [`Clumps`] is a domain of its
+//! own and **the step enters its physics**: the answer is second order in it, but for a contact
+//! that begins, ends or starts to slide within one, which puts a body out by something like
+//! `g h^2` each time.
+//!
+//! A [`Clump`] is any number of balls, overlapping or not. Its mass, its middle and its inertia are
+//! theirs added up, and it touches things where they do. One ball alone is a clump too, so round
+//! bodies and others can share a run.
+//!
+//! # In flight
+//!
+//! A free body keeps its angular momentum, which is what is stored, so it does so to the bit. Over
+//! a step it turns about one axis at one rate: the rate its angular momentum gives, averaged
+//! between the two ends in the body's own frame. That average is what makes the energy exact as
+//! well. What is left to be second order is which way up the body is.
+//!
+//! # A hit
+//!
+//! Found inside the step. How fast a gap can close is bounded by how fast it closes now, gravity
+//! and the turning, so the search goes only as far as it cannot have closed, and nothing passes
+//! through a wall between two looks.
+//!
+//! Off the middle, friction and the bounce are not separate. Newton's rule, that the two part at
+//! the restitution times the speed they met at, can then hand back more energy than there was. The
+//! impulse here is Newton's where that loses at least what the same hit loses without friction,
+//! and is otherwise moved, as little as that takes, towards one that always does: `1 + e` times
+//! the impulse that only stops them. Both part the two at `e` times the speed. For a ball the
+//! first is never moved, and the hit is [`resolve`](crate::resolve)'s.
+//!
+//! # What it does not do
+//!
+//! - A flat face is as flat as the balls it is made of, and an edge as sharp.
+//! - Two ends of a rod that land at one instant are taken one after the other, and which is first
+//!   changes where it goes.
+//! - A body standing on four feet or more presses on the floor with its weight, but how that is
+//!   shared among the feet is not decided by rigid bodies, and one of the many answers is taken.
+//! - A meeting slower than gravity makes in a step, and a thousandth of what the turning does, is
+//!   taken as landed, as
+//!   [`HardSpheres::with_contact_step`](crate::HardSpheres::with_contact_step) has it, and the
+//!   energy such a contact lends is carried in the ledger the same way.
+//! - Bodies that have sunk into each other, by a hundred-thousandth of `g h^2` or more, are moved
+//!   apart. That turns nothing and pushes nothing, and where the two slide past each other it
+//!   changes their angular momentum about their middle by its own small part.
+//! - Friction and the resistances to rolling and to spinning are taken apart from each other.
+
+use glam::{DMat3, DQuat, DVec3};
+use pantometry_core::conserved::quantity;
+use pantometry_core::math::sin_cos_turns;
+use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Reading, Violation};
+use pantometry_units::{AccelerationVec, Energy, Length, LengthVec, Mass, Time, VelocityVec};
+
+use crate::collision::{Sphere, Surface};
+use crate::lasting::against;
+use crate::spheres::{bad_surface, Wall};
+use crate::{conserved, HEAT};
+
+/// How many ulps of its own size a sum of a few terms can be out by.
+const ROUNDING: f64 = 16.0 * f64::EPSILON;
+
+/// The largest position, velocity or acceleration taken, in SI units.
+const LARGEST: f64 = 1e70;
+
+/// How far a body may turn in one stretch, rad, before what it carries out at its rim counts too.
+const TURN: f64 = 0.1;
+
+/// The part of the smallest radius gravity may move a body by in a step.
+const PASSES: f64 = 0.1;
+
+/// The gap a contact may keep, and the one a closing half still takes as closed, as parts of how
+/// far a body falls in the stretch.
+const KEEP: f64 = 1e-5;
+const NEAR: f64 = 1e-2;
+
+/// The corrections to the speeds at which a solve is done, and at which it will do once it has
+/// gone on for long, as parts of the speed gravity gives in the stretch.
+const FINE: f64 = 1e-10;
+const ENOUGH: f64 = 1e-3;
+
+/// The part of what turning does to the speed of a contact in a stretch that is no hit.
+const SPUN: f64 = 1e-3;
+
+/// Times round the contacts in all, and before less than the finest answer will do.
+const SWEEPS: usize = 20_000;
+const PATIENCE: usize = 200;
+
+/// Times the end of a stretch is looked at again once the impulses that lead to it have changed.
+const LOOKS: usize = 40;
+
+/// The least part of a stretch worth flying before a hit.
+const SLIVER: f64 = 1e-6;
+
+/// Hits one step may hold, for each body.
+const HITS_PER_BODY: usize = 100_000;
+
+/// Times sunken contacts are moved apart, and the part of a radius that may be left.
+const SHIFTS: usize = 1_000;
+const SUNK: f64 = 1e-2;
+
+/// Balls held rigidly together, and how the whole is moving.
+///
+/// ```
+/// use pantometry_mechanics::{Clump, Sphere};
+/// use pantometry_units::{Length, LengthVec, Mass};
+///
+/// // A dumb-bell of two 1 kg balls, 100 mm from middle to middle.
+/// let ball = |x: f64| Sphere::solid(Mass::kg(1.0), Length::mm(20.0), LengthVec::m(x, 0.0, 0.0));
+/// let bell = Clump::new(&[ball(0.0), ball(0.1)]);
+/// assert_eq!(bell.mass().to_si(), 2.0);
+/// assert_eq!(bell.position().to_si().x, 0.05);
+/// // Along the bar it is the two balls' own; across it each is 50 mm from the middle too.
+/// let own = 2.0 * 0.4 * 0.02 * 0.02;
+/// assert!((bell.inertia().x_axis.x - own).abs() < 1e-15);
+/// assert!((bell.inertia().y_axis.y - (own + 2.0 * 0.05 * 0.05)).abs() < 1e-15);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clump {
+    /// As they were given.
+    given: Vec<Sphere>,
+    /// Each ball's middle from the clump's, in the body's own frame, and its radius, m.
+    balls: Vec<(DVec3, f64)>,
+    mass: f64,
+    /// About the middle, in the body's own frame, kg m^2, and its inverse.
+    inertia: DMat3,
+    gives: DMat3,
+    /// No axis turns more easily than this, 1/(kg m^2).
+    eases: f64,
+    /// Furthest a ball's middle is from the clump's, and furthest any of it is, m.
+    arm: f64,
+    reach: f64,
+    now: Pace,
+}
+
+/// Where a body is and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pace {
+    at: DVec3,
+    velocity: DVec3,
+    /// About its middle, in the world's frame, kg m^2/s.
+    whirl: DVec3,
+    /// From the body's frame to the world's.
+    facing: DQuat,
+}
+
+impl Clump {
+    /// Hold these balls together where they are, at rest.
+    ///
+    /// The mass of each counts in full where two overlap, so what the whole weighs is what they
+    /// were said to. They have to be at rest: how the clump moves is said of the clump, by
+    /// [`Clump::with_velocity`] and [`Clump::with_spin`], and one that is not is refused by name
+    /// when the clump is used.
+    pub fn new(balls: &[Sphere]) -> Clump {
+        let mass: f64 = balls.iter().map(|b| b.mass.to_si()).sum();
+        let at = balls
+            .iter()
+            .map(|b| b.position.to_si() * b.mass.to_si())
+            .sum::<DVec3>()
+            / mass;
+        let mut inertia = DMat3::ZERO;
+        let mut held = Vec::with_capacity(balls.len());
+        for b in balls {
+            let d = b.position.to_si() - at;
+            let m = b.mass.to_si();
+            let across = DMat3::from_cols(d * d.x, d * d.y, d * d.z);
+            inertia += DMat3::IDENTITY * (b.inertia + m * d.length_squared()) - across * m;
+            held.push((d, b.radius.to_si()));
+        }
+        let gives = inertia.inverse();
+        let size = |c: DVec3| c.length_squared();
+        let eases = (size(gives.x_axis) + size(gives.y_axis) + size(gives.z_axis)).sqrt();
+        Clump {
+            given: balls.to_vec(),
+            arm: held.iter().map(|(d, _)| d.length()).fold(0.0, f64::max),
+            reach: held.iter().map(|(d, r)| d.length() + r).fold(0.0, f64::max),
+            balls: held,
+            mass,
+            inertia,
+            gives,
+            eases,
+            now: Pace {
+                at,
+                velocity: DVec3::ZERO,
+                whirl: DVec3::ZERO,
+                facing: DQuat::IDENTITY,
+            },
+        }
+    }
+
+    /// Set the velocity of its middle.
+    pub fn with_velocity(mut self, velocity: VelocityVec) -> Clump {
+        self.now.velocity = velocity.to_si();
+        self
+    }
+
+    /// Set how fast it turns, rad/s about the world's axes.
+    pub fn with_spin(mut self, spin: DVec3) -> Clump {
+        let own = self.now.facing.conjugate() * spin;
+        self.now.whirl = self.now.facing * (self.inertia * own);
+        self
+    }
+
+    /// How much of it there is.
+    pub fn mass(&self) -> Mass {
+        Mass::from_si(self.mass)
+    }
+
+    /// Its middle, which is where its weight acts.
+    pub fn position(&self) -> LengthVec {
+        LengthVec::from_si(self.now.at)
+    }
+
+    /// The velocity of its middle.
+    pub fn velocity(&self) -> VelocityVec {
+        VelocityVec::from_si(self.now.velocity)
+    }
+
+    /// How fast it turns, rad/s about the world's axes.
+    pub fn spin(&self) -> DVec3 {
+        self.spin_at(&self.now)
+    }
+
+    /// Its angular momentum about its own middle, kg m^2/s about the world's axes.
+    pub fn angular_momentum(&self) -> DVec3 {
+        self.now.whirl
+    }
+
+    /// Which way it has turned from how it was given.
+    pub fn orientation(&self) -> DQuat {
+        self.now.facing
+    }
+
+    /// Its inertia about its middle, kg m^2, in the frame it was given in.
+    pub fn inertia(&self) -> DMat3 {
+        self.inertia
+    }
+
+    /// How many balls it is made of.
+    pub fn count(&self) -> usize {
+        self.balls.len()
+    }
+
+    /// One of its balls as it is now: where it is, how its middle moves and how it turns.
+    pub fn ball(&self, index: usize) -> Sphere {
+        let arm = self.now.facing * self.balls[index].0;
+        let spin = self.spin();
+        let mut ball = self.given[index];
+        ball.position = LengthVec::from_si(self.now.at + arm);
+        ball.velocity = VelocityVec::from_si(self.now.velocity + spin.cross(arm));
+        ball.spin = spin;
+        ball
+    }
+
+    /// Kinetic energy, of its going and its turning.
+    pub fn kinetic_energy(&self) -> Energy {
+        let p = &self.now;
+        Energy::from_si(
+            0.5 * self.mass * p.velocity.length_squared() + 0.5 * p.whirl.dot(self.spin()),
+        )
+    }
+
+    fn spin_at(&self, p: &Pace) -> DVec3 {
+        p.facing * (self.gives * (p.facing.conjugate() * p.whirl))
+    }
+
+    /// No faster than this does it turn while nothing touches it, rad/s: its energy of turning,
+    /// which it keeps, all about the axis that turns most easily. For a slim rod that is still
+    /// far over what it does, and the bound its angular momentum gives is further by as much
+    /// again.
+    fn fastest(&self, p: &Pace) -> f64 {
+        (p.whirl.dot(self.spin_at(p)).max(0.0) * self.eases).sqrt()
+    }
+
+    /// Free flight for `t` seconds.
+    fn fly(&self, p: &Pace, gravity: DVec3, t: f64) -> Pace {
+        let before = p.facing.conjugate() * p.whirl;
+        let mut rate = self.gives * before;
+        let mut turn = turned(rate * t);
+        // `march` holds the time to one over `fastest`, and each time round is then nearer by 0.58
+        // at the worst, for a flat plate turning in its plane: sixty is rounding.
+        for _ in 0..60 {
+            let after = turn.conjugate() * before;
+            let next = self.gives * ((before + after) * 0.5);
+            let still = (next - rate).length() <= f64::EPSILON * rate.length();
+            rate = next;
+            turn = turned(rate * t);
+            if still {
+                break;
+            }
+        }
+        Pace {
+            at: p.at + p.velocity * t + gravity * (0.5 * t * t),
+            velocity: p.velocity + gravity * t,
+            whirl: p.whirl,
+            facing: (p.facing * turn).normalize(),
+        }
+    }
+}
+
+/// The size of the terms of `at . n`, whose rounding it carries.
+fn size_along(at: DVec3, n: DVec3) -> f64 {
+    at.abs().dot(n.abs())
+}
+
+/// The rotation by a vector of radians.
+fn turned(by: DVec3) -> DQuat {
+    let angle = by.length();
+    if angle == 0.0 {
+        return DQuat::IDENTITY;
+    }
+    let (sin, cos) = sin_cos_turns(angle / (2.0 * std::f64::consts::TAU));
+    let v = by * (sin / angle);
+    DQuat::from_xyzw(v.x, v.y, v.z, cos)
+}
+
+/// What two things touch: a body and which of its balls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Pair((usize, usize), (usize, usize)),
+    Wall((usize, usize), usize),
+}
+
+/// The geometry of one contact, with everything counted towards the second body: the later of a
+/// pair, or the one on the wall.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    /// Unit vector towards the second.
+    normal: DVec3,
+    gap: f64,
+    /// The rounding the gap carries.
+    slack: f64,
+    /// The radii together, or the one.
+    reach: f64,
+    /// From each body's middle to the point of the contact. The first is unused at a wall.
+    arms: [DVec3; 2],
+}
+
+/// How a body answers an impulse as it is turned now.
+#[derive(Clone, Copy, Debug)]
+struct Answer {
+    light: f64,
+    gives: DMat3,
+}
+
+/// One contact that lasts, and what it has been given in the half in hand.
+#[derive(Clone, Copy, Debug)]
+struct Touch {
+    hit: Hit,
+    spot: Spot,
+    /// How far a unit impulse along the normal parts them, 1/kg.
+    parts: f64,
+    /// The most a unit impulse across it slides them, 1/kg.
+    slides: f64,
+    /// The most a unit moment turns them against each other, across the normal and about it.
+    rolls: f64,
+    spins: f64,
+    friction: f64,
+    rolling: f64,
+    spinning: f64,
+    /// The gap the stretch is to leave, m.
+    keep: f64,
+    /// The speed along the normal there has to be, and the sliding and turning there should be.
+    aim: f64,
+    aim_across: DVec3,
+    aim_turn: DVec3,
+    /// The sliding and the turning a resistance works against besides what it leaves.
+    came: DVec3,
+    came_turn: DVec3,
+    load: f64,
+    grip: DVec3,
+    brake: DVec3,
+    drag: f64,
+}
+
+/// Everything a step changes.
+#[derive(Clone, Debug)]
+struct Motion {
+    paces: Vec<Pace>,
+    dissipated: f64,
+    hits: u64,
+    walls: Vec<DVec3>,
+    /// The contacts as the last stretch closed, whose impulses are the next one's first guess.
+    held: Vec<Touch>,
+    over: f64,
+    /// Joules contacts have lent the bodies, never positive.
+    unsettled: f64,
+}
+
+/// Bodies made of balls, under uniform gravity, touching each other and any number of flat walls.
+///
+/// See the [module](self) for what it does and does not do.
+///
+/// ```
+/// use glam::DVec3;
+/// use pantometry_core::{Domain, Exchange};
+/// use pantometry_mechanics::{Clump, Clumps, Ground, Sphere, Surface, Wall};
+/// use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Time};
+///
+/// // Two balls one above the other, standing on a floor and leaning. It falls over.
+/// let ball = |x: f64, z: f64| {
+///     Sphere::solid(Mass::kg(0.1), Length::mm(10.0), LengthVec::m(x, 0.0, z))
+/// };
+/// let post = Clump::new(&[ball(0.0, 0.01), ball(0.001, 0.03)]);
+/// let grip = Surface::new(0.0, 0.5);
+/// let mut floor = Clumps::new(
+///     "floor",
+///     &[post],
+///     AccelerationVec::from_si(DVec3::Z * -9.80665),
+///     grip,
+///     Time::ms(1.0),
+/// )
+/// .with_wall(Wall::new(Ground::floor(), grip));
+/// floor.step(Time::ZERO, Time::s(1.0), &mut Exchange::new()).unwrap();
+/// assert!((floor.clump(0).position().to_si().z - 0.01).abs() < 1e-6);
+/// ```
+pub struct Clumps {
+    name: String,
+    gravity: DVec3,
+    surface: Surface,
+    rolling: f64,
+    spinning: f64,
+    walls: Vec<Wall>,
+    step: f64,
+    bodies: Vec<Clump>,
+    now: Motion,
+    saved: Option<Motion>,
+    refusal: Option<Violation>,
+}
+
+impl Clumps {
+    /// Bodies in the open, with one surface for every contact between two of them, solved over
+    /// stretches no longer than `step`.
+    ///
+    /// Every step the caller takes is divided into stretches of at most this, and into shorter
+    /// ones for a body that would turn too far in one.
+    pub fn new(
+        name: impl Into<String>,
+        clumps: &[Clump],
+        gravity: AccelerationVec,
+        surface: Surface,
+        step: Time,
+    ) -> Clumps {
+        let mut system = Clumps {
+            name: name.into(),
+            gravity: gravity.to_si(),
+            surface,
+            rolling: 0.0,
+            spinning: 0.0,
+            walls: Vec::new(),
+            step: step.to_si(),
+            bodies: clumps.to_vec(),
+            now: Motion {
+                paces: clumps.iter().map(|c| c.now).collect(),
+                dissipated: 0.0,
+                hits: 0,
+                walls: Vec::new(),
+                held: Vec::new(),
+                over: 1.0,
+                unsettled: 0.0,
+            },
+            saved: None,
+            refusal: None,
+        };
+        system.refusal = system.why_not();
+        system
+    }
+
+    /// Add a wall. It is a whole plane, so four of them and a floor make a tray.
+    pub fn with_wall(mut self, wall: Wall) -> Clumps {
+        self.walls.push(wall);
+        self.now.walls.push(DVec3::ZERO);
+        self.ask()
+    }
+
+    /// Resist one body rolling on another where they touch, as [`Wall::with_rolling_resistance`]
+    /// does on a wall.
+    pub fn with_rolling_resistance(mut self, lever: Length) -> Clumps {
+        self.rolling = lever.to_si();
+        self.ask()
+    }
+
+    /// Resist one body spinning on another about the line their contact presses along, as
+    /// [`Wall::with_spinning_resistance`] does on a wall.
+    pub fn with_spinning_resistance(mut self, lever: Length) -> Clumps {
+        self.spinning = lever.to_si();
+        self.ask()
+    }
+
+    fn ask(mut self) -> Clumps {
+        // The first thing wrong is the one to name.
+        if self.refusal.is_none() {
+            self.refusal = self.why_not();
+        }
+        self
+    }
+
+    /// What is wrong with the bodies and walls as they were given, if anything is. A system that
+    /// answers here refuses every step with the same words.
+    pub fn refusal(&self) -> Option<&Violation> {
+        self.refusal.as_ref()
+    }
+
+    /// How many bodies.
+    pub fn count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// One body as it is now.
+    pub fn clump(&self, index: usize) -> Clump {
+        let mut c = self.bodies[index].clone();
+        c.now = self.now.paces[index];
+        c
+    }
+
+    /// How many hits there have been. A meeting too slow to be one is not counted.
+    pub fn hits(&self) -> u64 {
+        self.now.hits
+    }
+
+    /// The impulse a wall has taken since the start, N·s: over a time, the mean force on it.
+    pub fn impulse_on_wall(&self, index: usize) -> DVec3 {
+        self.now.walls[index]
+    }
+
+    /// Kinetic energy, the turning included, plus gravitational potential about the origin.
+    pub fn mechanical_energy(&self) -> Energy {
+        Energy::from_si((0..self.count()).map(|i| self.energy_of(i)).sum())
+    }
+
+    /// Joules the hits and the rubbing have turned into heat over the run.
+    pub fn dissipated_energy(&self) -> Energy {
+        Energy::from_si(self.now.dissipated)
+    }
+
+    fn energy_of(&self, i: usize) -> f64 {
+        let c = self.clump(i);
+        c.kinetic_energy().to_si() - c.mass * self.gravity.dot(c.now.at)
+    }
+
+    fn refuse(&self, what: impl Into<String>, detail: f64) -> Violation {
+        Violation::at(self.name.clone(), what, detail)
+    }
+
+    fn why_not(&self) -> Option<Violation> {
+        // Each comparison is the condition that has to hold, negated, so that a NaN fails it.
+        let whole = |v: DVec3| v.length() <= LARGEST;
+        if !whole(self.gravity) {
+            return Some(self.refuse("gravity is not finite, or past 1e70", self.gravity.length()));
+        }
+        if let Some((what, value)) = bad_surface(&self.surface) {
+            return Some(self.refuse(format!("{what} between the bodies"), value));
+        }
+        for (kind, lever) in [("rolling", self.rolling), ("spinning", self.spinning)] {
+            if !(lever >= 0.0 && lever.is_finite()) {
+                return Some(self.refuse(
+                    format!("the {kind} resistance between the bodies, m"),
+                    lever,
+                ));
+            }
+        }
+        if !(self.step > 0.0 && self.step.is_finite()) {
+            return Some(self.refuse("the contact step", self.step));
+        }
+        let fall = self.gravity.length() * self.step * self.step;
+        for (i, c) in self.bodies.iter().enumerate() {
+            if c.given.is_empty() {
+                return Some(self.refuse(format!("body {i} has no balls"), 0.0));
+            }
+            for (k, b) in c.given.iter().enumerate() {
+                let (m, r) = (b.mass.to_si(), b.radius.to_si());
+                for (what, value) in [("mass", m), ("radius", r), ("moment of inertia", b.inertia)]
+                {
+                    if !(value > 0.0 && value.is_finite()) {
+                        return Some(
+                            self.refuse(format!("the {what} of ball {k} of body {i}"), value),
+                        );
+                    }
+                }
+                if !whole(b.position.to_si()) {
+                    return Some(self.refuse(
+                        format!("the position of ball {k} of body {i} is not finite, or past 1e70"),
+                        b.position.to_si().length(),
+                    ));
+                }
+                let moving = b.velocity.to_si().length() + b.spin.length();
+                if moving != 0.0 {
+                    return Some(self.refuse(
+                        format!(
+                            "ball {k} of body {i} moves by itself, and it is the body that has a \
+                             velocity and a spin; m/s and rad/s together"
+                        ),
+                        moving,
+                    ));
+                }
+                if fall > PASSES * r {
+                    return Some(self.refuse(
+                        format!(
+                            "gravity over a contact step moves a body further than a tenth of the \
+                             radius of ball {k} of body {i}, and could take one through it; a \
+                             shorter step"
+                        ),
+                        self.step,
+                    ));
+                }
+            }
+            if !(c.eases > 0.0 && c.eases.is_finite()) {
+                return Some(self.refuse(
+                    format!("the inertia of body {i} cannot be turned round"),
+                    c.eases,
+                ));
+            }
+            let spin = c.spin();
+            for (what, value) in [("velocity", c.now.velocity), ("spin", spin)] {
+                if !whole(value) {
+                    return Some(self.refuse(
+                        format!("the {what} of body {i} is not finite, or past 1e70"),
+                        value.length(),
+                    ));
+                }
+            }
+        }
+        for (w, wall) in self.walls.iter().enumerate() {
+            let (n, o) = (wall.plane.normal, wall.plane.offset.to_si());
+            let square = n.length_squared();
+            if (square - 1.0).abs() > ROUNDING || square.is_nan() {
+                return Some(self.refuse(
+                    format!("the normal of wall {w} is not of length one; normalize it"),
+                    n.length(),
+                ));
+            }
+            if !o.is_finite() {
+                return Some(self.refuse(format!("the offset of wall {w}"), o));
+            }
+            if let Some((what, value)) = bad_surface(&wall.surface) {
+                return Some(self.refuse(format!("{what} of wall {w}"), value));
+            }
+            for (kind, lever) in [("rolling", wall.rolling), ("spinning", wall.spinning)] {
+                let lever = lever.to_si();
+                if !(lever >= 0.0 && lever.is_finite()) {
+                    return Some(
+                        self.refuse(format!("the {kind} resistance of wall {w}, m"), lever),
+                    );
+                }
+            }
+        }
+        for hit in self.meetings(&self.now.paces, f64::INFINITY) {
+            let spot = self.spot(&self.now.paces, hit);
+            if spot.gap < -spot.slack || spot.gap.is_nan() {
+                let what = match hit {
+                    Hit::Pair((i, k), (j, l)) => {
+                        format!(
+                            "ball {k} of body {i} and ball {l} of body {j} start overlapping, m"
+                        )
+                    }
+                    Hit::Wall((i, k), w) => {
+                        format!("ball {k} of body {i} starts inside wall {w}, m")
+                    }
+                };
+                return Some(self.refuse(what, -spot.gap));
+            }
+        }
+        None
+    }
+
+    /// Every contact there could be within `t` seconds, in one order always.
+    fn meetings(&self, paces: &[Pace], t: f64) -> Vec<Hit> {
+        let g = self.gravity.length();
+        let mut found = Vec::new();
+        for (i, a) in self.bodies.iter().enumerate() {
+            for (j, b) in self.bodies.iter().enumerate().skip(i + 1) {
+                let (p, q) = (&paces[i], &paces[j]);
+                let far = (q.at - p.at).length() - a.reach - b.reach;
+                let speed = (q.velocity - p.velocity).length()
+                    + a.fastest(p) * a.arm
+                    + b.fastest(q) * b.arm;
+                // Twice as far as they can go, which leaves room for a gap that counts as closed.
+                if far > 2.0 * (speed + g * t) * t + ROUNDING * (p.at.length() + q.at.length()) {
+                    continue;
+                }
+                for k in 0..a.count() {
+                    for l in 0..b.count() {
+                        found.push(Hit::Pair((i, k), (j, l)));
+                    }
+                }
+            }
+        }
+        for (i, a) in self.bodies.iter().enumerate() {
+            for k in 0..a.count() {
+                for w in 0..self.walls.len() {
+                    found.push(Hit::Wall((i, k), w));
+                }
+            }
+        }
+        found
+    }
+
+    /// Where a contact is with the bodies at `paces`.
+    fn spot(&self, paces: &[Pace], hit: Hit) -> Spot {
+        let place = |(i, k): (usize, usize)| {
+            let (d, r) = self.bodies[i].balls[k];
+            let arm = paces[i].facing * d;
+            (
+                arm,
+                paces[i].at + arm,
+                r,
+                paces[i].at.length() + arm.length(),
+            )
+        };
+        match hit {
+            Hit::Pair(a, b) => {
+                let (arm_a, at_a, ra, size_a) = place(a);
+                let (arm_b, at_b, rb, size_b) = place(b);
+                let apart = at_b - at_a;
+                let long = apart.length();
+                let normal = apart / long;
+                let gap = long - (ra + rb);
+                // One point for both, half way over the gap, so that a push on one and the push
+                // back on the other turn the two by equal amounts.
+                Spot {
+                    normal,
+                    gap,
+                    slack: ROUNDING * (size_a + size_b + ra + rb),
+                    reach: ra + rb,
+                    arms: [
+                        arm_a + normal * (ra + 0.5 * gap),
+                        arm_b - normal * (rb + 0.5 * gap),
+                    ],
+                }
+            }
+            Hit::Wall(a, w) => {
+                let (arm, at, r, _) = place(a);
+                let plane = &self.walls[w].plane;
+                let o = plane.offset.to_si();
+                Spot {
+                    normal: plane.normal,
+                    gap: at.dot(plane.normal) - o - r,
+                    slack: ROUNDING * (size_along(at, plane.normal) + arm.length() + o.abs() + r),
+                    reach: r,
+                    arms: [DVec3::ZERO, arm - plane.normal * r],
+                }
+            }
+        }
+    }
+
+    /// The bodies of a contact, the first being nothing at a wall.
+    fn sides(hit: Hit) -> (Option<usize>, usize) {
+        match hit {
+            Hit::Pair((i, _), (j, _)) => (Some(i), j),
+            Hit::Wall((i, _), _) => (None, i),
+        }
+    }
+
+    /// The velocity of the second surface past the first, and how fast the second turns against
+    /// the first.
+    fn rate(&self, paces: &[Pace], hit: Hit, spot: &Spot) -> (DVec3, DVec3) {
+        Clumps::between(hit, spot, |i| {
+            (paces[i].velocity, self.bodies[i].spin_at(&paces[i]))
+        })
+    }
+
+    /// [`Clumps::rate`], from how the bodies go and turn.
+    fn between(hit: Hit, spot: &Spot, pace: impl Fn(usize) -> (DVec3, DVec3)) -> (DVec3, DVec3) {
+        let of = |i: usize, arm: DVec3| {
+            let (velocity, spin) = pace(i);
+            (velocity + spin.cross(arm), spin)
+        };
+        let (first, second) = Clumps::sides(hit);
+        let (mut slide, mut turn) = of(second, spot.arms[1]);
+        if let Some(i) = first {
+            let (v, w) = of(i, spot.arms[0]);
+            slide -= v;
+            turn -= w;
+        }
+        (slide, turn)
+    }
+
+    /// The fastest the closing of a contact can quicken in flight, m/s^2. Two bodies fall alike.
+    fn quickens(&self, paces: &[Pace], hit: Hit) -> f64 {
+        let whirls = |(i, k): (usize, usize)| {
+            let w = self.bodies[i].fastest(&paces[i]);
+            // Towards the axis, and as much again for the axis itself moving.
+            2.0 * w * w * self.bodies[i].balls[k].0.length()
+        };
+        match hit {
+            Hit::Pair(a, b) => whirls(a) + whirls(b),
+            Hit::Wall(a, w) => whirls(a) + (-self.gravity.dot(self.walls[w].plane.normal)).max(0.0),
+        }
+    }
+
+    fn answers(&self, paces: &[Pace]) -> Vec<Answer> {
+        self.bodies
+            .iter()
+            .zip(paces)
+            .map(|(c, p)| {
+                let r = DMat3::from_quat(p.facing);
+                Answer {
+                    light: 1.0 / c.mass,
+                    gives: r * c.gives * r.transpose(),
+                }
+            })
+            .collect()
+    }
+
+    /// How the surfaces of a contact move apart for an impulse `j` on the second.
+    fn yields(answers: &[Answer], hit: Hit, spot: &Spot, j: DVec3) -> DVec3 {
+        let one = |i: usize, arm: DVec3| {
+            j * answers[i].light + (answers[i].gives * arm.cross(j)).cross(arm)
+        };
+        let (first, second) = Clumps::sides(hit);
+        one(second, spot.arms[1]) + first.map_or(DVec3::ZERO, |i| one(i, spot.arms[0]))
+    }
+
+    /// Give a contact an impulse, and a moment besides.
+    fn push(&self, paces: &mut [Pace], hit: Hit, spot: &Spot, impulse: DVec3, moment: DVec3) {
+        let mut one = |i: usize, arm: DVec3, j: DVec3, m: DVec3| {
+            paces[i].velocity += j / self.bodies[i].mass;
+            paces[i].whirl += arm.cross(j) + m;
+        };
+        let (first, second) = Clumps::sides(hit);
+        one(second, spot.arms[1], impulse, moment);
+        if let Some(i) = first {
+            one(i, spot.arms[0], -impulse, -moment);
+        }
+    }
+
+    /// The first hit within `window` seconds of flight that is not one of `touches`, and when.
+    fn next(
+        &self,
+        paces: &[Pace],
+        touches: &[Touch],
+        window: f64,
+        noise: f64,
+    ) -> Option<(f64, Hit)> {
+        let mut soonest: Option<(f64, Hit)> = None;
+        for hit in self.meetings(paces, window) {
+            if touches.iter().any(|t| t.hit == hit) {
+                continue;
+            }
+            let most = soonest.map_or(window, |(t, _)| t);
+            if let Some(t) = self.meets(paces, hit, most, noise) {
+                if soonest.is_none() || t < most {
+                    soonest = Some((t, hit));
+                }
+            }
+        }
+        soonest
+    }
+
+    /// When a contact closes in flight, if it does within `window`.
+    ///
+    /// The gap is at least `gap + rate t - quickens t^2 / 2` from anywhere, so it is safe to go on
+    /// to where that is nothing. Near a hit that is Newton's method, and from the safe side.
+    fn meets(&self, paces: &[Pace], hit: Hit, window: f64, noise: f64) -> Option<f64> {
+        let quick = self.quickens(paces, hit);
+        let (first, second) = Clumps::sides(hit);
+        let mut then = [paces[second], paces[second]];
+        let mut t = 0.0;
+        for _ in 0..200 {
+            let mut look = |i: usize, slot: usize| {
+                then[slot] = if t == 0.0 {
+                    paces[i]
+                } else {
+                    self.bodies[i].fly(&paces[i], self.gravity, t)
+                };
+            };
+            look(second, 1);
+            if let Some(i) = first {
+                look(i, 0);
+            }
+            let (gap, slack, rate) = self.closing(&then, hit);
+            if gap <= slack {
+                if rate < -noise {
+                    return Some(t);
+                }
+                let rate = rate.max(0.0);
+                if quick * window <= 2.0 * rate {
+                    return None;
+                }
+                // Back where it was no sooner than this, and if that is now it is lying there.
+                let on = 2.0 * rate / quick;
+                if on <= SLIVER * window {
+                    return Some(t);
+                }
+                t += on;
+            } else {
+                let on = 2.0 * gap / ((rate * rate + 2.0 * quick * gap).sqrt() - rate);
+                // Neither closing nor quickening, or a NaN: no meeting.
+                if !(on.is_finite() && on >= 0.0) {
+                    return None;
+                }
+                // Too little to change the time by is there already.
+                if t + on == t {
+                    return Some(t);
+                }
+                t += on;
+            }
+            if t > window {
+                return None;
+            }
+        }
+        Some(t)
+    }
+
+    /// The gap of a contact, its rounding and how fast it opens, from the two bodies alone.
+    fn closing(&self, then: &[Pace; 2], hit: Hit) -> (f64, f64, f64) {
+        let place = |slot: usize, (i, k): (usize, usize)| {
+            let p = &then[slot];
+            let (d, r) = self.bodies[i].balls[k];
+            let arm = p.facing * d;
+            let v = p.velocity + self.bodies[i].spin_at(p).cross(arm);
+            (p.at + arm, v, r, p.at.length() + arm.length())
+        };
+        match hit {
+            Hit::Pair(a, b) => {
+                let (at_a, va, ra, size_a) = place(0, a);
+                let (at_b, vb, rb, size_b) = place(1, b);
+                let apart = at_b - at_a;
+                let long = apart.length();
+                (
+                    long - (ra + rb),
+                    ROUNDING * (size_a + size_b + ra + rb),
+                    (vb - va).dot(apart) / long,
+                )
+            }
+            Hit::Wall(a, w) => {
+                let (at, v, r, size) = place(1, a);
+                let size = size - then[1].at.length();
+                let plane = &self.walls[w].plane;
+                let o = plane.offset.to_si();
+                (
+                    at.dot(plane.normal) - o - r,
+                    ROUNDING * (size_along(at, plane.normal) + size + o.abs() + r),
+                    v.dot(plane.normal),
+                )
+            }
+        }
+    }
+
+    /// Carry a motion `h` seconds on, returning the heat it made.
+    fn march(&self, motion: &mut Motion, h: f64) -> Result<f64, Violation> {
+        let mut left = h;
+        let mut heat = 0.0;
+        let mut taken = 0;
+        let small = self
+            .bodies
+            .iter()
+            .flat_map(|c| c.balls.iter().map(|(_, r)| *r))
+            .fold(f64::INFINITY, f64::min);
+        while left > 0.0 {
+            // A body turns no more than a tenth of a radian in a stretch, and less if that would
+            // take the end of a long one round by more than a hundredth of the smallest radius.
+            // Nor longer than its flight can be worked out over.
+            let mut most = self.step;
+            for (c, p) in self.bodies.iter().zip(&motion.paces) {
+                let far = (c.arm / small).max(1.0);
+                most = most.min(TURN / (c.spin_at(p).length() * far.sqrt()));
+                most = most.min(1.0 / c.fastest(p));
+            }
+            let parts = (left / most * (1.0 - ROUNDING)).ceil().max(1.0);
+            if parts > 9.0e15 || parts.is_nan() {
+                return Err(self.refuse("contact steps in one step", parts));
+            }
+            let part = left / parts;
+            let used = self.stretch(motion, part, &mut heat)?;
+            if used < part {
+                if taken == HITS_PER_BODY.saturating_mul(self.count()) {
+                    return Err(self.refuse(
+                        "hits in one step and more to come; a shorter step divides them, unless \
+                         they are all at one instant",
+                        taken as f64,
+                    ));
+                }
+                taken += 1;
+            }
+            // The last part is the whole of what is left, and leaves nothing.
+            left = if parts == 1.0 && used == part {
+                0.0
+            } else {
+                left - used
+            };
+        }
+        heat += motion.unsettled;
+        motion.unsettled = heat.min(0.0);
+        let heat = heat.max(0.0);
+        motion.dissipated += heat;
+        for (i, p) in motion.paces.iter().enumerate() {
+            let state = p.at + p.velocity + p.whirl;
+            if !(state.is_finite() && p.facing.is_finite() && heat.is_finite()) {
+                return Err(self.refuse(format!("body {i} overflowed"), state.length()));
+            }
+        }
+        Ok(heat)
+    }
+
+    /// Up to `h` seconds: open the contacts that last, fly, close them. A hit on the way ends it
+    /// there. Returns the time it took, which is nothing for a hit at once.
+    fn stretch(&self, motion: &mut Motion, h: f64, heat: &mut f64) -> Result<f64, Violation> {
+        let speed = self
+            .bodies
+            .iter()
+            .zip(&motion.paces)
+            .map(|(c, p)| p.velocity.length() + c.fastest(p) * c.reach)
+            .fold(0.0, f64::max);
+        // A speed that is only the rounding of the ones there are is no motion.
+        let noise = 1e-13 * speed;
+        let started = (motion.paces.clone(), motion.walls.clone());
+        let again = |motion: &mut Motion| {
+            motion.paces.copy_from_slice(&started.0);
+            motion.walls.copy_from_slice(&started.1);
+        };
+        let mut touches = self.touches(motion, h);
+        // Each time round either ends or has one contact more.
+        loop {
+            again(motion);
+            let mut given = touches.clone();
+            let mut warmth = self.open(motion, &mut given, h, noise)?;
+            let Some((t, hit)) = self.next(&motion.paces, &given, h, noise) else {
+                self.close(motion, given, h, noise, &mut warmth)?;
+                *heat += warmth;
+                return Ok(h);
+            };
+            let ahead: Vec<Pace> = self.flown(&motion.paces, t);
+            let spot = self.spot(&ahead, hit);
+            let slow = self.slow(&ahead, hit, h) + noise;
+            let (rate, _) = self.rate(&ahead, hit, &spot);
+            let gentle = -rate.dot(spot.normal) <= slow;
+            again(motion);
+            if gentle {
+                touches.push(self.touch(&motion.paces, hit, h));
+                continue;
+            }
+            if t <= SLIVER * h {
+                let spot = self.spot(&motion.paces, hit);
+                let (rate, _) = self.rate(&motion.paces, hit, &spot);
+                if -rate.dot(spot.normal) <= noise {
+                    // It is the opening that drives them together, so it is theirs to answer.
+                    touches.push(self.touch(&motion.paces, hit, h));
+                    continue;
+                }
+                *heat += self.blow(motion, hit)?;
+                return Ok(0.0);
+            }
+            // Again as far as the hit and no further.
+            let mut given = self.touches(motion, t);
+            given.retain(|g| g.hit != hit);
+            let mut warmth = self.open(motion, &mut given, t, noise)?;
+            self.close(motion, given, t, noise, &mut warmth)?;
+            let spot = self.spot(&motion.paces, hit);
+            let near = NEAR * self.slow(&motion.paces, hit, h) * h + 2.0 * spot.slack;
+            if spot.gap <= near {
+                warmth += self.blow(motion, hit)?;
+            }
+            *heat += warmth;
+            return Ok(t);
+        }
+    }
+
+    fn flown(&self, paces: &[Pace], t: f64) -> Vec<Pace> {
+        self.bodies
+            .iter()
+            .zip(paces)
+            .map(|(c, p)| c.fly(p, self.gravity, t))
+            .collect()
+    }
+
+    /// The speed below which a meeting is taken as landed, m/s: what gravity makes in `h`, and a
+    /// thousandth of what the turning does. With all of that a rod spun up by a hit would lay its
+    /// other end down at a fifth of the speed of its rim, and with none a body that turns on
+    /// another where nothing weighs anything would hit it for ever. The turning there is and not
+    /// the most there could be, which for a slim rod is so much more that it landed what it
+    /// should have bounced.
+    fn slow(&self, paces: &[Pace], hit: Hit, h: f64) -> f64 {
+        let turning = |(i, k): (usize, usize)| {
+            let c = &self.bodies[i];
+            2.0 * c.spin_at(&paces[i]).length_squared() * c.balls[k].0.length()
+        };
+        let turning = match hit {
+            Hit::Pair(a, b) => turning(a) + turning(b),
+            Hit::Wall(a, _) => turning(a),
+        };
+        (self.gravity.length() + SPUN * turning) * h
+    }
+
+    /// Contacts that would close within `h`, no faster than a landing.
+    fn touches(&self, motion: &Motion, h: f64) -> Vec<Touch> {
+        let mut found = Vec::new();
+        for hit in self.meetings(&motion.paces, h) {
+            let spot = self.spot(&motion.paces, hit);
+            let slow = self.slow(&motion.paces, hit, h);
+            if spot.gap > 2.0 * slow * h + spot.slack {
+                continue;
+            }
+            let (rate, _) = self.rate(&motion.paces, hit, &spot);
+            let closing = -rate.dot(spot.normal);
+            if closing <= slow && spot.gap <= (closing + slow) * h + spot.slack && slow > 0.0 {
+                let mut t = self.touch(&motion.paces, hit, h);
+                if let Some(old) = motion.held.iter().find(|o| o.hit == hit) {
+                    // Over a shorter time a contact is given less.
+                    let less = h / motion.over;
+                    let flat = |v: DVec3| v - spot.normal * v.dot(spot.normal);
+                    t.load = old.load * less;
+                    t.grip = flat(old.grip) * less;
+                    t.brake = flat(old.brake) * less;
+                    t.drag = old.drag * less;
+                }
+                found.push(t);
+            }
+        }
+        found
+    }
+
+    /// A contact as it is now, with nothing given yet.
+    fn touch(&self, paces: &[Pace], hit: Hit, h: f64) -> Touch {
+        let spot = self.spot(paces, hit);
+        let (friction, rolling, spinning) = match hit {
+            Hit::Pair(..) => (self.surface.friction, self.rolling, self.spinning),
+            Hit::Wall(_, w) => {
+                let wall = &self.walls[w];
+                (
+                    wall.surface.friction,
+                    wall.rolling.to_si(),
+                    wall.spinning.to_si(),
+                )
+            }
+        };
+        let keep = KEEP * self.slow(paces, hit, h) * h + spot.slack;
+        Touch {
+            hit,
+            spot,
+            parts: 0.0,
+            slides: 0.0,
+            rolls: 0.0,
+            spins: 0.0,
+            friction,
+            rolling,
+            spinning,
+            keep: spot.gap.min(keep),
+            aim: 0.0,
+            aim_across: DVec3::ZERO,
+            aim_turn: DVec3::ZERO,
+            came: DVec3::ZERO,
+            came_turn: DVec3::ZERO,
+            load: 0.0,
+            grip: DVec3::ZERO,
+            brake: DVec3::ZERO,
+            drag: 0.0,
+        }
+    }
+
+    /// Work out how the contacts answer impulses, and give the bodies the ones they start from.
+    fn ready(&self, paces: &mut [Pace], touches: &mut [Touch]) {
+        let answers = self.answers(paces);
+        for t in touches.iter_mut() {
+            let n = t.spot.normal;
+            t.parts = n.dot(Clumps::yields(&answers, t.hit, &t.spot, n));
+            let (p, q) = n.any_orthonormal_pair();
+            let largest = |one: DVec3, other: DVec3| {
+                let (a, b, c) = (one.dot(p), other.dot(q), one.dot(q));
+                0.5 * (a + b + ((a - b) * (a - b) + 4.0 * c * c).sqrt())
+            };
+            t.slides = largest(
+                Clumps::yields(&answers, t.hit, &t.spot, p),
+                Clumps::yields(&answers, t.hit, &t.spot, q),
+            );
+            let (first, second) = Clumps::sides(t.hit);
+            let gives = answers[second].gives + first.map_or(DMat3::ZERO, |i| answers[i].gives);
+            t.rolls = largest(gives * p, gives * q);
+            t.spins = n.dot(gives * n);
+        }
+        for t in touches.iter() {
+            self.push(
+                paces,
+                t.hit,
+                &t.spot,
+                t.spot.normal * t.load + t.grip,
+                t.moment(),
+            );
+        }
+    }
+
+    /// The opening half: what brings every gap to nothing `h` seconds on.
+    fn open(
+        &self,
+        motion: &mut Motion,
+        touches: &mut [Touch],
+        h: f64,
+        noise: f64,
+    ) -> Result<f64, Violation> {
+        if touches.is_empty() {
+            return Ok(0.0);
+        }
+        let was = motion.paces.clone();
+        for t in touches.iter_mut() {
+            (t.came, t.came_turn) = self.rate(&was, t.hit, &t.spot);
+        }
+        self.ready(&mut motion.paces, touches);
+        let (fine, enough) = self.done(&was, touches, h, noise);
+        let mut out = f64::INFINITY;
+        let mut settled = false;
+        for look in 0..LOOKS {
+            // Where the bodies end is not linear in what they are given, for the turning. It is
+            // very nearly, over a tenth of a radian, so it is asked again and not worked out.
+            let ends = self.flown(&motion.paces, h);
+            out = 0.0;
+            // Bodies jammed by friction can answer a small change in where they should end by a
+            // large one in how they press, and go between two such answers for ever. Going part of
+            // the way settles most of those, and what is left is let grow as `settle` lets it.
+            let ease = match look / 8 {
+                0 => 1.0,
+                1 => 0.5,
+                _ => 0.25,
+            };
+            for t in touches.iter_mut() {
+                let n = t.spot.normal;
+                let flat = |v: DVec3| v - n * v.dot(n);
+                let end = self.spot(&ends, t.hit);
+                let (slide, turn) = self.rate(&motion.paces, t.hit, &t.spot);
+                let (slide_then, turn_then) = self.rate(&ends, t.hit, &end);
+                let aim = slide.dot(n) + (t.keep - end.gap) / h;
+                // Half of what the flight changes, so that they slide as far back as forth.
+                let across = flat(slide_then - slide) * -0.5;
+                let turned = (turn_then - turn) * -0.5;
+                if t.load > 0.0 || slide.dot(n) < aim {
+                    out = f64::max(out, (aim - t.aim).abs());
+                    out = f64::max(out, (across - t.aim_across).length());
+                    out = f64::max(out, (turned - t.aim_turn).length() * t.spot.reach);
+                }
+                t.aim += (aim - t.aim) * ease;
+                t.aim_across += (across - t.aim_across) * ease;
+                t.aim_turn += (turned - t.aim_turn) * ease;
+            }
+            let tired = look as f64 / 8.0;
+            if look > 0 && (out <= 10.0 * fine || (tired >= 1.0 && out <= enough * tired)) {
+                settled = true;
+                break;
+            }
+            self.settle(&mut motion.paces, touches, fine, enough)?;
+        }
+        if !settled {
+            return Err(self.refuse(
+                "the contacts did not settle on where the bodies end; m/s still being corrected",
+                out,
+            ));
+        }
+        self.book(motion, touches);
+        Ok(self.lost(&was, &motion.paces))
+    }
+
+    /// Fly `h` seconds and give the closing half: what leaves no contact closing.
+    fn close(
+        &self,
+        motion: &mut Motion,
+        opened: Vec<Touch>,
+        h: f64,
+        noise: f64,
+        heat: &mut f64,
+    ) -> Result<(), Violation> {
+        motion.paces = self.flown(&motion.paces, h);
+        *heat += self.part(motion, &opened, h)?;
+        let mut touches = Vec::with_capacity(opened.len());
+        for old in &opened {
+            let mut t = self.touch(&motion.paces, old.hit, h);
+            let near = NEAR * self.slow(&motion.paces, old.hit, h) * h;
+            if t.spot.gap > near + 2.0 * t.spot.slack {
+                continue;
+            }
+            let n = t.spot.normal;
+            let flat = |v: DVec3| v - n * v.dot(n);
+            t.load = old.load;
+            t.grip = flat(old.grip);
+            t.brake = flat(old.brake);
+            t.drag = old.drag;
+            // What the flight changed, half of which the opening half has answered for.
+            let (slide, turn) = self.rate(&motion.paces, t.hit, &t.spot);
+            t.came = slide + old.aim_across;
+            t.came_turn = turn + old.aim_turn;
+            touches.push(t);
+        }
+        if !touches.is_empty() {
+            let was = motion.paces.clone();
+            self.ready(&mut motion.paces, &mut touches);
+            let (fine, enough) = self.done(&was, &touches, h, noise);
+            self.settle(&mut motion.paces, &mut touches, fine, enough)?;
+            self.book(motion, &touches);
+            *heat += self.lost(&was, &motion.paces);
+        }
+        motion.held = touches;
+        motion.over = h;
+        Ok(())
+    }
+
+    /// The corrections at which a solve is done, and at which it will do.
+    fn done(&self, paces: &[Pace], touches: &[Touch], h: f64, noise: f64) -> (f64, f64) {
+        let slow = touches
+            .iter()
+            .map(|t| self.slow(paces, t.hit, h))
+            .fold(0.0, f64::max);
+        let rounding = touches
+            .iter()
+            .map(|t| t.spot.slack / h)
+            .fold(noise, f64::max);
+        (FINE * slow + rounding, ENOUGH * slow + rounding)
+    }
+
+    /// What the walls took.
+    fn book(&self, motion: &mut Motion, touches: &[Touch]) {
+        for t in touches {
+            if let Hit::Wall(_, w) = t.hit {
+                motion.walls[w] -= t.spot.normal * t.load + t.grip;
+            }
+        }
+    }
+
+    /// The kinetic energy between two moments at one place, each body's by the mean of its speeds.
+    fn lost(&self, was: &[Pace], now: &[Pace]) -> f64 {
+        let mut work = 0.0;
+        for ((c, a), b) in self.bodies.iter().zip(was).zip(now) {
+            work += 0.5 * c.mass * (b.velocity - a.velocity).dot(b.velocity + a.velocity);
+            work += 0.5 * (b.whirl - a.whirl).dot(c.spin_at(b) + c.spin_at(a));
+        }
+        -work
+    }
+
+    /// Find the impulses, one contact at a time and round again, as `lasting` does for balls. What
+    /// differs is that a push along a contact also slides it, and that across it one way is
+    /// harder than another: the harder is what a correction is measured by, and it is made again.
+    fn settle(
+        &self,
+        paces: &mut [Pace],
+        touches: &mut [Touch],
+        fine: f64,
+        enough: f64,
+    ) -> Result<(), Violation> {
+        let limits = |lever: fn(&Touch) -> f64, touches: &[Touch]| -> Vec<f64> {
+            touches.iter().map(|t| lever(t) * t.load).collect()
+        };
+        let mut grips = limits(|t| t.friction, touches);
+        let mut brakes = limits(|t| t.rolling, touches);
+        let mut drags = limits(|t| t.spinning, touches);
+        // Nothing turns here, so how each body answers a moment is one matrix throughout.
+        let gives: Vec<DMat3> = self.answers(paces).iter().map(|a| a.gives).collect();
+        let rate = |paces: &[Pace], t: &Touch| {
+            Clumps::between(t.hit, &t.spot, |i| {
+                (paces[i].velocity, gives[i] * paces[i].whirl)
+            })
+        };
+        let mut worst = 0.0;
+        for sweep in 0..SWEEPS {
+            worst = 0.0;
+            // Limits that jump with every load can chase the loads round for ever.
+            let follow = match sweep / PATIENCE {
+                0 => 1.0,
+                1 => 0.1,
+                _ => 0.0,
+            };
+            for (k, t) in touches.iter_mut().enumerate() {
+                let n = t.spot.normal;
+                let flat = |v: DVec3| v - n * v.dot(n);
+                let (slide, _) = rate(paces, t);
+                let load = (t.load + (t.aim - slide.dot(n)) / t.parts).max(0.0);
+                let more = load - t.load;
+                t.load = load;
+                self.push(paces, t.hit, &t.spot, n * more, DVec3::ZERO);
+                worst = f64::max(worst, more.abs() * t.parts);
+
+                let follows = |limit: &mut f64, lever: f64| {
+                    let behind = lever * load - *limit;
+                    *limit += follow * behind;
+                    follow * behind.abs()
+                };
+                if t.friction > 0.0 {
+                    let (slide, _) = rate(paces, t);
+                    let left = flat(slide) - t.aim_across - t.grip * t.slides;
+                    let off = follows(&mut grips[k], t.friction);
+                    let mut grip = left / -t.slides;
+                    if grip.length() > grips[k] {
+                        grip = against(left, flat(t.came) * follow, grips[k]);
+                    }
+                    let more = grip - t.grip;
+                    t.grip = grip;
+                    self.push(paces, t.hit, &t.spot, more, DVec3::ZERO);
+                    let size = (more.length() + off) * t.slides / t.friction.max(1.0);
+                    worst = f64::max(worst, size);
+                }
+                if t.rolling > 0.0 {
+                    let (_, turn) = rate(paces, t);
+                    let left = flat(turn - t.aim_turn) - t.brake * t.rolls;
+                    let off = follows(&mut brakes[k], t.rolling);
+                    let mut brake = left / -t.rolls;
+                    if brake.length() > brakes[k] {
+                        brake = against(left, flat(t.came_turn) * follow, brakes[k]);
+                    }
+                    let more = brake - t.brake;
+                    t.brake = brake;
+                    self.push(paces, t.hit, &t.spot, DVec3::ZERO, more);
+                    let lever = (t.rolling / t.spot.reach).max(1.0);
+                    let size = (more.length() + off) * t.rolls * t.spot.reach / lever;
+                    worst = f64::max(worst, size);
+                }
+                if t.spinning > 0.0 {
+                    let (_, turn) = rate(paces, t);
+                    let left = (turn - t.aim_turn).dot(n) - t.drag * t.spins;
+                    let off = follows(&mut drags[k], t.spinning);
+                    let drag = (-left / t.spins).clamp(-drags[k], drags[k]);
+                    let more = drag - t.drag;
+                    t.drag = drag;
+                    self.push(paces, t.hit, &t.spot, DVec3::ZERO, n * more);
+                    let lever = (t.spinning / t.spot.reach).max(1.0);
+                    let size = (more.abs() + off) * t.spins * t.spot.reach / lever;
+                    worst = f64::max(worst, size);
+                }
+            }
+            let tired = sweep as f64 / PATIENCE as f64;
+            if worst <= fine || (tired >= 1.0 && worst <= enough * tired) {
+                return Ok(());
+            }
+        }
+        Err(self.refuse(
+            "the contacts did not settle on how hard they press; m/s still being corrected",
+            worst,
+        ))
+    }
+
+    /// Move bodies whose contacts have sunk into each other apart, and return the heat of it,
+    /// which is the height they lost.
+    fn part(&self, motion: &mut Motion, touches: &[Touch], h: f64) -> Result<f64, Violation> {
+        let mut heat = 0.0;
+        for _ in 0..SHIFTS {
+            let mut sunk = false;
+            for t in touches {
+                let spot = self.spot(&motion.paces, t.hit);
+                let most = KEEP * self.gravity.length() * h * h + 2.0 * spot.slack;
+                if spot.gap >= -most {
+                    continue;
+                }
+                sunk = true;
+                let (first, second) = Clumps::sides(t.hit);
+                let light = |i: usize| 1.0 / self.bodies[i].mass;
+                let gives = light(second) + first.map_or(0.0, light);
+                let share = spot.normal * (-spot.gap / gives);
+                motion.paces[second].at += share * light(second);
+                heat += self.gravity.dot(share);
+                if let Some(i) = first {
+                    motion.paces[i].at -= share * light(i);
+                    heat -= self.gravity.dot(share);
+                }
+            }
+            if !sunk {
+                return Ok(heat);
+            }
+        }
+        for t in touches {
+            let spot = self.spot(&motion.paces, t.hit);
+            if spot.gap < -SUNK * spot.reach || spot.gap.is_nan() {
+                return Err(self.refuse(
+                    "bodies pressed into each other faster than they can be parted, m",
+                    -spot.gap,
+                ));
+            }
+        }
+        Ok(heat)
+    }
+
+    /// Resolve one hit where the bodies are, returning the heat of it.
+    fn blow(&self, motion: &mut Motion, hit: Hit) -> Result<f64, Violation> {
+        let spot = self.spot(&motion.paces, hit);
+        let (rate, _) = self.rate(&motion.paces, hit, &spot);
+        let opening = rate.dot(spot.normal);
+        if opening >= 0.0 || opening.is_nan() {
+            return Ok(0.0);
+        }
+        let surface = match hit {
+            Hit::Pair(..) => self.surface,
+            Hit::Wall(_, w) => self.walls[w].surface,
+        };
+        let answers = self.answers(&motion.paces);
+        let gives = DMat3::from_cols(
+            Clumps::yields(&answers, hit, &spot, DVec3::X),
+            Clumps::yields(&answers, hit, &spot, DVec3::Y),
+            Clumps::yields(&answers, hit, &spot, DVec3::Z),
+        );
+        let impulse = struck(rate, spot.normal, gives, surface).map_err(|worst| {
+            self.refuse(
+                "a hit did not settle on whether it slides; m/s still being corrected",
+                worst,
+            )
+        })?;
+        let was = motion.paces.clone();
+        self.push(&mut motion.paces, hit, &spot, impulse, DVec3::ZERO);
+        if let Hit::Wall(_, w) = hit {
+            motion.walls[w] -= impulse;
+        }
+        motion.hits += 1;
+        Ok(self.lost(&was, &motion.paces))
+    }
+}
+
+impl Touch {
+    /// The moment it has been given besides its impulse.
+    fn moment(&self) -> DVec3 {
+        self.brake + self.spot.normal * self.drag
+    }
+}
+
+/// The impulse of a hit: `rate` is how the second surface moves past the first, `gives` how it
+/// answers an impulse. The [module](self) says what is chosen, and an error is the correction
+/// still being made when it gave up.
+fn struck(rate: DVec3, normal: DVec3, gives: DMat3, surface: Surface) -> Result<DVec3, f64> {
+    let e = surface.restitution;
+    let closing = -rate.dot(normal);
+    let newton = coulomb(rate, normal, gives, e * closing, surface.friction)?;
+    if surface.friction == 0.0 {
+        return Ok(newton);
+    }
+    // Less than nothing is a loss. The least there may be is that of the hit without friction.
+    let work = |j: DVec3| j.dot(rate) + 0.5 * j.dot(gives * j);
+    let scale = closing * closing / normal.dot(gives * normal);
+    let least = -0.5 * (1.0 - e * e) * scale;
+    let over = work(newton) - least;
+    if over <= 1e-13 * scale {
+        return Ok(newton);
+    }
+    let safe = coulomb(rate, normal, gives, 0.0, surface.friction)? * (1.0 + e);
+    // Work is a parabola along the line from the one to the other, below the least at `safe` and
+    // above it at `newton`, so it crosses once.
+    let way = newton - safe;
+    let a = 0.5 * way.dot(gives * way);
+    let b = way.dot(rate + gives * safe);
+    let c = (work(safe) - least).min(0.0);
+    let root = (b * b - 4.0 * a * c).sqrt();
+    let along = if b >= 0.0 {
+        -2.0 * c / (b + root)
+    } else {
+        (root - b) / (2.0 * a)
+    };
+    Ok(safe + way * along.clamp(0.0, 1.0))
+}
+
+/// The impulse that leaves the two parting at `after`, with as much friction as stops them sliding
+/// or as there is, against the way they slide when it is over.
+fn coulomb(
+    rate: DVec3,
+    normal: DVec3,
+    gives: DMat3,
+    after: f64,
+    friction: f64,
+) -> Result<DVec3, f64> {
+    let flat = |v: DVec3| v - normal * v.dot(normal);
+    let parts = normal.dot(gives * normal);
+    let alone = normal * ((after - rate.dot(normal)) / parts);
+    if friction == 0.0 {
+        return Ok(alone);
+    }
+    let sticks = gives.inverse() * (normal * after - rate);
+    let load = sticks.dot(normal);
+    if load >= 0.0 && flat(sticks).length() <= friction * load {
+        return Ok(sticks);
+    }
+    let (p, q) = normal.any_orthonormal_pair();
+    let (gp, gq) = (gives * p, gives * q);
+    let (a, b, c) = (gp.dot(p), gq.dot(q), gp.dot(q));
+    let slides = 0.5 * (a + b + ((a - b) * (a - b) + 4.0 * c * c).sqrt());
+    let speed = rate.length();
+    let mut impulse = alone;
+    let mut worst = f64::INFINITY;
+    for round in 0..SWEEPS {
+        // A push that turns the bodies so as to press harder can chase itself. Going part of the
+        // way finds the same place.
+        let ease = if round < PATIENCE { 1.0 } else { 0.1 };
+        let now = rate + gives * impulse;
+        let was = impulse;
+        let load = (impulse.dot(normal) + ease * (after - now.dot(normal)) / parts).max(0.0);
+        let mut grip = flat(impulse);
+        let now = rate + gives * (normal * load + grip);
+        let want = grip - flat(now) / slides;
+        let most = friction * load;
+        let held = if want.length() > most {
+            want * (most / want.length())
+        } else {
+            want
+        };
+        grip += (held - grip) * ease;
+        impulse = normal * load + grip;
+        worst = (gives * (impulse - was)).length();
+        if worst <= 1e-15 * speed {
+            return Ok(impulse);
+        }
+    }
+    if worst <= 1e-12 * speed {
+        Ok(impulse)
+    } else {
+        Err(worst)
+    }
+}
+
+/// Every ball of every body, in order, coloured by the speed of its middle.
+impl Bodies for Clumps {
+    fn count(&self) -> usize {
+        self.bodies.iter().map(Clump::count).sum()
+    }
+    fn position(&self, i: usize) -> LengthVec {
+        let (body, ball) = self.which(i);
+        self.clump(body).ball(ball).position
+    }
+    fn value(&self, i: usize) -> f64 {
+        let (body, ball) = self.which(i);
+        self.clump(body).ball(ball).velocity.to_si().length()
+    }
+    fn value_unit(&self) -> &'static str {
+        "m/s"
+    }
+    fn radius(&self, i: usize) -> Option<Length> {
+        let (body, ball) = self.which(i);
+        Some(Length::from_si(self.bodies[body].balls[ball].1))
+    }
+}
+
+impl Clumps {
+    /// Which body the `i`th ball of them all is in, and which of its balls it is.
+    fn which(&self, i: usize) -> (usize, usize) {
+        let mut left = i;
+        for (body, c) in self.bodies.iter().enumerate() {
+            if left < c.count() {
+                return (body, left);
+            }
+            left -= c.count();
+        }
+        panic!("ball {i} of {}", Bodies::count(self));
+    }
+}
+
+impl Domain for Clumps {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Evolving
+    }
+
+    /// None: a step of any length is divided into the stretches it was given and shorter ones.
+    fn max_stable_dt(&self, _now: Time) -> Time {
+        Time::from_si(f64::INFINITY)
+    }
+
+    /// March to the end of the step. One that is refused changes nothing.
+    fn step(&mut self, _t: Time, dt: Time, bus: &mut Exchange) -> Result<(), Violation> {
+        if let Some(why) = &self.refusal {
+            return Err(why.clone());
+        }
+        let h = dt.to_si();
+        if !(h >= 0.0 && h.is_finite()) {
+            return Err(self.refuse("time step", h));
+        }
+        if h == 0.0 {
+            return Ok(());
+        }
+        let mut motion = self.now.clone();
+        let heat = self.march(&mut motion, h)?;
+        self.now = motion;
+        bus.publish(HEAT, heat);
+        Ok(())
+    }
+
+    /// The mechanical energy the bodies hold, and their momentum where nothing outside takes any.
+    fn ledger(&self) -> Ledger {
+        let mut ledger = Ledger::new().with(quantity::ENERGY, self.now.unsettled);
+        let alone = self.gravity == DVec3::ZERO && self.walls.is_empty();
+        for (i, c) in self.bodies.iter().enumerate() {
+            ledger.add(quantity::ENERGY, self.energy_of(i));
+            if alone {
+                let p = self.now.paces[i].velocity * c.mass;
+                ledger.add(conserved::MOMENTUM_X, p.x);
+                ledger.add(conserved::MOMENTUM_Y, p.y);
+                ledger.add(conserved::MOMENTUM_Z, p.z);
+            }
+        }
+        ledger
+    }
+
+    /// The energy it loses is the heat it publishes, so its books are its own.
+    fn books_balance(&self) -> bool {
+        true
+    }
+
+    fn checkpoint(&mut self) {
+        self.saved = Some(self.now.clone());
+    }
+
+    fn restore(&mut self) {
+        if let Some(saved) = &self.saved {
+            self.now = saved.clone();
+        }
+    }
+
+    fn supports_restore(&self) -> bool {
+        true
+    }
+
+    /// How many hits there have been, the mechanical energy the bodies have, and the heat their
+    /// hits and rubbing have made of the rest.
+    fn readings(&self) -> Vec<Reading> {
+        vec![
+            Reading::new(&self.name, "hits", self.now.hits as f64, ""),
+            Reading::new(
+                &self.name,
+                "mechanical energy",
+                self.mechanical_energy().to_si(),
+                "J",
+            ),
+            Reading::new(&self.name, "dissipated", self.now.dissipated, "J"),
+        ]
+    }
+
+    fn as_bodies(&self) -> Option<&dyn Bodies> {
+        Some(self)
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests;

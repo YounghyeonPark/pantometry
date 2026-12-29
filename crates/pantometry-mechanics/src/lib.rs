@@ -16,7 +16,8 @@
 //!
 //! [`TreeNBody`], [`RigidBody`] and [`Rolling`] follow, and [`HardSpheres`] for many balls that
 //! hit each other and the walls around them, marched from hit to hit rather than by a step,
-//! and rolling, sliding and piling up if they are given a step to do it over.
+//! and rolling, sliding and piling up if they are given a step to do it over. [`Clumps`] does it
+//! for bodies that are not round, each a [`Clump`] of balls held together.
 //!
 //! # Momentum is exact; energy is not, and that distinction is the interesting one
 //!
@@ -38,12 +39,14 @@
 // whose `Length::mm` shows a blank summary in rustdoc is documented in the sense that a
 // paragraph exists somewhere, and not in the sense a reader needs.
 #![deny(missing_docs)]
+pub mod clumps;
 pub mod collision;
 mod lasting;
 pub mod rigid;
 pub mod spheres;
 pub mod tree;
 
+pub use clumps::{Clump, Clumps};
 pub use collision::{rebound, resolve, Rolling, Sphere, Surface};
 pub use rigid::{Inertia, RigidBody};
 pub use spheres::{HardSpheres, Wall};
