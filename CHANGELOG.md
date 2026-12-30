@@ -101,6 +101,15 @@ protects nothing.
   Newton's rule for a bounce, with friction and off the middle of a body, can hand back more energy
   than there was: 167 of 10 021 random hits would have, and each is moved as little as loses
   what it would without friction.
+- **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
+  instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
+  of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at
+  9 rad/s, and scene 48's column rocked for 0.4 s after it had fallen. A block, a rod and a plate
+  dropped straight now part at the restitution times the speed they met at, to `1e-11` m/s and not
+  turning. A body rocking from foot to foot without bouncing or slipping slows by Housner's ratio,
+  `(I + m (h^2 - b^2)) / (I + m (h^2 + b^2))`, to `1e-7`, and stops dead where that is less than
+  nothing. A body a hundred-thousandth of a radian off flat still lands one end at a time, since
+  nothing here gives.
 - **Bodies that are not round can be written in a scene.** The kind `clumps` states each body's
   place, a `turn` about it, its velocity and spin, and the balls it is made of; walls and resistances
   are written as `balls` writes them. `contact_step_ms` is required, and is what `verify` halves. The

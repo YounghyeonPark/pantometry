@@ -30,11 +30,22 @@
 //! the impulse that only stops them. Both part the two at `e` times the speed. For a ball the
 //! first is never moved, and the hit is [`resolve`](crate::resolve)'s.
 //!
+//! A body that lands flat meets the floor in several places at once, and those are one hit: the
+//! impulses are found together, by the same rule taken over all of them, so a block dropped flat comes
+//! up flat. That is for the places where the same two touch. A row of balls each against the next
+//! passes a blow along it one pair at a time, which is very nearly what real ones do.
+//!
 //! # What it does not do
 //!
 //! - A flat face is as flat as the balls it is made of, and an edge as sharp.
-//! - Two ends of a rod that land at one instant are taken one after the other, and which is first
-//!   changes where it goes.
+//! - Two ends of a rod land together only if they are both there: within a hundredth of `g h^2`,
+//!   which at a millisecond is a tenth of a micron, and less in what a hit leaves of a step. Further
+//!   apart one lands first and spins the rod onto the other. Real ones give a little, and are still
+//!   touching at the first when the second comes; nothing here gives.
+//! - Where friction jams a heap, one hit in fifty in several places does not settle as one, and is
+//!   taken a place at a time.
+//! - Two bodies that meet a third at one instant are taken one after the other, and which is first
+//!   changes where they go.
 //! - A body standing on four feet or more presses on the floor with its weight, but how that is
 //!   shared among the feet is not decided by rigid bodies, and one of the many answers is taken.
 //! - A meeting slower than gravity makes in a step, and a thousandth of what the turning does, is
@@ -78,6 +89,10 @@ const NEAR: f64 = 1e-2;
 /// gone on for long, as parts of the speed gravity gives in the stretch.
 const FINE: f64 = 1e-10;
 const ENOUGH: f64 = 1e-3;
+
+/// The corrections at which a hit in several places will do once it has gone on for long, as a part
+/// of the speed they met at. Places close together, or wedged by friction, creep to their answer.
+const STRUCK: f64 = 1e-6;
 
 /// The part of what turning does to the speed of a contact in a stretch that is no hit.
 const SPUN: f64 = 1e-3;
@@ -1038,7 +1053,7 @@ impl Clumps {
                     touches.push(self.touch(&motion.paces, hit, h));
                     continue;
                 }
-                *heat += self.blow(motion, hit)?;
+                *heat += self.blow(motion, hit, h, noise)?;
                 return Ok(0.0);
             }
             // Again as far as the hit and no further.
@@ -1049,7 +1064,7 @@ impl Clumps {
             let spot = self.spot(&motion.paces, hit);
             let near = NEAR * self.slow(&motion.paces, hit, h) * h + 2.0 * spot.slack;
             if spot.gap <= near {
-                warmth += self.blow(motion, hit)?;
+                warmth += self.blow(motion, hit, h, noise)?;
             }
             *heat += warmth;
             return Ok(t);
@@ -1462,8 +1477,131 @@ impl Clumps {
         Ok(heat)
     }
 
-    /// Resolve one hit where the bodies are, returning the heat of it.
-    fn blow(&self, motion: &mut Motion, hit: Hit) -> Result<f64, Violation> {
+    /// Every place the two bodies of a hit touch now, or the body and the wall, as contacts that
+    /// have been given nothing. `came` is how the surfaces move past each other there.
+    fn along_with(&self, paces: &[Pace], hit: Hit, h: f64) -> Vec<Touch> {
+        let every: Vec<Hit> = match hit {
+            Hit::Pair((i, _), (j, _)) => (0..self.bodies[i].count())
+                .flat_map(|k| (0..self.bodies[j].count()).map(move |l| Hit::Pair((i, k), (j, l))))
+                .collect(),
+            Hit::Wall((i, _), w) => (0..self.bodies[i].count())
+                .map(|k| Hit::Wall((i, k), w))
+                .collect(),
+        };
+        let mut found = Vec::new();
+        for other in every {
+            let mut t = self.touch(paces, other, h);
+            let near = NEAR * self.slow(paces, other, h) * h + 2.0 * t.spot.slack;
+            if other == hit || t.spot.gap <= near {
+                (t.came, _) = self.rate(paces, other, &t.spot);
+                found.push(t);
+            }
+        }
+        found
+    }
+
+    /// The impulses at several places at once that leave each parting at no less than `part` times
+    /// the speed it closed at, and where one is given, at that. As [`coulomb`] has it for one
+    /// place, taken in turn and round again: a grip is never more than its load allows then, which
+    /// [`Clumps::settle`] gives up on where contacts that last chase each other round.
+    /// Nothing if they have not settled in all that time.
+    fn solved(
+        &self,
+        was: &[Pace],
+        group: &[Touch],
+        part: f64,
+        rubs: bool,
+        noise: f64,
+    ) -> Option<(Vec<Pace>, Vec<Touch>)> {
+        let mut paces = was.to_vec();
+        let mut touches = group.to_vec();
+        self.ready(&mut paces, &mut touches);
+        let mut met: f64 = 0.0;
+        for t in &mut touches {
+            t.aim = -part * t.came.dot(t.spot.normal);
+            met = met.max(-t.came.dot(t.spot.normal));
+        }
+        for sweep in 0..SWEEPS {
+            let mut worst = 0.0;
+            let ease = if sweep < PATIENCE { 1.0 } else { 0.7 };
+            for t in &mut touches {
+                let n = t.spot.normal;
+                let flat = |v: DVec3| v - n * v.dot(n);
+                let (slide, _) = self.rate(&paces, t.hit, &t.spot);
+                let load = (t.load + ease * (t.aim - slide.dot(n)) / t.parts).max(0.0);
+                let mut more = n * (load - t.load);
+                t.load = load;
+                worst = f64::max(worst, more.length() * t.parts);
+                if rubs && t.friction > 0.0 {
+                    self.push(&mut paces, t.hit, &t.spot, more, DVec3::ZERO);
+                    let (slide, _) = self.rate(&paces, t.hit, &t.spot);
+                    let want = t.grip - flat(slide) / t.slides * ease;
+                    let grip = want.clamp_length_max(t.friction * load);
+                    more = grip - t.grip;
+                    t.grip = grip;
+                    worst = f64::max(worst, more.length() * t.slides);
+                }
+                self.push(&mut paces, t.hit, &t.spot, more, DVec3::ZERO);
+            }
+            let tired = sweep >= PATIENCE;
+            if worst <= 0.1 * noise || (tired && worst <= STRUCK * met) {
+                return Some((paces, touches));
+            }
+        }
+        None
+    }
+
+    /// [`struck`], for a hit in several places at once. Nothing if it does not settle.
+    fn struck_together(
+        &self,
+        was: &[Pace],
+        group: &[Touch],
+        e: f64,
+        noise: f64,
+    ) -> Option<(Vec<Pace>, Vec<Touch>)> {
+        let newton = self.solved(was, group, e, true, noise)?;
+        // Without friction it loses what it should, and with nothing given back it only loses.
+        if e == 0.0 || group.iter().all(|t| t.friction == 0.0) {
+            return Some(newton);
+        }
+        let (smooth, _) = self.solved(was, group, 0.0, false, noise)?;
+        let scale = self.lost(was, &smooth);
+        let least = (1.0 - e * e) * scale;
+        if self.lost(was, &newton.0) >= least - 1e-13 * scale {
+            return Some(newton);
+        }
+        let (mut paces, mut touches) = self.solved(was, group, 0.0, true, noise)?;
+        for (p, w) in paces.iter_mut().zip(was) {
+            p.velocity = w.velocity + (p.velocity - w.velocity) * (1.0 + e);
+            p.whirl = w.whirl + (p.whirl - w.whirl) * (1.0 + e);
+        }
+        // Work is a parabola along the line from this one to Newton's, as it is for one place.
+        let (mut a, mut b) = (0.0, 0.0);
+        for ((c, p), q) in self.bodies.iter().zip(&paces).zip(&newton.0) {
+            let way = Pace {
+                velocity: q.velocity - p.velocity,
+                whirl: q.whirl - p.whirl,
+                ..*p
+            };
+            a += 0.5 * c.mass * way.velocity.length_squared();
+            a += 0.5 * way.whirl.dot(c.spin_at(&way));
+            b += c.mass * way.velocity.dot(p.velocity) + way.whirl.dot(c.spin_at(p));
+        }
+        let along = crossing(a, b, least - self.lost(was, &paces));
+        for (p, q) in paces.iter_mut().zip(&newton.0) {
+            p.velocity += (q.velocity - p.velocity) * along;
+            p.whirl += (q.whirl - p.whirl) * along;
+        }
+        for (t, n) in touches.iter_mut().zip(&newton.1) {
+            t.load = t.load * (1.0 + e) + (n.load - t.load * (1.0 + e)) * along;
+            t.grip = t.grip * (1.0 + e) + (n.grip - t.grip * (1.0 + e)) * along;
+        }
+        Some((paces, touches))
+    }
+
+    /// Resolve one hit where the bodies are, returning the heat of it. Wherever else the same two
+    /// touch is part of it.
+    fn blow(&self, motion: &mut Motion, hit: Hit, h: f64, noise: f64) -> Result<f64, Violation> {
         let spot = self.spot(&motion.paces, hit);
         let (rate, _) = self.rate(&motion.paces, hit, &spot);
         let opening = rate.dot(spot.normal);
@@ -1474,6 +1612,19 @@ impl Clumps {
             Hit::Pair(..) => self.surface,
             Hit::Wall(_, w) => self.walls[w].surface,
         };
+        let group = self.along_with(&motion.paces, hit, h);
+        if group.len() > 1 {
+            let e = surface.restitution;
+            let answer = self.struck_together(&motion.paces, &group, e, noise);
+            // One landing in some thousands does not settle, or one hit in fifty in a heap jammed by
+            // friction. It is taken as if it touched here alone, and the rest are hits of their own.
+            if let Some((paces, given)) = answer {
+                let was = std::mem::replace(&mut motion.paces, paces);
+                self.book(motion, &given);
+                motion.hits += 1;
+                return Ok(self.lost(&was, &motion.paces));
+            }
+        }
         let answers = self.answers(&motion.paces);
         let gives = DMat3::from_cols(
             Clumps::yields(&answers, hit, &spot, DVec3::X),
@@ -1527,14 +1678,22 @@ fn struck(rate: DVec3, normal: DVec3, gives: DMat3, surface: Surface) -> Result<
     let way = newton - safe;
     let a = 0.5 * way.dot(gives * way);
     let b = way.dot(rate + gives * safe);
-    let c = (work(safe) - least).min(0.0);
+    Ok(safe + way * crossing(a, b, work(safe) - least))
+}
+
+/// Where between 0 and 1 `a s^2 + b s + c` comes up to nothing, with `a` above it and `c` below. At
+/// 0 if `c` is not.
+fn crossing(a: f64, b: f64, c: f64) -> f64 {
+    if c >= 0.0 {
+        return 0.0;
+    }
     let root = (b * b - 4.0 * a * c).sqrt();
     let along = if b >= 0.0 {
         -2.0 * c / (b + root)
     } else {
         (root - b) / (2.0 * a)
     };
-    Ok(safe + way * along.clamp(0.0, 1.0))
+    along.clamp(0.0, 1.0)
 }
 
 /// The impulse that leaves the two parting at `after`, with as much friction as stops them sliding

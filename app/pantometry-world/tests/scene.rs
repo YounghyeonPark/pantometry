@@ -5253,10 +5253,54 @@ fn every_scene_that_ships_runs_and_says_something_true() {
                 }
                 assert_eq!(compared, 23, "{name}: frames of the fall");
 
-                // It ends lying on ten of its balls, once it has done rocking: its two rows of feet
-                // land together and are taken one after the other. The slope has what the fall came
-                // to.
+                // It lands on ten of its balls at once, 0.64 s in, and from then on does not turn.
+                // Its feet were slipping, by more than friction has the time to stop in a blow, so it
+                // slides on, slowed by `mu g cos - g sin`, and stops. How far it has to go in one frame
+                // says when, and so how far in the next. The slope has what the fall came to.
                 let ends = places(last);
+                let mut to_go = Vec::new();
+                for frame in frames.iter().filter(|f| f.time_s > 0.64) {
+                    let now = places(frame);
+                    let left = |i: usize| {
+                        let by: [f64; 3] = std::array::from_fn(|k| ends[i][k] - now[i][k]);
+                        (
+                            by[0] * off - by[2] * down,
+                            by[1],
+                            by[0] * down + by[2] * off,
+                        )
+                    };
+                    let (along, across, up) = left(28);
+                    assert!(
+                        across.abs() < 1e-9 && up.abs() < 1e-9,
+                        "{name}: it goes aside"
+                    );
+                    for i in 29..48 {
+                        let turned = (left(i).0 - along).abs() + (left(i).2 - up).abs();
+                        assert!(
+                            turned < 1e-9,
+                            "{name}: at {} s it turns {turned}",
+                            frame.time_s
+                        );
+                    }
+                    to_go.push((frame.time_s, along));
+                }
+                assert_eq!(to_go.len(), 35, "{name}: frames since it landed");
+                let slows = g * (0.6 * off - down);
+                // It stops part of the way through a contact step of 1 ms, which spends the last of
+                // its speed over all of it: too far by `slows h^2 / 8` at the most.
+                let within = slows * 1e-6 / 8.0 * 1.1;
+                let stops = to_go[0].0 + (2.0 * to_go[0].1 / slows).sqrt();
+                assert!(
+                    (stops - 0.677).abs() < 5e-4,
+                    "{name}: it stops at {stops} s"
+                );
+                for (at, left) in to_go {
+                    let want = 0.5 * slows * (stops - at).max(0.0).powi(2);
+                    assert!(
+                        (left - want).abs() < within,
+                        "{name}: at {at} s {left} to go"
+                    );
+                }
                 let mut lost = 0.0;
                 for (i, (at, was)) in ends.iter().zip(&began).enumerate() {
                     lost += m * g * (was[2] - at[2]);

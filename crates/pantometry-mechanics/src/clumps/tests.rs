@@ -3,7 +3,7 @@ use pantometry_core::conserved::quantity;
 use pantometry_core::{Bodies, Domain, Exchange, Rng};
 use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Time, VelocityVec};
 
-use super::{coulomb, struck, turned, Clump, Clumps, Hit};
+use super::{coulomb, struck, turned, Clump, Clumps, Hit, STRUCK};
 use crate::{rebound, resolve, Ground, Sphere, Surface, Wall, HEAT};
 
 const G: f64 = 9.80665;
@@ -646,6 +646,288 @@ fn a_heap_of_jacks_settles_and_weighs_what_they_do() {
     assert!((weight - DVec3::Z * -0.16 * G).length() < 1e-6, "{weight}");
 }
 
+/// Layers of balls two by two, touching, the lowest standing on `z = 0`.
+fn block(layers: usize, m: f64, r: f64) -> Vec<Sphere> {
+    (0..layers)
+        .flat_map(|k| (0..4).map(move |i| (k as f64, (i % 2) as f64, (i / 2) as f64)))
+        .map(|(k, x, y)| {
+            let at = DVec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 2.0 * k + 1.0);
+            ball(m, r, at * r)
+        })
+        .collect()
+}
+
+/// What lands flat comes up flat: at the restitution times the speed, not turning, and
+/// `(1 - e^2) m v^2 / 2` short. Whatever it stands on, and with friction or without. All to
+/// rounding: the solve goes on to `1e-14` of the speed, and a spin is that over an arm of 10 mm.
+#[test]
+fn what_lands_flat_comes_up_flat() {
+    let rod = vec![
+        ball(0.3, 0.01, DVec3::new(0.0, 0.0, 0.01)),
+        ball(0.3, 0.01, DVec3::new(0.1, 0.0, 0.01)),
+    ];
+    let plate: Vec<Sphere> = (0..9)
+        .map(|i| DVec3::new((i % 3) as f64, (i / 3) as f64, 0.5) * 0.02)
+        .map(|at| ball(0.05, 0.01, at))
+        .collect();
+    let by = DVec3::new(0.4, -0.3, 0.2);
+    let n = turned(by) * DVec3::Z;
+    let v = 2.0;
+    for shape in [rod, plate, block(1, 0.05, 0.02), block(4, 0.05, 0.02)] {
+        for (e, mu) in [
+            (0.0, 0.0),
+            (0.5, 0.0),
+            (1.0, 0.0),
+            (0.0, 0.7),
+            (0.5, 0.7),
+            (1.0, 0.7),
+        ] {
+            let surface = Surface::new(e, mu);
+            let c = placed(&shape, by, n * 0.001).with_velocity(VelocityVec::from_si(n * -v));
+            let m = c.mass().to_si();
+            let none = AccelerationVec::ZERO;
+            let mut drop = Clumps::new("drop", &[c], none, surface, Time::ms(1.0))
+                .with_wall(plane(n, 0.0, surface));
+            let heat = run(&mut drop, 0.001, 1);
+            let now = drop.clump(0);
+            let out = (now.velocity().to_si() - n * (e * v)).length();
+            let name = format!("{} balls, e {e}, mu {mu}", shape.len());
+            assert!(out < 1e-11, "{name}: {out:e} m/s out");
+            assert!(
+                now.spin().length() < 1e-9,
+                "{name}: turns at {}",
+                now.spin()
+            );
+            let want = 0.5 * m * v * v * (1.0 - e * e);
+            assert!((heat - want).abs() < 1e-11, "{name}: {heat} J, not {want}");
+            // What stops dead may meet the wall again at the rounding of the speed it had.
+            assert!(drop.hits() == 1 || e == 0.0, "{name}: {}", drop.hits());
+        }
+    }
+}
+
+/// Two ends land together if both are within a hundredth of `g h^2` of the floor, 98 nm at a
+/// millisecond, and otherwise the lower lands alone.
+#[test]
+fn ends_land_together_only_if_both_are_there() {
+    let surface = Surface::new(0.5, 0.0);
+    for (up, together) in [(9e-8, true), (1.1e-7, false)] {
+        let rod = Clump::new(&[
+            ball(0.3, 0.01, DVec3::new(0.0, 0.0, 0.01)),
+            ball(0.3, 0.01, DVec3::new(0.1, 0.0, 0.01 + up)),
+        ])
+        .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -1.0));
+        let land =
+            Clumps::new("land", &[rod], down(), surface, Time::ms(1.0)).with_wall(floor(surface));
+        let found = land.along_with(&land.now.paces, Hit::Wall((0, 0), 0), 1e-3);
+        assert_eq!(found.len() == 2, together, "{up:e} m up");
+    }
+}
+
+/// Blocks in a row, each face against the next. Struck end on, the blow goes through them and the
+/// last leaves with all of it, as with balls: they meet a pair at a time, each in four places.
+#[test]
+fn a_row_of_blocks_passes_a_blow_along() {
+    let surface = Surface::new(1.0, 0.4);
+    let mut row: Vec<Clump> = [0.0, 0.0801, 0.1601]
+        .iter()
+        .map(|z| placed(&block(2, 0.05, 0.02), DVec3::ZERO, DVec3::Z * *z))
+        .collect();
+    let v = DVec3::Z;
+    row[0] = row[0].clone().with_velocity(VelocityVec::from_si(v));
+    let mut row = Clumps::new("row", &row, AccelerationVec::ZERO, surface, Time::ms(1.0));
+    run(&mut row, 0.0005, 1);
+    for (i, want) in [DVec3::ZERO, DVec3::ZERO, v].iter().enumerate() {
+        let c = row.clump(i);
+        let out = (c.velocity().to_si() - *want).length();
+        assert!(out < 1e-11, "block {i}: {}", c.velocity().to_si());
+        assert!(c.spin().length() < 1e-9, "block {i}: {}", c.spin());
+    }
+    assert_eq!(row.hits(), 2);
+}
+
+/// A body rocking from one pair of feet to the other, which do not bounce or slide. What it turns
+/// with about the feet it lands on is what it had about them before, so the rate goes by
+/// `(I + m (h^2 - b^2)) / (I + m (h^2 + b^2))`: Housner's, for a block. Where that is less than
+/// nothing it is wide enough for the feet it stood on to be driven down, and it stops dead. Two
+/// feet of a pair share their grip as they creep to, so it is out by less than a tenth of `STRUCK`.
+#[test]
+fn a_rocking_body_slows_by_what_it_lands_with() {
+    let rate = 1.0;
+    let (mut rocked, mut stopped) = (0, 0);
+    for (b, high) in [
+        (0.02, 0.08),
+        (0.03, 0.08),
+        (0.05, 0.08),
+        (0.05, 0.02),
+        (0.1, 0.02),
+    ] {
+        let surface = Surface::new(0.0, 5.0);
+        let tilt = 1e-9;
+        // Turned about where the feet at `-b` touch, so that those at `b` are up.
+        let raised = placed(&stool(b, high), DVec3::ZERO, DVec3::X * b);
+        let q = turned(DVec3::Y * -tilt);
+        let foot = DVec3::Z * 0.005;
+        let balls: Vec<Sphere> = (0..raised.count())
+            .map(|k| {
+                let mut s = raised.ball(k);
+                s.position = LengthVec::from_si(q * (s.position.to_si() - foot) + foot);
+                s
+            })
+            .collect();
+        let c = Clump::new(&balls);
+        let (m, i, at) = (c.mass().to_si(), c.inertia().y_axis.y, c.position().to_si());
+        let spin = DVec3::Y * rate;
+        let c = c
+            .with_velocity(VelocityVec::from_si(spin.cross(at)))
+            .with_spin(spin);
+        let had = c.kinetic_energy().to_si();
+        let mut rock = Clumps::new("rock", &[c], AccelerationVec::ZERO, surface, Time::ms(1.0))
+            .with_wall(floor(surface));
+        let heat = run(&mut rock, 2.0 * 2.0 * b * tilt / (2.0 * b * rate), 1);
+        let h = at.z;
+        let part = (i + m * (h * h - b * b)) / (i + m * (h * h + b * b));
+        let want = rate * part.max(0.0);
+        let now = rock.clump(0).spin();
+        println!("b {b}, h {h}: {part}, turns at {now}");
+        assert!((now - DVec3::Y * want).length() < 1e-7, "{now}, not {want}");
+        // About the feet it turns by, before and after.
+        let left = 0.5 * (i + m * (h * h + b * b)) * want * want;
+        assert!((had - heat - left).abs() < 1e-7 * had, "{heat} J of {had}");
+        if part > 0.0 {
+            rocked += 1;
+        } else {
+            stopped += 1;
+        }
+    }
+    assert!(rocked >= 2 && stopped >= 2, "{rocked} and {stopped}");
+}
+
+/// Whatever meets, a wall or another body, however it comes and in however many places: none is left
+/// parting at less than it should, none pulls or rubs harder than its friction, the bodies have
+/// what they gave each other, and at least as much energy goes as would without friction. Newton's
+/// rule by itself takes less of some and makes more of a few, and those are moved until as much goes
+/// and no further. In one place alone it is [`struck`]'s.
+#[test]
+fn no_hit_in_several_places_gives_energy_back() {
+    // By a wall and by a body.
+    let (mut several, mut short, mut made) = ([0, 0], [0, 0], [0, 0]);
+    let mut unsettled = Vec::new();
+    let mut furthest: f64 = 0.0;
+    for k in 0..12_000u64 {
+        let mut rng = Rng::for_index(53, k);
+        let two = usize::from(k % 2 == 1);
+        let feet = 1 + (k / 2 % 5) as usize;
+        let (mut upper, mut lower) = (Vec::new(), Vec::new());
+        for i in 0..feet + 2 {
+            let up = if i < feet { 0.01 } else { rng.range(0.03, 0.2) };
+            let at = DVec3::new(rng.range(-0.1, 0.1), rng.range(-0.1, 0.1), up);
+            upper.push(ball(rng.range(0.01, 0.5), 0.01, at));
+            let under = DVec3::new(at.x, at.y, -up);
+            lower.push(ball(rng.range(0.01, 0.5), 0.01, under));
+        }
+        let (e, mu) = (rng.unit(), rng.range(0.0, 1.5));
+        let surface = Surface::new(e, mu);
+        let mut any = |size: f64| {
+            DVec3::new(rng.unit(), rng.unit(), rng.unit()) * (2.0 * size) - DVec3::splat(size)
+        };
+        let mut moving = |balls: &[Sphere], way: DVec3| {
+            Clump::new(balls)
+                .with_velocity(VelocityVec::from_si(any(1.0) + way))
+                .with_spin(any(10.0))
+        };
+        // The upper is the second of the pair, which is the way the normal points at a wall too.
+        let mut bodies = vec![moving(&upper, -DVec3::Z)];
+        let mut hit = Hit::Wall((0, 0), 0);
+        if two == 1 {
+            bodies.insert(0, moving(&lower, DVec3::Z));
+            hit = Hit::Pair((0, 0), (1, 0));
+        }
+        let mut land = Clumps::new("land", &bodies, down(), surface, Time::ms(1.0));
+        if two == 0 {
+            land = land.with_wall(floor(surface));
+        }
+        let was = &land.now.paces.clone();
+        let group = land.along_with(was, hit, 1e-3);
+        assert_eq!(group.len(), feet, "landing {k}");
+        let met = group.iter().map(|t| -t.came.z).fold(0.0, f64::max);
+        if met < 1e-2 || -group[0].came.z < 1e-2 {
+            continue;
+        }
+        let noise = 1e-13 * met;
+        let Some((now, given)) = land.struck_together(was, &group, e, noise) else {
+            // It lands all the same, a place at a time, and `run` holds it to its books.
+            unsettled.push(k);
+            run(&mut land, 1e-3, 1);
+            assert!(land.hits() > 0, "landing {k}");
+            continue;
+        };
+        several[two] += usize::from(feet > 1);
+        let mut pushed = [[DVec3::ZERO; 2]; 2];
+        for (t, g) in given.iter().zip(&group) {
+            let j = DVec3::Z * t.load + t.grip;
+            for (slot, way) in [(1, 1.0), (0, -1.0)] {
+                pushed[slot][0] += j * way;
+                pushed[slot][1] += t.spot.arms[slot].cross(j) * way;
+            }
+            let after = land.rate(&now, t.hit, &t.spot).0.z;
+            furthest = furthest.max((-e * g.came.z - after) / met);
+            assert!(t.load >= 0.0, "landing {k}: {}", t.load);
+            let most = mu * t.load + 1e-12 * met;
+            assert!(t.grip.length() <= most, "landing {k}: {} of {most}", t.grip);
+        }
+        for (i, c) in land.bodies.iter().enumerate() {
+            let [push, turn] = pushed[i + 1 - two];
+            let out = (push / c.mass - (now[i].velocity - was[i].velocity)).length();
+            assert!(out < 1e-9, "landing {k}: {out:e} m/s from nowhere");
+            let out = (turn - (now[i].whirl - was[i].whirl)).length();
+            assert!(out < 1e-9, "landing {k}: {out:e} from nowhere");
+        }
+
+        // The three it is made of, which settled for it.
+        let of = |part: f64, rubs: bool| land.solved(was, &group, part, rubs, noise).unwrap().0;
+        let scale = land.lost(was, &of(0.0, false));
+        let least = (1.0 - e * e) * scale;
+        let newton = land.lost(was, &of(e, true));
+        let lost = land.lost(was, &now);
+        // As closely as places left off at `STRUCK` have settled.
+        let close = 1e-5 * scale;
+        if newton < least - close {
+            assert!(
+                (lost - least).abs() < close,
+                "landing {k} lost {lost}, not {least}, of {scale}"
+            );
+            short[two] += usize::from(feet > 1);
+            made[two] += usize::from(feet > 1 && newton < -close);
+        } else {
+            assert!((lost - newton).abs() < close, "landing {k} was moved");
+        }
+        if feet == 1 {
+            let (spot, answers) = (group[0].spot, land.answers(was));
+            let by = |j| Clumps::yields(&answers, group[0].hit, &spot, j);
+            let gives = DMat3::from_cols(by(DVec3::X), by(DVec3::Y), by(DVec3::Z));
+            let j = struck(group[0].came, DVec3::Z, gives, surface).unwrap();
+            let out = (pushed[1][0] - j).length();
+            assert!(
+                out < 1e-5 * j.length(),
+                "landing {k}: {} not {j}",
+                pushed[1][0]
+            );
+        }
+    }
+    println!(
+        "{several:?} in several places: Newton's took too little of {short:?} and made energy of \
+         {made:?}. Parting short by {furthest:e}. Not settled: {unsettled:?}"
+    );
+    assert!(several.iter().all(|n| *n > 3_000), "{several:?}");
+    assert!(short.iter().all(|n| *n > 20), "{short:?}");
+    assert!(made.iter().all(|n| *n > 0), "{made:?}");
+    // A solve is left off at corrections of `STRUCK`, and what those leave is of that size.
+    assert!(furthest < 5.0 * STRUCK, "{furthest:e}");
+    // One in some thousands. More is a solver that has stopped settling.
+    assert!(unsettled.len() < 20, "{unsettled:?}");
+}
+
 /// A rod dropped flat lands on both ends and lies still.
 #[test]
 fn a_rod_dropped_flat_lies_down() {
@@ -694,7 +976,7 @@ fn a_heap_is_the_same_bits_everywhere() {
         }
     }
     assert!(tray.hits() > 10);
-    assert_eq!(digest, 0x14cc_cb5a_a1b0_5665, "{digest:#x}");
+    assert_eq!(digest, 0xee9f_455b_922e_8d13, "{digest:#x}");
 }
 
 /// A step that is taken back can be taken again.
@@ -936,7 +1218,7 @@ fn a_jammed_tray_is_not_refused() {
     for (seed, friction, heavy, steps) in [
         (148, 1.0, true, 5),
         (167, 2.0, false, 2),
-        (169, 1.0, false, 3),
+        (154, 2.0, true, 4),
     ] {
         let mut tray = mixed(seed, friction, heavy);
         let energy = books(&tray);
