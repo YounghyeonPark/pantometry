@@ -282,6 +282,39 @@ fn contacts_that_give_let_the_late_end_share_the_hit() {
     assert!(soft.abs() < hard.abs() / 20.0, "{soft} of {hard}");
 }
 
+/// A ball that comes down midway on two side by side goes to one side of it, and to which is by the
+/// order the file has them in. With contacts that give it comes straight back at 0.2 m/s.
+#[test]
+fn contacts_that_give_do_not_ask_which_was_written_first() {
+    let of = |rest: &str, first: f64| {
+        let json = text(
+            0.001,
+            FREE,
+            &format!(
+                r#"{rest} "radius_mm": 10, "mass_kg": 0.1, "restitution": 1, "friction": 0,
+                "clumps": [ {{ "at_m": [0, 0, 0.03732051], "velocity_m_per_s": [0, 0, -1],
+                    "balls": [ {{ "at_mm": [0, 0, 0] }} ] }},
+                    {{ "at_m": [{first}, 0, 0.02], "balls": [ {{ "at_mm": [0, 0, 0] }} ] }},
+                    {{ "at_m": [{}, 0, 0.02], "balls": [ {{ "at_mm": [0, 0, 0] }} ] }} ],
+                "contact_step_ms": 1"#,
+                -first
+            ),
+            "",
+        );
+        let all = frames(&json);
+        let (a, b) = (places(&all[0]).0, places(all.last().unwrap()).0);
+        [0, 2].map(|k| b[0][k] - a[0][k])
+    };
+    for first in [-0.01, 0.01] {
+        let [hard, _] = of("", first);
+        let [soft, up] = of(r#""contact_stiffness_n_per_m": 1e6,"#, first);
+        println!("{hard} m aside without, {soft} with and {up} up");
+        assert!(hard * first < -1e-6, "{hard} with {first} first");
+        assert!(soft.abs() < 1e-8, "{soft}");
+        assert!((up - 2e-4).abs() < 1e-6, "{up}");
+    }
+}
+
 /// Everything the file can say that no body or wall can be, refused at the build and by name.
 #[test]
 fn what_cannot_be_is_refused_before_anything_runs() {

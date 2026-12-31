@@ -33,7 +33,7 @@
 //! A body that lands flat meets the floor in several places at once, and those are one hit: the
 //! impulses are found together, by the same rule taken over all of them, so a block dropped flat comes
 //! up flat. That is for the places where the same two touch. A row of balls each against the next
-//! passes a blow along it one pair at a time, which is very nearly what real ones do.
+//! passes a blow along it one pair at a time, unless their contacts give.
 //!
 //! # A hit that takes time
 //!
@@ -47,6 +47,12 @@
 //! height over `v sqrt(m / k)`, the depth the first sinks to, with `m` what the body weighs to a
 //! push there. Only hits are followed. What lies, leans, slides or rolls does so as it did.
 //!
+//! A hit goes on through whatever it comes to press on. A ball that lands on two at once pushes both
+//! and comes straight up, and one that lands on a ball on the floor has the floor under it. Without
+//! a stiffness those are hits one after another, and which body was written first says which way the
+//! ball goes. Three alike in a row and touching do not send off only the last, as they do then: at
+//! 1 m/s, with nothing lost, they go at -0.13, 0.15 and 0.98. Hits that share no body are apart.
+//!
 //! A hit is followed in four hundred parts of a swing or more. Without friction that is within a
 //! ten-thousandth of the speed they met at; with it, or with nothing given back, a thousandth.
 //!
@@ -58,12 +64,14 @@
 //!   apart one lands first and spins the rod onto the other, unless the contacts give.
 //! - Contacts that give have one stiffness, however hard they are pressed. Round ones stiffen as
 //!   they sink. The bodies stay where they are for as long as a hit lasts, gravity does nothing in
-//!   it, and a restitution under a hundredth is none. One that would outlast the contact step, or
-//!   sink or turn too far for that, is refused.
+//!   it, and a restitution under a hundredth is none. One that is still pressing harder than a
+//!   landing when the contact step is out, or that sinks, turns a body or takes two round each
+//!   other too far for that, is refused. The more bodies pass a hit on, the longer it lasts, so a
+//!   heap needs stiffer contacts than a ball does.
 //! - Where friction jams a heap, one hit in fifty in several places does not settle as one, and is
 //!   taken a place at a time.
 //! - Two bodies that meet a third at one instant are taken one after the other, and which is first
-//!   changes where they go.
+//!   changes where they go, unless the contacts give.
 //! - A body standing on four feet or more presses on the floor with its weight, but how that is
 //!   shared among the feet is not decided by rigid bodies, and one of the many answers is taken.
 //! - A meeting slower than gravity makes in a step, and a thousandth of what the turning does, is
@@ -126,6 +134,9 @@ const DEAD: f64 = 1e-2;
 /// goes on with: a thousand times round moves a hit on four feet by some hundred-thousandths. Not so
 /// where nothing is given back, since how hard each presses is found the same way.
 const RUBS: usize = 8;
+
+/// How much sooner than it could be there a place is looked at, for what following in parts is out by.
+const SURELY: f64 = 1.001;
 
 /// The part of a radius a contact may sink by, past which where the bodies are is no longer where
 /// they were when they met.
@@ -549,10 +560,10 @@ impl Clumps {
     ///
     /// Without it a hit takes no time, and of two ends that come down a micron apart the first has
     /// spun the body before the second is there. With it a hit lasts from half of `pi sqrt(m / k)`,
-    /// with nothing given back, to all of it, and whatever else of the same two comes to touch in
-    /// that time shares it. The bodies are taken to stay where they were for as long, so a hit that
-    /// outlasts the contact step is refused, and so is one that sinks by a tenth of the radius there
-    /// or turns a body by a tenth of a radian.
+    /// with nothing given back, to all of it, and whatever comes to touch either of the two in that
+    /// time shares it, and so on from body to body. They are taken to stay where they were for as
+    /// long, so a hit that outlasts the contact step is refused, and so is one that sinks by a tenth
+    /// of the radius there, or turns a body, or takes two round each other, by a tenth of a radian.
     ///
     /// ```
     /// use glam::DVec3;
@@ -850,6 +861,13 @@ impl Clumps {
         match hit {
             Hit::Pair((i, _), (j, _)) => (Some(i), j),
             Hit::Wall((i, _), _) => (None, i),
+        }
+    }
+
+    fn surface_at(&self, hit: Hit) -> Surface {
+        match hit {
+            Hit::Pair(..) => self.surface,
+            Hit::Wall(_, w) => self.walls[w].surface,
         }
     }
 
@@ -1574,9 +1592,8 @@ impl Clumps {
     }
 
     /// Every place the two bodies of a hit touch now, or the body and the wall, as contacts that
-    /// have been given nothing. `came` is how the surfaces move past each other there. With `far`,
-    /// every place they could.
-    fn along_with(&self, paces: &[Pace], hit: Hit, h: f64, far: bool) -> Vec<Touch> {
+    /// have been given nothing. `came` is how the surfaces move past each other there.
+    fn along_with(&self, paces: &[Pace], hit: Hit, h: f64) -> Vec<Touch> {
         let every: Vec<Hit> = match hit {
             Hit::Pair((i, _), (j, _)) => (0..self.bodies[i].count())
                 .flat_map(|k| (0..self.bodies[j].count()).map(move |l| Hit::Pair((i, k), (j, l))))
@@ -1589,7 +1606,7 @@ impl Clumps {
         for other in every {
             let mut t = self.touch(paces, other, h);
             let near = NEAR * self.slow(paces, other, h) * h + 2.0 * t.spot.slack;
-            if far || other == hit || t.spot.gap <= near {
+            if other == hit || t.spot.gap <= near {
                 (t.came, _) = self.rate(paces, other, &t.spot);
                 found.push(t);
             }
@@ -1696,135 +1713,267 @@ impl Clumps {
         Some((paces, touches))
     }
 
-    /// A hit between bodies that give, followed from when `hit` closes until nothing presses. The
-    /// bodies stay where they are and only what the contacts give by is kept, since that is small.
+    /// Every place where body `i` could come to touch a body that is not `inside`, or a wall, in a
+    /// hit that has `energy` in it and lasts no longer than the contact step.
+    fn reached(&self, was: &[Pace], i: usize, inside: &[bool], energy: f64) -> Vec<Touch> {
+        // Two surfaces close no faster than with all of it in the one motion that closes them.
+        let ease = |j: usize| {
+            let c = &self.bodies[j];
+            1.0 / c.mass + c.eases * c.reach * c.reach
+        };
+        let far = |ease: f64| (2.0 * energy * ease).sqrt() * self.step * SURELY;
+        let mut hits = Vec::new();
+        for (j, b) in self.bodies.iter().enumerate() {
+            if inside[j] {
+                continue;
+            }
+            let most = far(ease(i) + ease(j));
+            let a = &self.bodies[i];
+            if (was[j].at - was[i].at).length() - a.reach - b.reach > most {
+                continue;
+            }
+            for k in 0..a.count() {
+                for l in 0..b.count() {
+                    let hit = if i < j {
+                        Hit::Pair((i, k), (j, l))
+                    } else {
+                        Hit::Pair((j, l), (i, k))
+                    };
+                    hits.push((hit, most));
+                }
+            }
+        }
+        for w in 0..self.walls.len() {
+            hits.extend((0..self.bodies[i].count()).map(|k| (Hit::Wall((i, k), w), far(ease(i)))));
+        }
+        let mut found = Vec::new();
+        for (hit, most) in hits {
+            let mut t = self.touch(was, hit, self.step);
+            if t.spot.gap > most {
+                continue;
+            }
+            (t.came, _) = self.rate(was, hit, &t.spot);
+            found.push(t);
+        }
+        self.ready(&mut was.to_vec(), &mut found);
+        found
+    }
+
+    /// How far apart the surfaces of a place are once its bodies have gone and turned by `gone`, and
+    /// how fast they part going at `pace`. For two balls that is by where their middles are, since one
+    /// that goes by the other keeps clear of it however far it goes along the first line between them.
+    fn clear(
+        &self,
+        was: &[Pace],
+        t: &Touch,
+        gone: impl Fn(usize) -> (DVec3, DVec3),
+        pace: impl Fn(usize) -> (DVec3, DVec3),
+    ) -> (f64, f64) {
+        match t.hit {
+            Hit::Pair(a, b) => {
+                let of = |(i, k): (usize, usize), by: (DVec3, DVec3)| {
+                    by.0 + by.1.cross(was[i].facing * self.bodies[i].balls[k].0)
+                };
+                let start = t.spot.normal * (t.spot.reach + t.spot.gap);
+                let apart = start + of(b, gone(b.0)) - of(a, gone(a.0));
+                let long = apart.length();
+                let rate = of(b, pace(b.0)) - of(a, pace(a.0));
+                (long - t.spot.reach, rate.dot(apart) / long)
+            }
+            Hit::Wall(..) => {
+                let (by, _) = Clumps::between(t.hit, &t.spot, gone);
+                let (slide, _) = Clumps::between(t.hit, &t.spot, pace);
+                (t.spot.gap + by.dot(t.spot.normal), slide.dot(t.spot.normal))
+            }
+        }
+    }
+
+    /// A hit between bodies that give, followed from when `hit` closes until nothing presses. Every
+    /// body that something in it comes to press on is in it from then. The bodies stay where they
+    /// are and only what the contacts give by is kept, since that is small.
     ///
     /// A place pushes back with `k` times what it has given by, and coming out with `k / e^2` times
     /// what is left of it, so that the work it gives back is `e^2` of what it took. At a restitution
     /// of nothing it holds with as much of the first as stops it, and gives none back.
-    fn followed(
-        &self,
-        was: &[Pace],
-        mut group: Vec<Touch>,
-        hit: Hit,
-        k: f64,
-        e: f64,
-    ) -> Result<Landed, Violation> {
-        self.ready(&mut was.to_vec(), &mut group);
-        let (first, second) = Clumps::sides(hit);
-        let slot = |i: usize| usize::from(i == second);
+    fn followed(&self, was: &[Pace], hit: Hit, k: f64) -> Result<Landed, Violation> {
         let answers = self.answers(was);
-        let ends = [first.unwrap_or(second), second];
-        let mut pace = ends.map(|i| (was[i].velocity, self.bodies[i].spin_at(&was[i])));
-        let mut moved = [(DVec3::ZERO, DVec3::ZERO); 2];
+        let mut pace: Vec<(DVec3, DVec3)> = was
+            .iter()
+            .zip(&self.bodies)
+            .map(|(p, c)| (p.velocity, c.spin_at(p)))
+            .collect();
+        // How far each has gone and turned. One that nothing has pressed goes on as it came.
+        let came = pace.clone();
+        let mut moved = vec![(DVec3::ZERO, DVec3::ZERO); was.len()];
+        let mut inside = vec![false; was.len()];
+        // A hit only lessens what all of them have, and no gap closes with more.
+        let energy: f64 = (was.iter().zip(&self.bodies))
+            .map(|(p, c)| {
+                0.5 * c.mass * p.velocity.length_squared() + 0.5 * p.whirl.dot(c.spin_at(p))
+            })
+            .sum();
 
-        // Longer than this it is no hit: gravity would do more in it than there is to a landing.
-        let own = group.iter().find(|t| t.hit == hit).map_or(0.0, |t| t.parts);
-        let lasts = std::f64::consts::PI / (k * own).sqrt();
-        if lasts > self.step || lasts.is_nan() {
-            return Err(self.refuse(
-                "a hit lasts longer than the contact step, s; stiffer contacts or a longer step",
-                lasts,
-            ));
-        }
-        for i in first.into_iter().chain([second]) {
-            // A ball by itself is the same however it has turned.
-            let turns = self.bodies[i].spin_at(&was[i]).length() * lasts;
-            if self.bodies[i].arm > 0.0 && turns > TURN {
-                return Err(self.refuse(
-                    format!("body {i} turns too far while a hit lasts, rad; stiffer contacts"),
-                    turns,
-                ));
-            }
-        }
-
-        // What they have besides going along together, which a hit only lessens, is all there is to
-        // close a gap with.
-        let mut energy = 0.0;
-        for i in first.into_iter().chain([second]) {
-            energy += 0.5 * was[i].whirl.dot(self.bodies[i].spin_at(&was[i]));
-        }
-        let mass = |i: usize| self.bodies[i].mass;
-        energy += match first {
-            Some(i) => {
-                let (a, b) = (mass(i), mass(second));
-                0.5 * a * b / (a + b) * (was[i].velocity - was[second].velocity).length_squared()
-            }
-            None => 0.5 * mass(second) * was[second].velocity.length_squared(),
-        };
-
-        // When a place could first be there, how deep its dent is, and whether it has been pressed.
+        /// How a place stands: when it could first be there, how far they were into each other when
+        /// it came to be in the hit, whether they have met in it, and how deep its dent is.
         struct Press {
+            gives: f64,
             wakes: f64,
             fastest: f64,
+            sunk: f64,
             dent: f64,
             met: bool,
             depth: f64,
             load: f64,
             grip: DVec3,
         }
-        let mut met = 0.0;
-        let mut presses: Vec<Press> = Vec::with_capacity(group.len());
-        for t in &mut group {
-            t.spot.gap = if t.hit == hit {
-                0.0
-            } else {
-                t.spot.gap.max(0.0)
-            };
-            if t.hit == hit {
-                met = -t.came.dot(t.spot.normal);
-            }
-            let fastest = (2.0 * energy * t.parts).sqrt() * (1.0 + 1e-9);
-            presses.push(Press {
-                wakes: t.spot.gap / fastest,
+        // Two that had closed before either was in this have a hit of their own to come. What they
+        // sank by until now is not work that was done here.
+        let press = |t: &Touch, now: f64, gap: f64| {
+            let fastest = (2.0 * energy * t.parts).sqrt() * SURELY;
+            Press {
+                gives: self.surface_at(t.hit).restitution,
+                wakes: now + gap.max(0.0) / fastest,
                 fastest,
+                sunk: (-gap).max(0.0),
                 dent: 0.0,
-                met: false,
+                met: t.hit == hit,
                 depth: 0.0,
                 load: 0.0,
                 grip: DVec3::ZERO,
-            });
-        }
-        let dead = e < DEAD;
-        let still = STRUCK * met;
-        let period = |parts: f64| std::f64::consts::TAU / (k * parts).sqrt();
-        let share = if dead {
-            1.0 / FOLLOWED
-        } else {
-            (1.0 / FOLLOWED).min(e / RETURNS)
+            }
         };
-        let mut parts = own;
+        let mut group: Vec<Touch> = Vec::new();
+        let (first, second) = Clumps::sides(hit);
+        for i in first.into_iter().chain([second]) {
+            inside[i] = true;
+            group.extend(self.reached(was, i, &inside, energy));
+        }
+        let mut presses: Vec<Press> = Vec::with_capacity(group.len());
+        for t in &mut group {
+            presses.push(press(t, 0.0, t.spot.gap));
+            if t.hit == hit {
+                t.spot.gap = 0.0;
+            }
+        }
+
+        // What each body adds to how readily the places it is pressed at part, and the most two
+        // that touch have between them. No swing of the whole is quicker than that makes it.
+        let mut eases = vec![0.0; was.len()];
+        let mut ease = |t: &Touch| {
+            let n = t.spot.normal;
+            let mut one = |i: usize, arm: DVec3| {
+                let turn = arm.cross(n);
+                eases[i] += answers[i].light + turn.dot(answers[i].gives * turn);
+            };
+            let (first, second) = Clumps::sides(t.hit);
+            one(second, t.spot.arms[1]);
+            if let Some(i) = first {
+                one(i, t.spot.arms[0]);
+            }
+            eases.clone()
+        };
+        let quickest = |eases: &[f64], group: &[Touch], presses: &[Press]| {
+            let both = |t: &Touch| {
+                let (first, second) = Clumps::sides(t.hit);
+                eases[second] + first.map_or(0.0, |i| eases[i])
+            };
+            let met = group.iter().zip(presses).filter(|(_, p)| p.met);
+            met.fold((0.0, 1.0), |(parts, share), (t, p)| {
+                let back = if p.gives < DEAD { 1.0 } else { p.gives };
+                (f64::max(parts, both(t)), f64::min(share, back))
+            })
+        };
+        let mut parts = 0.0;
+        let mut share = 0.0;
+        let mut still = 0.0;
+        for t in &group {
+            if t.hit == hit {
+                still = STRUCK * -t.came.dot(t.spot.normal);
+                let now = ease(t);
+                (parts, share) = quickest(&now, &group, &presses);
+            }
+        }
         let mut time = 0.0;
         let mut on = Vec::with_capacity(group.len());
+        let mut newly = Vec::new();
         for _ in 0..FOLLOWS {
-            let dt = period(parts) * share;
-            for (m, p) in moved.iter_mut().zip(&pace) {
-                m.0 += p.0 * (0.5 * dt);
-                m.1 += p.1 * (0.5 * dt);
+            let period = std::f64::consts::TAU / (k * parts).sqrt();
+            let dt = period * (1.0 / FOLLOWED).min(share / RETURNS);
+            // Where each is half way through the part.
+            let half = |i: usize| {
+                if inside[i] {
+                    let (m, p) = (moved[i], pace[i]);
+                    (m.0 + p.0 * (0.5 * dt), m.1 + p.1 * (0.5 * dt))
+                } else {
+                    let half = time + 0.5 * dt;
+                    (came[i].0 * half, came[i].1 * half)
+                }
+            };
+            newly.clear();
+            for (n, (t, p)) in group.iter_mut().zip(&mut presses).enumerate() {
+                if p.met || time + dt < p.wakes {
+                    continue;
+                }
+                let (gap, rate) = self.clear(was, t, half, |i| pace[i]);
+                // It goes this far either side of where it is half way through the part.
+                let depth = -gap - p.sunk;
+                if depth + 0.5 * dt * rate.abs() <= 0.0 {
+                    p.wakes = time - depth / p.fastest;
+                    continue;
+                }
+                p.met = true;
+                newly.push(n);
+                // From here on by how far they go along the line they had.
+                let (by, _) = Clumps::between(t.hit, &t.spot, half);
+                t.spot.gap = -depth - by.dot(t.spot.normal);
+            }
+            for &n in &newly {
+                let t = group[n];
+                let now = ease(&t);
+                let (first, second) = Clumps::sides(t.hit);
+                for i in first.into_iter().chain([second]) {
+                    if inside[i] {
+                        continue;
+                    }
+                    inside[i] = true;
+                    moved[i] = (came[i].0 * time, came[i].1 * time);
+                    for t in self.reached(was, i, &inside, energy) {
+                        let gone = |j: usize| {
+                            if inside[j] {
+                                moved[j]
+                            } else {
+                                (came[j].0 * time, came[j].1 * time)
+                            }
+                        };
+                        let (gap, _) = self.clear(was, &t, gone, gone);
+                        presses.push(press(&t, time, gap));
+                        group.push(t);
+                    }
+                }
+                (parts, share) = quickest(&now, &group, &presses);
+            }
+            if !newly.is_empty() {
+                // One so light may have come in that this part is too long for it.
+                continue;
+            }
+            for (i, (m, p)) in moved.iter_mut().zip(&pace).enumerate() {
+                if inside[i] {
+                    m.0 += p.0 * (0.5 * dt);
+                    m.1 += p.1 * (0.5 * dt);
+                }
             }
             on.clear();
             for (n, (t, p)) in group.iter().zip(&mut presses).enumerate() {
                 let before = std::mem::take(&mut p.load);
                 let grip = std::mem::take(&mut p.grip);
-                if time + dt < p.wakes {
+                if !p.met {
                     continue;
                 }
                 let normal = t.spot.normal;
-                let (by, _) = Clumps::between(t.hit, &t.spot, |i| moved[slot(i)]);
-                let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[slot(i)]);
+                let (by, _) = Clumps::between(t.hit, &t.spot, |i| moved[i]);
+                let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[i]);
                 p.depth = -t.spot.gap - by.dot(normal);
-                // It goes this far either side of where it is half way through the part.
                 let either = 0.5 * dt * slide.dot(normal).abs();
-                if !p.met {
-                    if p.depth + either <= 0.0 {
-                        p.wakes = time - p.depth / p.fastest;
-                        continue;
-                    }
-                    p.met = true;
-                    if t.hit != hit {
-                        parts += t.parts;
-                    }
-                }
                 if p.depth > DEEP * self.smallest(t.hit) {
                     return Err(self.refuse(
                         "a hit sinks further into a contact than a tenth of the radius there, m; a \
@@ -1832,7 +1981,8 @@ impl Clumps {
                         p.depth,
                     ));
                 }
-                if dead {
+                let e = p.gives;
+                if e < DEAD {
                     if p.depth > 0.0 && p.depth >= p.dent {
                         p.dent = p.dent.max(p.depth);
                         // From what it took to hold in the last part.
@@ -1855,13 +2005,29 @@ impl Clumps {
                         on.push(n);
                     }
                 }
+                if let (true, Hit::Pair((a, k), (b, l))) = (p.load > 0.0, t.hit) {
+                    let of = |i: usize, k: usize| {
+                        moved[i].0 + moved[i].1.cross(was[i].facing * self.bodies[i].balls[k].0)
+                    };
+                    let by = of(b, l) - of(a, k);
+                    let round = (by - normal * by.dot(normal)).length() / t.spot.reach;
+                    if round > TURN {
+                        return Err(self.refuse(
+                            format!(
+                                "bodies {a} and {b} go too far round each other while a hit lasts, \
+                                 rad; stiffer contacts"
+                            ),
+                            round,
+                        ));
+                    }
+                }
             }
-            let kick = |pace: &mut [(DVec3, DVec3); 2], t: &Touch, j: DVec3| {
+            let kick = |pace: &mut [(DVec3, DVec3)], t: &Touch, j: DVec3| {
                 let mut one = |i: usize, arm: DVec3, j: DVec3| {
-                    let p = &mut pace[slot(i)];
-                    p.0 += j * answers[i].light;
-                    p.1 += answers[i].gives * arm.cross(j);
+                    pace[i].0 += j * answers[i].light;
+                    pace[i].1 += answers[i].gives * arm.cross(j);
                 };
+                let (first, second) = Clumps::sides(t.hit);
                 one(second, t.spot.arms[1], j);
                 if let Some(i) = first {
                     one(i, t.spot.arms[0], -j);
@@ -1871,13 +2037,14 @@ impl Clumps {
                 let j = group[n].spot.normal * presses[n].load + presses[n].grip;
                 kick(&mut pace, &group[n], j);
             }
-            for _ in 0..if dead { PATIENCE } else { RUBS } {
+            let holds = on.iter().any(|&n| presses[n].gives < DEAD);
+            for _ in 0..if holds { PATIENCE } else { RUBS } {
                 let mut worst: f64 = 0.0;
                 for &n in &on {
                     let (t, p) = (&group[n], &mut presses[n]);
                     let normal = t.spot.normal;
-                    if dead {
-                        let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[slot(i)]);
+                    if p.gives < DEAD {
+                        let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[i]);
                         let load =
                             (p.load - slide.dot(normal) / t.parts).clamp(0.0, k * p.depth * dt);
                         kick(&mut pace, t, normal * (load - p.load));
@@ -1885,7 +2052,7 @@ impl Clumps {
                         p.load = load;
                     }
                     if t.friction > 0.0 {
-                        let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[slot(i)]);
+                        let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[i]);
                         let flat = slide - normal * slide.dot(normal);
                         let want = p.grip - flat / t.slides;
                         let grip = want.clamp_length_max(t.friction * p.load);
@@ -1903,24 +2070,45 @@ impl Clumps {
                 group[n].load += presses[n].load;
                 group[n].grip += presses[n].grip;
             }
-            for (m, p) in moved.iter_mut().zip(&pace) {
-                m.0 += p.0 * (0.5 * dt);
-                m.1 += p.1 * (0.5 * dt);
-            }
             time += dt;
+            // Longer than this it is no hit, since gravity would do more in it than there is to a
+            // landing. A heap may go on pressing here and there for long after, and where no
+            // place does so harder than a landing would, they are lying on each other.
+            let over = time > self.step;
+            let hard = |n: &usize| {
+                let (t, p) = (&group[*n], &presses[*n]);
+                p.load / dt * (t.parts / k).sqrt() > self.slow(was, t.hit, self.step)
+            };
+            if time.is_nan() || over && on.iter().any(hard) {
+                return Err(self.refuse(
+                    "a hit lasts longer than the contact step, s so far; stiffer contacts or a \
+                     longer step",
+                    time,
+                ));
+            }
+            for (i, m) in moved.iter_mut().enumerate().filter(|(i, _)| inside[*i]) {
+                m.0 += pace[i].0 * (0.5 * dt);
+                m.1 += pace[i].1 * (0.5 * dt);
+                // A ball by itself is the same however it has turned.
+                if self.bodies[i].arm > 0.0 && m.1.length() > TURN {
+                    return Err(self.refuse(
+                        format!("body {i} turns too far while a hit lasts, rad; stiffer contacts"),
+                        m.1.length(),
+                    ));
+                }
+            }
 
             // With nothing to give back, a place presses for as long as it is still going in.
-            let presses = if dead {
-                group.iter().zip(&presses).any(|(t, p)| {
-                    let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[slot(i)]);
-                    let (by, _) = Clumps::between(t.hit, &t.spot, |i| moved[slot(i)]);
-                    let depth = -t.spot.gap - by.dot(t.spot.normal);
-                    p.met && depth >= p.dent && -slide.dot(t.spot.normal) > still
-                })
-            } else {
-                !on.is_empty()
+            let holding = |t: &Touch, p: &Press| {
+                let (slide, _) = Clumps::between(t.hit, &t.spot, |i| pace[i]);
+                let (by, _) = Clumps::between(t.hit, &t.spot, |i| moved[i]);
+                let depth = -t.spot.gap - by.dot(t.spot.normal);
+                depth >= p.dent && -slide.dot(t.spot.normal) > still
             };
-            if !presses {
+            let presses_on = on.iter().any(|&n| presses[n].gives >= DEAD)
+                || (group.iter().zip(&presses))
+                    .any(|(t, p)| p.met && p.gives < DEAD && holding(t, p));
+            if over || !presses_on {
                 // By what was given in all, so that what the one lost the other has.
                 let given = |group: &[Touch]| {
                     let mut paces = was.to_vec();
@@ -1931,13 +2119,18 @@ impl Clumps {
                     paces
                 };
                 let mut paces = given(&group);
-                if e == 1.0 && group.iter().all(|t| t.friction == 0.0) {
+                let lossless = |(t, p): (&Touch, &Press)| p.gives == 1.0 && t.friction == 0.0;
+                if group
+                    .iter()
+                    .zip(&presses)
+                    .filter(|(_, p)| p.met)
+                    .all(lossless)
+                {
                     // Nothing here makes heat, and following it in parts makes a little, or less
                     // than none. Along the impulse the work is a parabola with
                     // nothing done at the start of it, and this is the other place where none is.
                     let (mut a, mut b) = (0.0, 0.0);
-                    for i in first.into_iter().chain([second]) {
-                        let (c, p, q) = (&self.bodies[i], &was[i], &paces[i]);
+                    for ((c, p), q) in self.bodies.iter().zip(was).zip(&paces) {
                         let (dv, dl) = (q.velocity - p.velocity, q.whirl - p.whirl);
                         let way = Pace { whirl: dl, ..*p };
                         a += 0.5 * c.mass * dv.length_squared() + 0.5 * dl.dot(c.spin_at(&way));
@@ -1963,20 +2156,15 @@ impl Clumps {
         if opening >= 0.0 || opening.is_nan() {
             return Ok(0.0);
         }
-        let surface = match hit {
-            Hit::Pair(..) => self.surface,
-            Hit::Wall(_, w) => self.walls[w].surface,
-        };
+        let surface = self.surface_at(hit);
         if let Some(k) = self.stiffness {
-            let group = self.along_with(&motion.paces, hit, h, true);
-            let (paces, given) =
-                self.followed(&motion.paces, group, hit, k, surface.restitution)?;
+            let (paces, given) = self.followed(&motion.paces, hit, k)?;
             let was = std::mem::replace(&mut motion.paces, paces);
             self.book(motion, &given);
             motion.hits += 1;
             return Ok(self.lost(&was, &motion.paces));
         }
-        let group = self.along_with(&motion.paces, hit, h, false);
+        let group = self.along_with(&motion.paces, hit, h);
         if group.len() > 1 {
             let e = surface.restitution;
             let answer = self.struck_together(&motion.paces, &group, e, noise);

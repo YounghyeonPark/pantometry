@@ -106,13 +106,22 @@ protects nothing.
   the body before the second was there. Three balls 100 mm from first to last, at 1 m/s and bouncing
   with nothing lost, came up turning at 7.6 rad/s with one end 10 um above the other, where contacts
   of 1000 N/mm leave them at 0.28. With a stiffness a hit is followed from its first touch until
-  nothing presses, and whatever else of the same two comes to touch shares it. Two ends meet the
-  closed form, sums of sines between one end coming, turning or going and the next, to `5e-5` m/s,
-  with friction and without and whatever is lost, and no hit of 3944 made energy. One place that
+  nothing presses, and whatever comes to touch shares it. Two ends meet the closed form, sums of
+  sines between one end coming, turning or going and the next, to `5e-5` m/s, with friction and
+  without and whatever is lost, and no hit of some 3900 made energy. One place that
   rubs off the middle gives back `e^2` of the work it took, which is Stronge's rule and not the one
   a hit in no time keeps to, so there the two differ. What lies or slides is as it was, and without
-  a stiffness everything is. A hit that would outlast the contact step, or sink or turn a body too
-  far to be one, is refused by name.
+  a stiffness everything is. A hit that would outlast the contact step, or sink, turn a body or take
+  two round each other too far to be one, is refused by name.
+
+  A hit goes on from body to body. Taken a pair at a time, a ball coming down at 1 m/s midway on two
+  that lie side by side went off at 0.22 m/s to one side, and to which was by the order they were
+  written in; it now comes straight back at the closed form's 0.2. A ball dropped on another that
+  lies on the floor, with nothing given back, is one hit where it was 2140. Three alike in a row and
+  touching no longer send off only the last: with one stiffness they go at -0.13, 0.15 and 0.98 of
+  the first one's speed, which is what the closed form has, and rows of up to six keep to theirs to
+  `1e-5` m/s. A tenth of a second of a ball dropped on a pyramid of thirty took 2.3 s to run and
+  takes 0.23, since the blow is one hit and not hundreds.
 - **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
   instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
   of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at

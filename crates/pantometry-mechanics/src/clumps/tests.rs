@@ -719,7 +719,7 @@ fn ends_land_together_only_if_both_are_there() {
         .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -1.0));
         let land =
             Clumps::new("land", &[rod], down(), surface, Time::ms(1.0)).with_wall(floor(surface));
-        let found = land.along_with(&land.now.paces, Hit::Wall((0, 0), 0), 1e-3, false);
+        let found = land.along_with(&land.now.paces, Hit::Wall((0, 0), 0), 1e-3);
         assert_eq!(found.len() == 2, together, "{up:e} m up");
     }
 }
@@ -848,7 +848,7 @@ fn no_hit_in_several_places_gives_energy_back() {
             land = land.with_wall(floor(surface));
         }
         let was = &land.now.paces.clone();
-        let group = land.along_with(was, hit, 1e-3, false);
+        let group = land.along_with(was, hit, 1e-3);
         assert_eq!(group.len(), feet, "landing {k}");
         let met = group.iter().map(|t| -t.came.z).fold(0.0, f64::max);
         if met < 1e-2 || -group[0].came.z < 1e-2 {
@@ -1520,11 +1520,11 @@ fn a_ball_far_along_a_floor_still_reaches_it() {
 }
 
 /// Two places on springs: how fast each goes out once neither is pressed. `answers[i][j]` is how a
-/// push on `j` parts `i`, `e` the restitution, `up` how much higher the second is and `v` how fast
+/// push on `j` parts `i`, `e` the restitution at each, `up` how much higher the second is and `v` how fast
 /// each comes in. A place is off, going in on `k`, or coming out on `k / e^2` from its dent, and
 /// between one change and the next the motion is a sum of sines; when a change comes is found by
 /// halving.
-fn on_springs(answers: [[f64; 2]; 2], k: f64, e: f64, up: f64, v: [f64; 2]) -> [f64; 2] {
+fn on_springs(answers: [[f64; 2]; 2], k: f64, e: [f64; 2], up: f64, v: [f64; 2]) -> [f64; 2] {
     #[derive(Clone, Copy, PartialEq)]
     enum Is {
         Off,
@@ -1534,10 +1534,10 @@ fn on_springs(answers: [[f64; 2]; 2], k: f64, e: f64, up: f64, v: [f64; 2]) -> [
     let (mut y, mut u) = ([0.0, -up], v);
     let (mut is, mut dent) = ([Is::In, Is::Off], [0.0, 0.0]);
     loop {
-        let hard = is.map(|s| match s {
+        let hard = [0, 1].map(|i| match is[i] {
             Is::Off => 0.0,
             Is::In => k,
-            Is::Out => k / (e * e),
+            Is::Out => k / (e[i] * e[i]),
         });
         // `z'' = -M z` for how far each spring is squeezed, each of the two swings by itself.
         let from = [0, 1].map(|i| if is[i] == Is::Out { dent[i] } else { 0.0 });
@@ -1605,7 +1605,7 @@ fn on_springs(answers: [[f64; 2]; 2], k: f64, e: f64, up: f64, v: [f64; 2]) -> [
         (y, u) = at(late);
         for i in 0..2 {
             if is[i] == Is::In && then[i] == Is::Out {
-                dent[i] = y[i] * (1.0 - e * e);
+                dent[i] = y[i] * (1.0 - e[i] * e[i]);
             }
         }
         is = then;
@@ -1633,7 +1633,7 @@ fn giving(bodies: &[Clump], surface: Surface, k: f64) -> Clumps {
         bodies,
         AccelerationVec::ZERO,
         surface,
-        Time::ms(1.0),
+        Time::ms(2.0),
     )
     .with_wall(floor(surface))
     .with_contact_stiffness(Stiffness::from_si(k))
@@ -1642,11 +1642,8 @@ fn giving(bodies: &[Clump], surface: Surface, k: f64) -> Clumps {
 /// How a hit of the first ball on the floor leaves the bodies, and the contacts of it.
 fn first_hit(land: &Clumps) -> super::Landed {
     let (was, hit) = (&land.now.paces, Hit::Wall((0, 0), 0));
-    let group = land.along_with(was, hit, 1e-3, true);
-    let e = land.walls[0].surface.restitution;
     let k = land.stiffness.unwrap();
-    land.followed(was, group, hit, k, e)
-        .unwrap_or_else(|w| panic!("{w}"))
+    land.followed(was, hit, k).unwrap_or_else(|w| panic!("{w}"))
 }
 
 /// Following a swing in parts of `T / 400` puts its phase out by `(2 pi / 400)^2 / 24` of the `pi`
@@ -1689,7 +1686,7 @@ fn an_end_that_comes_late_shares_what_is_left_of_the_hit() {
                         .0
                 };
                 let v = [0, 1].map(|n| -slides(&was[0], n).z);
-                let want = on_springs(answers, k, e, higher, v);
+                let want = on_springs(answers, k, [e; 2], higher, v);
                 let (now, given) = first_hit(&land);
                 if (e, mu) == (1.0, 0.0) {
                     // Nothing takes any energy, to rounding however closely the hit is followed.
@@ -1711,7 +1708,7 @@ fn an_end_that_comes_late_shares_what_is_left_of_the_hit() {
                         want
                     );
                 }
-                shared += usize::from(given[2].load > 0.0);
+                shared += usize::from(given.iter().any(|t| t.hit == hits[1] && t.load > 0.0));
             }
         }
         assert!((10..20).contains(&shared), "{shared} shared");
@@ -1759,12 +1756,11 @@ fn a_turning_bar_is_caught_at_both_ends() {
             &land.now.paces,
             [Hit::Pair((0, 0), (1, 0)), Hit::Pair((0, 1), (1, 2))],
         );
-        let group = land.along_with(was, hits[0], 1e-3, true);
-        let (now, _) = land.followed(was, group, hits[0], k, e).unwrap();
+        let (now, _) = land.followed(was, hits[0], k).unwrap();
         // The second pushes down, on the far side: it turns the bar the same way.
         let turns = l * l / land.bodies[1].inertia().y_axis.y;
         let (own, other) = (10.0 + turns, turns - 10.0);
-        let want = on_springs([[own, other], [other, own]], k, e, up, [1.0, 1.0]);
+        let want = on_springs([[own, other], [other, own]], k, [e; 2], up, [1.0, 1.0]);
         for (hit, want) in hits.iter().zip(want) {
             let spot = land.spot(was, *hit);
             let after = land.rate(&now, *hit, &spot).0.dot(spot.normal);
@@ -1784,8 +1780,10 @@ fn a_bar_that_gives_nothing_back_stops_at_both_ends() {
     for higher in [0.0, 1e-6, 1e-5, 5e-5, 1e-4, 2e-4] {
         let land = giving(&[uneven(higher)], surface, 1e6);
         let (now, given) = first_hit(&land);
-        assert!(given[0].load > 0.0 && given[2].load > 0.0, "{higher:e} m");
-        for t in [&given[0], &given[2]] {
+        for ball in [0, 2] {
+            let there = |t: &&super::Touch| t.hit == Hit::Wall((0, ball), 0);
+            let t = given.iter().find(there).unwrap();
+            assert!(t.load > 0.0, "{higher:e} m");
             let after = land.rate(&now, t.hit, &t.spot).0.z;
             assert!(after.abs() < 2.0 * STRUCK, "{higher:e} m: {after:e}");
         }
@@ -2022,7 +2020,7 @@ fn no_hit_that_gives_gives_energy_back() {
     let mut worst = f64::MAX;
     // By how many feet, by a wall or a body, and by whether nothing, some or all is given back.
     let mut hits = [[[0; 3]; 2]; 5];
-    let mut shared = 0;
+    let (mut shared, mut round) = (0, 0);
     for n in 0..4_000u64 {
         let mut rng = Rng::for_index(61, n);
         let two = n % 2 == 1;
@@ -2063,15 +2061,20 @@ fn no_hit_that_gives_gives_energy_back() {
             land = land.with_wall(floor(surface));
         }
         let was = &land.now.paces;
-        let group = land.along_with(was, hit, 1e-3, true);
-        let first = group.iter().find(|t| t.hit == hit).unwrap();
-        if -first.came.dot(first.spot.normal) < 1e-2 {
+        let spot = land.spot(was, hit);
+        if -land.rate(was, hit, &spot).0.dot(spot.normal) < 1e-2 {
             continue;
         }
         hits[feet - 1][usize::from(two)][kind] += 1;
-        let (now, given) = land
-            .followed(was, group, hit, 1e7, e)
-            .unwrap_or_else(|w| panic!("hit {n} with e {e}, mu {mu}: {w}"));
+        let (now, given) = match land.followed(was, hit, 1e7) {
+            Ok(landed) => landed,
+            // The fast and light may go round what they meet, and are told so.
+            Err(w) if w.to_string().contains("too far round") => {
+                round += 1;
+                continue;
+            }
+            Err(w) => panic!("hit {n} with e {e}, mu {mu}: {w}"),
+        };
         shared += usize::from(given.iter().filter(|t| t.load > 0.0).count() > 1);
         let scale: f64 = (land.bodies.iter().zip(was))
             .map(|(c, p)| c.mass * p.velocity.length_squared() + p.whirl.dot(c.spin_at(p)))
@@ -2106,6 +2109,7 @@ fn no_hit_that_gives_gives_energy_back() {
     println!("{hits:?}, {shared} of them shared; the least any lost was {worst:e}");
     let every = hits.iter().flatten().flatten();
     assert!(every.clone().all(|n| *n > 60) && shared > 1_500, "{hits:?}");
+    assert!(round < 40, "{round} refused");
     // Friction too slight to feel makes a little of what the parts leave out, and no more.
     assert!(worst > -1e-8, "{worst:e}");
 }
@@ -2135,9 +2139,558 @@ fn a_block_that_gives_lies_down_nearly_flat() {
     assert_eq!(drop.clump(0), end);
 }
 
+/// Balls of 0.1 kg and 10 mm, by where they are and how they go, across and up.
+fn balls(of: &[[f64; 4]]) -> Vec<Clump> {
+    of.iter()
+        .map(|[x, z, across, up]| {
+            Clump::new(&[ball(0.1, 0.01, DVec3::new(*x, 0.0, *z))])
+                .with_velocity(VelocityVec::m_per_s(*across, 0.0, *up))
+        })
+        .collect()
+}
+
+/// One ball onto two that lie side by side, at once and midway: it comes straight back and they go
+/// alike, by `J = (1 + e) m v c / (1 + 2 c^2)` along each line, with `c` the cosine of 30 degrees. Which
+/// of the two was written first is nothing to it.
+#[test]
+fn one_onto_two_at_once_goes_neither_way() {
+    let up = 0.02 * 0.75f64.sqrt();
+    for e in [1.0, 0.8, 0.3, 0.0] {
+        for (left, right) in [(1, 2), (2, 1)] {
+            let mut set = [[0.0, up, 0.0, -1.0], [0.0; 4], [0.0; 4]];
+            set[left][0] = -0.01;
+            set[right][0] = 0.01;
+            let surface = Surface::new(e, 0.0);
+            let none = AccelerationVec::ZERO;
+            let land = Clumps::new("three", &balls(&set), none, surface, Time::ms(1.0))
+                .with_contact_stiffness(Stiffness::from_si(1e6));
+            let (now, _) = land
+                .followed(&land.now.paces, Hit::Pair((0, 0), (1, 0)), 1e6)
+                .unwrap();
+            let c = 0.75f64.sqrt();
+            let j = (1.0 + e) * c / (1.0 + 2.0 * c * c);
+            let close = if e == 0.0 {
+                STRUCK
+            } else {
+                PHASE + turning_round(e)
+            };
+            let want = [
+                DVec3::Z * (2.0 * j * c - 1.0),
+                DVec3::new(-0.5, 0.0, -c) * j,
+                DVec3::new(0.5, 0.0, -c) * j,
+            ];
+            for (i, want) in [0, left, right].into_iter().zip(want) {
+                let out = (now[i].velocity - want).length();
+                assert!(out < close, "e {e}, body {i}: out by {out:e} from {want}");
+            }
+            let aside = now[0].velocity.x.abs();
+            // The place it is found at has its gap from the start, and the other where they met half
+            // a part later, by when they have gone 2 um across the line they had: 1e-10 m further
+            // apart, of the 200 um they sink by.
+            let most = if e == 0.0 { STRUCK } else { 1e-6 };
+            assert!(aside < most, "e {e}: {aside:e} m/s to one side");
+        }
+    }
+}
+
+/// A blow goes on through what is touched to what that touches, a ball or the floor, whatever is
+/// between them, and by as much as the closed form for two places has it. Far enough apart it is
+/// one hit and then another.
+#[test]
+fn a_blow_goes_on_through_what_it_strikes() {
+    let k = 1e7;
+    let mut furthest: f64 = 0.0;
+    // The floor need not give back what the balls do.
+    for (e, other) in [(1.0, 1.0), (0.8, 0.8), (0.4, 0.4), (1.0, 0.3), (0.3, 1.0)] {
+        for gap in [0.0, 1e-6, 1e-5, 3e-5, 1e-4, 1e-3] {
+            let surface = Surface::new(e, 0.0);
+            let row = balls(&[
+                [0.0, 0.0, 1.0, 0.0],
+                [0.02, 0.0, 0.0, 0.0],
+                [0.04 + gap, 0.0, 0.0, 0.0],
+            ]);
+            let none = AccelerationVec::ZERO;
+            let row = Clumps::new("row", &row, none, surface, Time::ms(1.0))
+                .with_contact_stiffness(Stiffness::from_si(k));
+            let on = balls(&[[0.0, 0.03 + gap, 0.0, -1.0], [0.0, 0.01 + gap, 0.0, 0.0]]);
+            let on = Clumps::new("on", &on, none, surface, Time::ms(2.0))
+                .with_wall(floor(Surface::new(other, 0.0)))
+                .with_contact_stiffness(Stiffness::from_si(k));
+            let struck = Hit::Pair((0, 0), (1, 0));
+            for (land, other, own, at_other) in [
+                (&row, Hit::Pair((1, 0), (2, 0)), 20.0, e),
+                (&on, Hit::Wall((1, 0), 0), 10.0, other),
+            ] {
+                let was = &land.now.paces;
+                let (now, given) = land.followed(was, struck, k).unwrap();
+                let after = [struck, other].map(|h| {
+                    let spot = land.spot(was, h);
+                    land.rate(&now, h, &spot).0.dot(spot.normal)
+                });
+                let passed = given.iter().any(|t| t.hit == other && t.load > 0.0);
+                // The one struck goes `v / 2` for the 0.22 ms of a hit with all of it given back.
+                assert!(passed || gap > 3e-5, "{gap:e} m");
+                assert!(!passed || gap < 1e-3, "{gap:e} m");
+                // What a push at the one does at the other, and at itself, per kilogram.
+                let answers = [[20.0, -10.0], [-10.0, own]];
+                let want = on_springs(answers, k, [e, at_other], gap, [1.0, 0.0]);
+                for (after, want) in after.iter().zip(want) {
+                    let out = (after - want).abs();
+                    furthest = furthest.max(out);
+                    assert!(
+                        out < 2.0 * (PHASE + turning_round(e.min(at_other))),
+                        "{} at e {e} and {gap:e} m: {after}, not {want}",
+                        land.name
+                    );
+                }
+            }
+        }
+    }
+    println!("out by {furthest:e} m/s at the most");
+}
+
+/// Balls of 0.1 kg in a row on springs, each `gaps` from the next, the first coming at 1 m/s and
+/// nothing lost: how each goes once nothing presses. A run of `n` that press is a free chain, whose
+/// ways to swing are `cos(p pi (i + 1/2) / n)` at `2 sqrt(k / m) sin(p pi / 2 n)`, and when a place
+/// closes or opens is found by halving.
+fn a_row_on_springs(gaps: &[f64], k: f64) -> Vec<f64> {
+    let n = gaps.len() + 1;
+    // By how far each has gone and all the gaps before it, two press by the difference.
+    let mut y: Vec<f64> = (0..n).map(|i| gaps[..i].iter().sum()).collect();
+    let mut v = vec![0.0; n];
+    v[0] = 1.0;
+    let mut on = vec![false; n - 1];
+    on[0] = true;
+    let root = (k / 0.1f64).sqrt();
+    let after = |y: &[f64], v: &[f64], on: &[bool], t: f64| {
+        let (mut now, mut going) = (vec![0.0; n], vec![0.0; n]);
+        let mut from = 0;
+        while from < n {
+            let long = 1 + on[from..].iter().take_while(|o| **o).count();
+            for p in 0..long {
+                let way = |i: usize| {
+                    (p as f64 * std::f64::consts::PI * (i as f64 + 0.5) / long as f64).cos()
+                };
+                let size = if p == 0 { 1.0 } else { 0.5 } * long as f64;
+                let part = |x: &[f64]| (0..long).map(|i| way(i) * x[from + i]).sum::<f64>() / size;
+                let (at, u) = (part(y), part(v));
+                let w = 2.0 * root * (0.5 * p as f64 * std::f64::consts::PI / long as f64).sin();
+                let (c, s, d) = if p == 0 {
+                    (1.0, t, 0.0)
+                } else {
+                    ((w * t).cos(), (w * t).sin() / w, -w * (w * t).sin())
+                };
+                for i in 0..long {
+                    now[from + i] += way(i) * (at * c + u * s);
+                    going[from + i] += way(i) * (at * d + u * c);
+                }
+            }
+            from += long;
+        }
+        (now, going)
+    };
+    while on.iter().any(|o| *o) {
+        // One that has only now closed or opened is on the side it is going to.
+        let then = |t: f64| -> Vec<bool> {
+            let (y, _) = after(&y, &v, &on, t);
+            (0..n - 1).map(|i| y[i] > y[i + 1]).collect()
+        };
+        let look = 1e-3 / root;
+        let mut late = look;
+        while then(late) == on {
+            late += look;
+        }
+        let mut soon = late - look;
+        for _ in 0..80 {
+            let middle = 0.5 * (soon + late);
+            if then(middle) == on {
+                soon = middle;
+            } else {
+                late = middle;
+            }
+        }
+        let next = then(late);
+        (y, v) = after(&y, &v, &on, late);
+        on = next;
+    }
+    v
+}
+
+/// Down a row of up to six the blow comes to balls that nothing in the hit had touched, and takes
+/// them in.
+#[test]
+fn a_blow_goes_down_a_row() {
+    let k = 1e7;
+    let surface = Surface::new(1.0, 0.0);
+    let three = a_row_on_springs(&[0.0, 0.0], k);
+    let want = [-0.1303, 0.1502, 0.9800];
+    assert!(
+        three.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4),
+        "{three:?}"
+    );
+    let mut furthest: f64 = 0.0;
+    for gaps in [
+        &[0.0, 0.0, 0.0][..],
+        &[0.0, 0.0, 0.0, 0.0, 0.0],
+        &[0.0, 1e-5, 2e-5],
+        &[0.0, 3e-5, 0.0, 1e-5],
+        &[0.0, 0.0, 5e-5, 0.0],
+    ] {
+        let mut x = 0.0;
+        let mut set = vec![[0.0, 0.0, 1.0, 0.0]];
+        for gap in gaps {
+            x += 0.02 + gap;
+            set.push([x, 0.0, 0.0, 0.0]);
+        }
+        let none = AccelerationVec::ZERO;
+        let row = Clumps::new("row", &balls(&set), none, surface, Time::ms(2.0))
+            .with_contact_stiffness(Stiffness::from_si(k));
+        let was = &row.now.paces;
+        let (now, given) = row.followed(was, Hit::Pair((0, 0), (1, 0)), k).unwrap();
+        let last = Hit::Pair((gaps.len() - 1, 0), (gaps.len(), 0));
+        assert!(
+            given.iter().any(|t| t.hit == last && t.load > 0.0),
+            "{gaps:?}"
+        );
+        for (i, (p, want)) in now.iter().zip(a_row_on_springs(gaps, k)).enumerate() {
+            let out = (p.velocity.x - want).abs();
+            furthest = furthest.max(out);
+            // A phase for each that hands it on.
+            let close = gaps.len() as f64 * PHASE;
+            assert!(
+                out < close,
+                "{gaps:?}, ball {i}: {} not {want}",
+                p.velocity.x
+            );
+        }
+    }
+    println!("out by {furthest:e} m/s at the most down a row");
+}
+
+/// Going by is not touching. One ball lands while another goes by it at 10 m/s, 20 um clear at the
+/// nearest, though it comes nearer than nothing along the line there was between them. Where that
+/// line has turned by more than a tenth of a radian and they do touch, it is refused.
+#[test]
+fn one_that_goes_by_is_not_struck() {
+    let surface = Surface::new(1.0, 0.0);
+    let pass = |clear: f64, behind: f64, k: f64| {
+        let still = Clump::new(&[ball(0.1, 0.01, DVec3::Z * 0.01)])
+            .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -1.0));
+        let by = Clump::new(&[ball(0.1, 0.01, DVec3::new(0.02 + clear, -behind, 0.01))])
+            .with_velocity(VelocityVec::m_per_s(0.0, 10.0, 0.0));
+        let none = AccelerationVec::ZERO;
+        let land = Clumps::new("by", &[still, by], none, surface, Time::ms(2.0))
+            .with_wall(floor(surface))
+            .with_contact_stiffness(Stiffness::from_si(k));
+        land.followed(&land.now.paces, Hit::Wall((0, 0), 0), k)
+            .map(|(now, _)| now[1].velocity - DVec3::Y * 10.0)
+            .map_err(|w| w.to_string())
+    };
+    for behind in [1e-3, 2e-3, 3e-3] {
+        for k in [1e6, 1e7] {
+            assert_eq!(
+                pass(2e-5, behind, k),
+                Ok(DVec3::ZERO),
+                "{behind} m, {k:e} N/m"
+            );
+        }
+    }
+    let grazed = pass(-1e-5, 3e-4, 1e8).unwrap();
+    assert!(grazed.x > 1e-3, "{grazed}");
+    let why = pass(-1e-5, 2.5e-3, 1e6).unwrap_err();
+    assert!(why.contains("too far round each other"), "{why}");
+}
+
+/// One a third of a million times lighter, just ahead of a ball that is stopping on another: it is
+/// struck by what to it is a wall coming at 1 m/s, and goes at twice that along the line between.
+#[test]
+fn a_mote_is_struck_as_by_a_wall() {
+    let surface = Surface::new(1.0, 0.0);
+    let line = DVec3::new(1.0, 0.0, 1.0).normalize();
+    for gap in [0.0, 1e-6, 2e-6] {
+        let of = |m: f64, r: f64, at: DVec3, v: f64| {
+            Clump::new(&[ball(m, r, at)]).with_velocity(VelocityVec::m_per_s(v, 0.0, 0.0))
+        };
+        let set = [
+            of(1.0, 0.03, DVec3::ZERO, 1.0),
+            of(1.0, 0.03, DVec3::X * 0.06, 0.0),
+            of(3e-6, 0.001, line * (0.031 + gap), 0.0),
+        ];
+        let none = AccelerationVec::ZERO;
+        let land = Clumps::new("mote", &set, none, surface, Time::ms(2.0))
+            .with_contact_stiffness(Stiffness::from_si(1e8));
+        let (now, _) = land
+            .followed(&land.now.paces, Hit::Pair((0, 0), (1, 0)), 1e8)
+            .unwrap();
+        let out = (now[2].velocity - line * 2f64.sqrt()).length();
+        // The ball has lost `(w t)^2 / 4` of its speed by when it has come up and pushed, with `w`
+        // of 14 142 per second and `t` of 3.4 us at the furthest, and the mote a phase.
+        assert!(
+            out < 1.42 * (6e-4 + PHASE),
+            "{gap:e} m: {}",
+            now[2].velocity
+        );
+    }
+}
+
+/// A ball into a corner, of the floor and of another ball: neither push does anything along the
+/// other, so each gives back by its own restitution.
+#[test]
+fn each_place_of_a_hit_gives_back_its_own_part() {
+    for (pair, wall) in [
+        (0.9, 0.2),
+        (0.2, 0.9),
+        (0.9, 0.05),
+        (0.05, 0.9),
+        (0.011, 0.9),
+        (0.02, 0.9),
+        (1.0, 0.0),
+    ] {
+        let set = balls(&[[0.0, 0.01, -1.0, -1.0], [-0.02, 0.01, 0.0, 0.0]]);
+        let none = AccelerationVec::ZERO;
+        let land = Clumps::new("corner", &set, none, Surface::new(pair, 0.0), Time::ms(2.0))
+            .with_wall(floor(Surface::new(wall, 0.0)))
+            .with_contact_stiffness(Stiffness::from_si(1e6));
+        // Parts short enough for the one that gives back least, or what a stop is found to.
+        let least = pair.min(wall);
+        let close = if least == 0.0 {
+            STRUCK
+        } else {
+            PHASE + turning_round(least)
+        };
+        for hit in [Hit::Pair((0, 0), (1, 0)), Hit::Wall((0, 0), 0)] {
+            let (now, _) = land.followed(&land.now.paces, hit, 1e6).unwrap();
+            let want = [
+                DVec3::new(-0.5 * (1.0 - pair), 0.0, wall),
+                DVec3::new(-0.5 * (1.0 + pair), 0.0, 0.0),
+            ];
+            for (p, want) in now.iter().zip(want) {
+                let out = (p.velocity - want).length();
+                assert!(out < close, "{pair} and {wall}: {} not {want}", p.velocity);
+            }
+        }
+    }
+}
+
+/// The last two of a row meet as the first two do. By the time the blow comes down the row to them
+/// they have sunk into each other, which nobody has done the work of, and none is to come of it.
+#[test]
+fn two_that_met_outside_a_hit_bring_no_energy_into_it() {
+    // Friction too slight to feel, so that what the parts leave out is not mended at the end.
+    let surface = Surface::new(1.0, 1e-13);
+    for gap in [1e-6, 1e-5, 3e-5] {
+        let set = balls(&[
+            [0.0, 0.0, 1.0, 0.0],
+            [0.02, 0.0, 0.0, 0.0],
+            [0.04 + gap, 0.0, 0.0, 0.0],
+            [0.06 + gap, 0.0, -1.0, 0.0],
+        ]);
+        let none = AccelerationVec::ZERO;
+        let row = Clumps::new("row", &set, none, surface, Time::ms(2.0))
+            .with_contact_stiffness(Stiffness::from_si(1e7));
+        let was = &row.now.paces;
+        let (now, given) = row.followed(was, Hit::Pair((0, 0), (1, 0)), 1e7).unwrap();
+        assert!(
+            given.iter().filter(|t| t.load > 0.0).count() == 3,
+            "{gap:e}"
+        );
+        let lost = row.lost(was, &now);
+        // The first of them carries half of what the two sank by, and following a swing in parts
+        // of `T / 400` is out by the square of `2 pi / 400` of what is in it.
+        assert!(lost.abs() < 0.1 * 2.5e-4, "{gap:e} m: {lost:e} J of 0.1");
+    }
+}
+
+/// Nothing given back, onto a ball that lies on the floor: one hit, and both lie still. Taken a pair
+/// at a time the two pass it to and fro two hundred thousand times and the step is refused.
+#[test]
+fn a_ball_dropped_dead_on_one_that_lies_stops() {
+    let surface = Surface::new(0.0, 0.0);
+    let mut land = giving(
+        &balls(&[[0.0, 0.031, 0.0, -1.0], [0.0, 0.01, 0.0, 0.0]]),
+        surface,
+        1e6,
+    );
+    run(&mut land, 0.01, 1);
+    assert!(land.hits() <= 3, "{} hits", land.hits());
+    for i in 0..2 {
+        let v = land.clump(i).velocity().to_si().length();
+        assert!(v < 2.0 * STRUCK, "body {i} at {v:e} m/s");
+    }
+}
+
+/// Bodies of one to three balls thrown together about one of them, many touching at once: every
+/// hit ends, none makes energy past what following it in parts is out by, what one loses the others have, and written in another order they
+/// go the same way.
+#[test]
+fn whatever_meets_in_a_heap_keeps_its_books() {
+    let (mut most, mut late, mut round) = (0, 0, 0);
+    let (mut kept, mut turned_about) = (0.0f64, 0.0f64);
+    let mut least = f64::MAX;
+    for n in 0..600u64 {
+        let mut rng = Rng::for_index(67, n);
+        let count = 3 + (n % 5) as usize;
+        let kind = n / 5 % 3;
+        // With all of it given back and friction too slight to feel, nothing is mended at the end.
+        let (e, mu) = match kind {
+            0 => (1.0, 1e-13),
+            1 => (rng.range(0.1, 1.0), 0.0),
+            _ => (rng.range(0.0, 1.0), rng.range(0.0, 1.0)),
+        };
+        let mut set: Vec<Clump> = Vec::new();
+        let mut dirs: Vec<DVec3> = Vec::new();
+        while set.len() < count {
+            let mut any =
+                |s: f64| DVec3::new(rng.unit(), rng.unit(), rng.unit()) * 2.0 * s - DVec3::splat(s);
+            if set.is_empty() {
+                let middle = ball(0.1, 0.01, DVec3::ZERO);
+                set.push(Clump::new(&[middle]).with_velocity(VelocityVec::from_si(any(1.0))));
+                continue;
+            }
+            let way = any(1.0).normalize();
+            if dirs.iter().any(|d| d.dot(way) > 0.4) {
+                continue;
+            }
+            let (go, spin) = (any(1.0) - way, any(5.0));
+            // The ones that come late, and find others already pressing.
+            let off = 0.02
+                + if rng.unit() < 0.5 {
+                    0.0
+                } else {
+                    1e-4 * rng.unit()
+                };
+            let m = rng.range(0.03, 0.3);
+            let mut of = vec![ball(m, 0.01, way * off)];
+            if rng.unit() < 0.5 {
+                of.push(ball(m, 0.01, way * (off + 0.015)));
+            }
+            set.push(
+                Clump::new(&of)
+                    .with_velocity(VelocityVec::from_si(go))
+                    .with_spin(spin),
+            );
+            dirs.push(way);
+        }
+        let heap = |set: &[Clump]| {
+            let none = AccelerationVec::ZERO;
+            Clumps::new("heap", set, none, Surface::new(e, mu), Time::ms(2.0))
+                .with_contact_stiffness(Stiffness::from_si(1e7))
+        };
+        let land = heap(&set);
+        let was = &land.now.paces;
+        let hit = Hit::Pair((0, 0), (1, 0));
+        let spot = land.spot(was, hit);
+        if land.rate(was, hit, &spot).0.dot(spot.normal) > -1e-2 {
+            continue;
+        }
+        let (now, given) = match land.followed(was, hit, 1e7) {
+            Ok(landed) => landed,
+            Err(w) if w.to_string().contains("too far round") => {
+                round += 1;
+                continue;
+            }
+            Err(w) => panic!("heap {n} with e {e}, mu {mu}: {w}"),
+        };
+        let pressed = given.iter().filter(|t| t.load > 0.0).count();
+        most = most.max(pressed);
+        late += usize::from(pressed > 1);
+        let scale: f64 = (land.bodies.iter().zip(was))
+            .map(|(c, p)| c.mass * p.velocity.length_squared() + p.whirl.dot(c.spin_at(p)))
+            .sum();
+        let lost = land.lost(was, &now) / (0.5 * scale);
+        least = least.min(lost);
+        if kind == 0 {
+            kept = kept.max(lost.abs());
+        }
+        let all = |paces: &[super::Pace]| {
+            (land.bodies.iter().zip(paces)).fold((DVec3::ZERO, DVec3::ZERO), |(p, l), (c, q)| {
+                let push = q.velocity * c.mass;
+                (p + push, l + q.at.cross(push) + q.whirl)
+            })
+        };
+        let ((p, l), (q, m)) = (all(was), all(&now));
+        assert!((q - p).length() < 1e-12, "heap {n}: {}", q - p);
+        assert!((m - l).length() < 1e-12, "heap {n}: {}", m - l);
+        // The other way round, with the same hit first.
+        if kind < 2 {
+            set.reverse();
+            let back = heap(&set);
+            let hit = Hit::Pair((count - 2, 0), (count - 1, 0));
+            let (then, _) = back.followed(&back.now.paces, hit, 1e7).unwrap();
+            for (p, q) in now.iter().zip(then.iter().rev()) {
+                turned_about = turned_about.max((p.velocity - q.velocity).length());
+            }
+        }
+    }
+    println!(
+        "{late} hits shared, {most} places in one; energy kept to {kept:e}, the least lost {least:e}, \
+         and {turned_about:e} m/s by the order"
+    );
+    println!("{round} refused");
+    assert!(late > 150 && most >= 4, "{late} shared, {most} in one");
+    assert!(round < 30, "{round} refused");
+    // The square of `2 pi / 400`, which is what following a swing in parts is out by at the most.
+    assert!(kept < 2.5e-4 && least > -2.5e-4, "{kept:e} and {least:e}");
+    assert!(turned_about < 1e-9, "{turned_about:e}");
+}
+
+/// A ball dropped on the top of a pyramid of fourteen, which lies in a box and rubs: it comes straight
+/// back, all of them end lying where they lay, and the books are in order. Some of these hits are
+/// still pressing here and there when the contact step is out, but no harder than a landing.
+#[test]
+fn a_ball_dropped_on_a_pyramid_comes_straight_back() {
+    let r = 0.01;
+    let mut set = Vec::new();
+    for layer in 0..3 {
+        let up = r + layer as f64 * r * 2f64.sqrt();
+        let place = |i: i32| (2 * i - (2 - layer)) as f64 * r;
+        for i in 0..3 - layer {
+            for j in 0..3 - layer {
+                let at = DVec3::new(place(i), place(j), up);
+                set.push(Clump::new(&[ball(0.0327, r, at)]));
+            }
+        }
+    }
+    let top = DVec3::Z * (r + 2.0 * r * 2f64.sqrt() + 0.021);
+    let dropped = Clump::new(&[ball(0.0327, r, top)]);
+    set.push(dropped.with_velocity(VelocityVec::m_per_s(0.0, 0.0, -1.0)));
+    let surface = Surface::new(0.5, 0.3);
+    let on = |k: f64| {
+        let mut pile = Clumps::new("pile", &set, down(), surface, Time::ms(1.0))
+            .with_wall(floor(surface))
+            .with_contact_stiffness(Stiffness::from_si(k));
+        for side in [DVec3::X, -DVec3::X, DVec3::Y, -DVec3::Y] {
+            pile = pile.with_wall(plane(side, -0.03, surface));
+        }
+        pile
+    };
+    let (mut pile, mut stiffer) = (on(1e8), on(1e9));
+    run(&mut pile, 0.003, 3);
+    let back = pile.clump(14).velocity().to_si();
+    // As fast on contacts ten times as stiff, which is as far as a hit has to do with how stiff.
+    run(&mut stiffer, 0.003, 3);
+    let same = stiffer.clump(14).velocity().to_si();
+    println!("{back} and {same}");
+    assert!(
+        back.z > 0.05 && (back.z - same.z).abs() < 1e-3,
+        "{back} and {same}"
+    );
+    assert!(back.truncate().length() < 1e-6, "{back}");
+    run(&mut pile, 0.2, 200);
+    for (i, was) in set.iter().enumerate().take(14) {
+        let now = pile.clump(i);
+        let gone = (now.position().to_si() - was.position().to_si()).length();
+        let speed = now.velocity().to_si().length();
+        assert!(
+            gone < 1e-4 && speed < 1e-3,
+            "{i}: {gone:e} m, {speed:e} m/s"
+        );
+    }
+}
+
 /// What is not a stiffness is refused by name, and so is a hit the bodies would not stay where they
 /// are for: sinking too far, which for a ball is `v sqrt(m / k)`, lasting past the contact step,
-/// which is `pi sqrt(m / k)`, or turning.
+/// which with all of it given back is `pi sqrt(m / k)`, or turning.
 #[test]
 fn a_contact_too_soft_to_be_a_hit_is_refused() {
     let one = |k: f64, e: f64, v: f64, step: f64| {
@@ -2165,10 +2718,26 @@ fn a_contact_too_soft_to_be_a_hit_is_refused() {
         let why = land(24_500.0, e, 1.0, 10.0).unwrap_err();
         assert!(why.contains("sinks further"), "{why}");
     }
-    // A millisecond is `pi sqrt(0.1 / k)` at 987 000 N/m.
-    assert_eq!(land(1.0e6, 0.5, 0.1, 1.0), Ok(()));
-    let why = land(0.97e6, 0.5, 0.1, 1.0).unwrap_err();
+    // A millisecond is `(1 + e) / 2` of `pi sqrt(0.1 / k)` at 555 000 N/m.
+    assert_eq!(land(0.57e6, 0.5, 0.1, 1.0), Ok(()));
+    let why = land(0.54e6, 0.5, 0.1, 1.0).unwrap_err();
     assert!(why.contains("lasts longer than the contact step"), "{why}");
+    // And under gravity, where a hit that has come down to a landing by then would be let off.
+    let falls = |k: f64, v: f64| {
+        let c = Clump::new(&[ball(0.1, 0.02, DVec3::Z * 0.020001)])
+            .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -v));
+        let surface = Surface::new(1.0, 0.0);
+        Clumps::new("one", &[c], down(), surface, Time::ms(1.0))
+            .with_wall(floor(surface))
+            .with_contact_stiffness(Stiffness::from_si(k))
+            .step(Time::ZERO, Time::ms(5.0), &mut Exchange::new())
+            .map_err(|w| w.to_string())
+    };
+    assert_eq!(falls(1.05e6, 0.1), Ok(()));
+    let why = falls(0.8e6, 0.1).unwrap_err();
+    assert!(why.contains("lasts longer than the contact step"), "{why}");
+    // Nine tenths of the way through, a third as hard as it came is less than `g h`.
+    assert_eq!(falls(0.8e6, 0.02), Ok(()));
     // A pair sinks by the smaller of the two: `sqrt(m / k)` of 0.1 mm for a ball of 1 mm.
     let pair = |k: f64| {
         let small = Clump::new(&[ball(0.001, 0.001, DVec3::Z * 0.10101)])
@@ -2183,8 +2752,8 @@ fn a_contact_too_soft_to_be_a_hit_is_refused() {
     };
     assert_eq!(pair(1.02e5), Ok(()));
     assert!(pair(0.98e5).unwrap_err().contains("sinks further"));
-    // A bar turns by a tenth of a radian in the 0.7 ms its hit lasts at 140 rad/s and a ball, above,
-    // may turn as it likes.
+    // `(1 + e) / 2` of `pi / sqrt(25 k)`, with 25 per kilogram what an end of the bar answers, is
+    // 0.47 ms, and a tenth of a radian in it is 212 rad/s. A ball, above, may turn as it likes.
     let surface = Surface::new(0.5, 0.0);
     let turning = |spin: f64| {
         let c = uneven(1e-3).with_spin(DVec3::Z * spin);
@@ -2192,6 +2761,6 @@ fn a_contact_too_soft_to_be_a_hit_is_refused() {
         land.step(Time::ZERO, Time::us(1.0), &mut Exchange::new())
             .map_err(|w| w.to_string())
     };
-    assert_eq!(turning(100.0), Ok(()));
-    assert!(turning(200.0).unwrap_err().contains("turns too far"));
+    assert_eq!(turning(200.0), Ok(()));
+    assert!(turning(225.0).unwrap_err().contains("turns too far"));
 }
