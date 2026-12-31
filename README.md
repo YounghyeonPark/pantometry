@@ -177,23 +177,7 @@ and GitHub renders it as a **Cite this repository** button; the same content as 
 }
 ```
 
-### Co-authorship is not requested, and here is why that is the honest answer
-
-It would be easy to write "please add me as an author" here, and it would be wrong on three counts.
-
-It **could not be required**. `MIT OR Apache-2.0` is already granted irrevocably, and a licence with an
-authorship condition attached would no longer be an open-source licence under the OSI definition — it
-would impose a restriction the two licences people already rely on do not have.
-
-It is **contrary to how authorship works**. ICMJE and COPE both rest authorship on an intellectual
-contribution to the *specific work* being published. Supplying a tool is not that, however much work
-the tool was. Authorship asked for on those grounds is what the literature calls gift or honorary
-authorship, and an editor who saw it as a condition of use would strike it.
-
-And it would **cost the thing it was reaching for**. A tool with a tax on it loses users, and users are
-where citations come from.
-
-### What is invited instead
+### What is invited
 
 If you build something with this, I would like to hear about it — and if there is a question the
 library cannot answer yet, open an issue. Where that turns into real involvement in your work — a

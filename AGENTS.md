@@ -293,5 +293,5 @@ also pass it, then go and check *that*.
 - **[RELEASING.md](RELEASING.md)** — the twenty crates, the wheel, the nine places a version
   lives, and the DOI, which was minted at 0.16.0 after failing silently at 0.13.0 and 0.14.0. Read
   once per release and not otherwise, which is why it is not in `CLAUDE.md`.
-- **[CITATION.cff](CITATION.cff)** — how to cite this. Co-authorship is not requested and could not be
-  required; `README.md`'s Citation section says why, and what is invited instead.
+- **[CITATION.cff](CITATION.cff)** — how to cite this. `README.md`'s Citation section has the
+  BibTeX, and what is invited.

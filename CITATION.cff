@@ -1,8 +1,7 @@
 cff-version: 1.2.0
 message: >-
-  If this software contributes to work you publish, please cite it. A citation is the
-  thing that helps; co-authorship is not requested and could not be required -- see the
-  Citation section of README.md for why, and for the standing invitation to collaborate
+  If this software contributes to work you publish, please cite it. See the
+  Citation section of README.md for the BibTeX, and for the standing invitation to collaborate
   where a joint contribution is genuinely earned. Licensed MIT OR Apache-2.0 at your
   option; the `license` field below names one of the two because this format and Zenodo
   each store exactly one, and `Cargo.toml` carries the authoritative expression.
