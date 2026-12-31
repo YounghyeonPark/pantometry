@@ -1693,6 +1693,11 @@ pub enum DomainSpec {
         /// The longest stretch flown and solved at once. A body that turns has no closed form to
         /// be marched from hit to hit by, so unlike `balls` this always has one.
         contact_step_ms: f64,
+        /// How hard every contact pushes back for each metre it gives while a hit lasts. Without it
+        /// a hit takes no time, and of two corners that come down a micron apart the first has
+        /// turned the body before the second is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact_stiffness_n_per_m: Option<f64>,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -3458,6 +3463,7 @@ impl DomainSpec {
                 spinning_resistance_mm,
                 walls,
                 contact_step_ms,
+                contact_stiffness_n_per_m,
             } => {
                 if clumps.is_empty() {
                     return Err(format!(
@@ -3489,6 +3495,9 @@ impl DomainSpec {
                 }
                 if let Some(mm) = spinning_resistance_mm {
                     system = system.with_spinning_resistance(Length::mm(*mm));
+                }
+                if let Some(k) = contact_stiffness_n_per_m {
+                    system = system.with_contact_stiffness(Stiffness::from_si(*k));
                 }
                 if let Some(why) = system.refusal() {
                     return Err(why.to_string());

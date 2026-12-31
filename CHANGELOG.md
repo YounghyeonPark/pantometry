@@ -101,6 +101,18 @@ protects nothing.
   Newton's rule for a bounce, with friction and off the middle of a body, can hand back more energy
   than there was: 167 of 10 021 random hits would have, and each is moved as little as loses
   what it would without friction.
+- **`Clumps::with_contact_stiffness`**, and `contact_stiffness_n_per_m` in a scene: a hit that takes
+  time. A hit took none, so of two ends that came down a tenth of a micron apart the first had spun
+  the body before the second was there. Three balls 100 mm from first to last, at 1 m/s and bouncing
+  with nothing lost, came up turning at 7.6 rad/s with one end 10 um above the other, where contacts
+  of 1000 N/mm leave them at 0.28. With a stiffness a hit is followed from its first touch until
+  nothing presses, and whatever else of the same two comes to touch shares it. Two ends meet the
+  closed form, sums of sines between one end coming, turning or going and the next, to `5e-5` m/s,
+  with friction and without and whatever is lost, and no hit of 3944 made energy. One place that
+  rubs off the middle gives back `e^2` of the work it took, which is Stronge's rule and not the one
+  a hit in no time keeps to, so there the two differ. What lies or slides is as it was, and without
+  a stiffness everything is. A hit that would outlast the contact step, or sink or turn a body too
+  far to be one, is refused by name.
 - **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
   instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
   of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at
@@ -108,8 +120,8 @@ protects nothing.
   dropped straight now part at the restitution times the speed they met at, to `1e-11` m/s and not
   turning. A body rocking from foot to foot without bouncing or slipping slows by Housner's ratio,
   `(I + m (h^2 - b^2)) / (I + m (h^2 + b^2))`, to `1e-7`, and stops dead where that is less than
-  nothing. A body a hundred-thousandth of a radian off flat still lands one end at a time, since
-  nothing here gives.
+  nothing. A body a hundred-thousandth of a radian off flat still lands one end at a time unless
+  its contacts give, which is the entry above.
 - **Bodies that are not round can be written in a scene.** The kind `clumps` states each body's
   place, a `turn` about it, its velocity and spin, and the balls it is made of; walls and resistances
   are written as `balls` writes them. `contact_step_ms` is required, and is what `verify` halves. The

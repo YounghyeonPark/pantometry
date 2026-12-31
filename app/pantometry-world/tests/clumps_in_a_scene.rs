@@ -252,6 +252,36 @@ fn what_a_hit_loses_warms_the_lump() {
     assert!((took - 4.0).abs() < 1e-12, "it took {took} J");
 }
 
+/// A dumb-bell coming down at 1 m/s with one end 10 um above the other. Its first end spins it onto
+/// the second, which leaves it turning the other way; with contacts of 1e6 N/m, which sink by some
+/// 200 um, the two share nearly all of one hit and it hardly turns.
+#[test]
+fn contacts_that_give_let_the_late_end_share_the_hit() {
+    let of = |rest: &str| {
+        let json = text(
+            0.001,
+            FREE,
+            &format!(
+                r#"{rest} "radius_mm": 10, "mass_kg": 0.05, "restitution": 1, "friction": 0,
+                "clumps": [ {{ "at_m": [0, 0, 0.0101], "velocity_m_per_s": [0, 0, -1],
+                    "balls": [ {{ "at_mm": [-50, 0, 0] }}, {{ "at_mm": [0, 0, 20] }},
+                               {{ "at_mm": [50, 0, 0.01] }} ] }} ],
+                "walls": [ {{ "normal": [0, 0, 1], "restitution": 1, "friction": 0 }} ],
+                "contact_step_ms": 1"#
+            ),
+            "",
+        );
+        let all = frames(&json);
+        let (a, b) = (places(&all[0]).0, places(all.last().unwrap()).0);
+        // How much one end has gone up on the other.
+        (b[0][2] - b[2][2]) - (a[0][2] - a[2][2])
+    };
+    let (hard, soft) = (of(""), of(r#""contact_stiffness_n_per_m": 1e6,"#));
+    println!("{hard} m without and {soft} m with");
+    assert!(hard < -5e-4, "{hard}");
+    assert!(soft.abs() < hard.abs() / 20.0, "{soft} of {hard}");
+}
+
 /// Everything the file can say that no body or wall can be, refused at the build and by name.
 #[test]
 fn what_cannot_be_is_refused_before_anything_runs() {
@@ -338,6 +368,10 @@ fn what_cannot_be_is_refused_before_anything_runs() {
             &of(&rest, good, "1"),
             &[kind, "between the bodies", "-0.001"],
         );
+    }
+    for k in ["0", "-1000"] {
+        let rest = format!(r#"{all} "contact_stiffness_n_per_m": {k},"#);
+        refused(&of(&rest, good, "1"), &["stiffness of a contact", k]);
     }
     // A key nobody reads would be a body that ran without it, and there is no default for the step.
     refused(
