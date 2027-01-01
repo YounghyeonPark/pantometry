@@ -34,7 +34,8 @@ of the data and never by a domain's name.
 
 The outliner is the scene's **model tree**. The scene; every domain it states, placed or not, with
 its kind in the type column; under each domain the lists it holds — `cooling`, `regions`, `nodes`,
-`perfusions` — with a row per entry; and the scene-level maps of things, `materials` or `poses`,
+`perfusions` — with a row per entry, and under an entry that holds a list of its own, the balls of
+a body, the same again; and the scene-level maps of things, `materials` or `poses`,
 as groups of their own. After a run, the run's fields and readings follow. It used to list placed
 *extents*, so a thermal network or a compartment model was not in the tree at all until a run had
 reported a scalar about it — and a domain that is not in the tree cannot be selected to be changed.
@@ -93,6 +94,19 @@ entry the format keeps for it — `pantometry_world::templates::ENTRIES`, one fo
 twenty-five lists of objects the format has — and a domain's row offers the lists it does not hold
 yet. An entry's row has `duplicate` and `delete`. A copy of a named node is renamed, `winding 2`,
 for the reason a second domain of a kind is.
+
+**A ball added to a body touches the last one.** A body of a `clumps` domain is balls held
+together, and its `+ balls` is one more like the last: a diameter on from it, along the row the
+last two make, or to the first side where it lies in no other ball. `duplicate` puts its copy the
+same way beside the one it copies. Left where it was it would be drawn as nothing and weigh as much
+again, and the build takes two balls of one body in one place. `templates::beside` is where; the
+rows start folded, because scene 48's three bodies have forty-eight.
+
+**And the balls are drawn before anything runs**, `balls`' and `clumps`' both, where the run will
+start them: in a designed part's grey, the selected one in the selection's colour with a ring on it.
+The pointer says which ball it is over and a click opens its row. A scene the build refuses for two
+bodies that start in each other is drawn too. Once a run has drawn the domain its picture is the
+run's. The browser editor draws none of this until it runs.
 
 The starting entry is **fitted to the domain it lands in**, by `templates::entry_for`, and the one
 reason is worth stating. A block's `area_cm2` is the whole cooled face's area, which the domain

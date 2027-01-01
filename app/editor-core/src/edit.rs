@@ -915,8 +915,74 @@ pub(crate) fn domain_at<'a>(
         .ok_or_else(|| format!("this scene defines no domain called {name:?}"))
 }
 
+/// A list a domain holds, as the functions below name one: `cooling`, or `clumps/0/balls` for the
+/// list inside an entry of a list. The value there, if there is one.
+pub(crate) fn list_in<'a>(d: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    key.split('/').try_fold(d, |v, part| match v {
+        serde_json::Value::Array(items) => items.get(part.parse::<usize>().ok()?),
+        other => other.get(part),
+    })
+}
+
+/// The pointer to list `key` of domain number `i`.
+fn list_pointer(i: usize, key: &str) -> String {
+    let parts: String = key.split('/').map(|p| format!("/{}", escape(p))).collect();
+    format!("/domains/{i}{parts}")
+}
+
+/// `clumps/0/balls` as the list, the entry and the list inside it, and `None` for a domain's own.
+fn inner_list(key: &str) -> Option<(&str, usize, &str)> {
+    let (rest, inner) = key.rsplit_once('/')?;
+    let (list, j) = rest.rsplit_once('/')?;
+    Some((list, j.parse().ok()?, inner))
+}
+
+/// Whether the format keeps something to start an entry of `kind`'s list `key` from.
+pub fn can_add(kind: &str, key: &str) -> bool {
+    match inner_list(key) {
+        Some((list, _, inner)) => pantometry_world::templates::inner(kind, list, inner).is_some(),
+        None => pantometry_world::templates::entry(kind, key).is_some(),
+    }
+}
+
+/// What a list is called in a sentence: `cooling`, and `clumps 1 · balls` for one inside an entry.
+pub fn list_name(key: &str) -> String {
+    match inner_list(key) {
+        Some((list, j, inner)) => format!("{list} {} · {inner}", j + 1),
+        None => key.to_string(),
+    }
+}
+
+/// `element`, a copy of entry `of`, moved to where it is not on top of it, when the format says how
+/// for this list.
+fn moved_aside(
+    element: &str,
+    d: &serde_json::Value,
+    key: &str,
+    of: usize,
+) -> Result<String, String> {
+    let kind = d.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    let Some((list, j, inner)) = inner_list(key) else {
+        return Ok(element.to_string());
+    };
+    let Some(entry) = list_in(d, &format!("{list}/{j}")) else {
+        return Ok(element.to_string());
+    };
+    let Some((says, to)) = pantometry_world::templates::beside(kind, list, inner, d, entry, of)
+    else {
+        return Ok(element.to_string());
+    };
+    let span = value_span(element, &format!("/{says}"))
+        .ok_or_else(|| format!("{says}: no such value in the entry"))?;
+    Ok(splice(element, span, &to))
+}
+
 /// Add an entry to domain `domain`'s list `key` — a cooled face, a heat source, a dose — from the
 /// starting entry the format keeps for that list, and create the list if the domain has none.
+///
+/// `key` may be a list inside an entry, `clumps/0/balls`. What is added there is **one more like
+/// the last, touching it** ([`pantometry_world::templates::beside`]), and the format's own start
+/// only when there is no last.
 ///
 /// The entry is [`pantometry_world::templates::entry_for`]'s, which builds in its kind's template
 /// and is fitted to this domain's grid where it says where in one. The names it refers to are the
@@ -943,6 +1009,19 @@ pub fn add_entry_with(
         serde_json::from_str(text).map_err(|e| format!("this scene does not parse: {e}"))?;
     let (i, d) = domain_at(&root, domain)?;
     let kind = d.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    if let Some((list, _, inner)) = inner_list(key) {
+        if !can_add(kind, key) {
+            return Err(format!(
+                "the scene format keeps no starting `{inner}` entry for a {kind}'s {list}"
+            ));
+        }
+        let last = list_in(d, key)
+            .and_then(|l| l.as_array())
+            .and_then(|l| l.len().checked_sub(1));
+        if let Some(last) = last {
+            return duplicate_entry(text, domain, key, last);
+        }
+    }
     let faces = faces_in(d);
     let fit = pantometry_world::templates::Fit {
         grid: grid_of(d),
@@ -950,23 +1029,26 @@ pub fn add_entry_with(
         material: d.get("material").and_then(|m| m.as_str()),
         solid,
     };
-    let start = pantometry_world::templates::entry_for(kind, key, &fit)
-        .ok_or_else(|| format!("the scene format keeps no starting `{key}` entry for a {kind}"))?;
-    match d.get(key) {
+    let start = match inner_list(key) {
+        Some((list, _, inner)) => {
+            pantometry_world::templates::inner_entry_for(kind, list, inner, d)
+        }
+        None => pantometry_world::templates::entry_for(kind, key, &fit),
+    }
+    .ok_or_else(|| format!("the scene format keeps no starting `{key}` entry for a {kind}"))?;
+    match list_in(d, key) {
         Some(serde_json::Value::Array(list)) => {
             let element = fresh(&start, list)?;
-            push_element(
-                text,
-                &format!("/domains/{i}/{}", escape(key)),
-                list.len(),
-                &element,
-            )
+            push_element(text, &list_pointer(i, key), list.len(), &element)
         }
         Some(_) => Err(format!("{domain}.{key} is not a list")),
         None => {
-            let object = value_span(text, &format!("/domains/{i}"))
-                .ok_or_else(|| format!("{domain}: no span for domains[{i}]"))?;
-            let quoted = serde_json::to_string(key).map_err(|e| e.to_string())?;
+            let at = list_pointer(i, key);
+            let (holder, _) = at.rsplit_once('/').unwrap_or((&at, ""));
+            let object = value_span(text, holder)
+                .ok_or_else(|| format!("{domain}: nothing at {holder} to hold `{key}`"))?;
+            let last = key.rsplit('/').next().unwrap_or(key);
+            let quoted = serde_json::to_string(last).map_err(|e| e.to_string())?;
             append_member(text, object, &format!("{quoted}: [ {start} ]"))
         }
     }
@@ -976,6 +1058,8 @@ pub fn add_entry_with(
 ///
 /// The copy is the entry's own bytes, so its formatting comes with it; only an identifying `name`
 /// or `label` is changed, to `node 2` and on, because the build refuses two entries of one name.
+/// And a ball of a body is moved beside the one it copies
+/// ([`pantometry_world::templates::beside`]), because the build does not refuse two in one place.
 pub fn duplicate_entry(
     text: &str,
     domain: &str,
@@ -985,14 +1069,13 @@ pub fn duplicate_entry(
     let root: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("this scene does not parse: {e}"))?;
     let (i, d) = domain_at(&root, domain)?;
-    let list = d
-        .get(key)
+    let list = list_in(d, key)
         .and_then(|l| l.as_array())
         .ok_or_else(|| format!("{domain} has no `{key}` list"))?;
-    let array = format!("/domains/{i}/{}", escape(key));
+    let array = list_pointer(i, key);
     let span = value_span(text, &format!("{array}/{index}"))
         .ok_or_else(|| format!("{domain}.{key}[{index}]: no such entry"))?;
-    let copy = fresh(&text[span.clone()], list)?;
+    let copy = moved_aside(&fresh(&text[span.clone()], list)?, d, key, index)?;
     // The gap the list already uses between two entries, so the copy sits the way its
     // neighbours do; between the bracket and the first entry when there is only one.
     let gap = if list.len() >= 2 {
@@ -1025,8 +1108,7 @@ pub fn remove_entry(text: &str, domain: &str, key: &str, index: usize) -> Result
     let root: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("this scene does not parse: {e}"))?;
     let (i, d) = domain_at(&root, domain)?;
-    let len = d
-        .get(key)
+    let len = list_in(d, key)
         .and_then(|l| l.as_array())
         .ok_or_else(|| format!("{domain} has no `{key}` list"))?
         .len();
@@ -1035,7 +1117,7 @@ pub fn remove_entry(text: &str, domain: &str, key: &str, index: usize) -> Result
             "{domain}.{key} has {len} entries, and no entry {index}"
         ));
     }
-    cut_element(text, &format!("/domains/{i}/{}", escape(key)), index, len)
+    cut_element(text, &list_pointer(i, key), index, len)
 }
 
 /// How many cells a dropped part's grid may use.

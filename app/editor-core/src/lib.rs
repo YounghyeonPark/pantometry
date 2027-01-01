@@ -125,6 +125,43 @@ pub struct PlacedMesh {
     pub triangles: Vec<[[f64; 3]; 3]>,
 }
 
+/// A ball of a `balls` or a `clumps` domain where it starts, in world metres.
+///
+/// A body made of balls was drawn by a run and by nothing else, so one being put together was a
+/// list of coordinates beside an empty viewport. Drawn from the text, like a designed part, and
+/// from a scene the build refuses too: two bodies that start overlapping are refused, and that is
+/// when a person wants to see them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedBall {
+    /// The domain it belongs to.
+    pub name: String,
+    /// Its row in the tree: `/domains/columns/clumps/0/balls/3`.
+    pub path: String,
+    /// Its centre.
+    pub at: [f64; 3],
+    /// Its radius.
+    pub radius_m: f64,
+}
+
+/// The box around `balls`, each whole, or `None` when there is none.
+pub fn around<'a>(balls: impl IntoIterator<Item = &'a PlacedBall>) -> Option<[f64; 6]> {
+    balls.into_iter().fold(None, |sum, b| {
+        let mut out = sum.unwrap_or([
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ]);
+        for a in 0..3 {
+            out[a] = out[a].min(b.at[a] - b.radius_m);
+            out[a + 3] = out[a + 3].max(b.at[a] + b.radius_m);
+        }
+        Some(out)
+    })
+}
+
 /// The twelve edges of a box, as index pairs into [`PlacedBox::corners`].
 ///
 /// Written out rather than generated because twelve constant pairs cannot be wrong quietly,
@@ -165,6 +202,10 @@ pub struct Checked {
     /// and empty for one whose STLs could not be read — in which case `error` says so, because
     /// this is laid out from the same `files` the build used and fails for the same reasons.
     pub meshes: Vec<PlacedMesh>,
+    /// Every ball of every `balls` and `clumps` domain, where it starts. Not in
+    /// [`Checked::bounds`], which is what the browser's canvas frames and it draws none of these:
+    /// see [`around`].
+    pub balls: Vec<PlacedBall>,
     /// The union of every box, `[x0, y0, z0, x1, y1, z1]`, for the camera to fit. `None` when
     /// nothing in the scene has geometry — which the shell must say rather than draw an empty
     /// viewport that reads as "framed on nothing".
@@ -334,7 +375,7 @@ pub fn place(at: pantometry::scene::Placed, p: [f64; 3]) -> [f64; 3] {
 /// them. Three cases, and each says the one thing that is true of it:
 ///
 /// - the scene does not check, so nothing was laid out and the error is the thing to read;
-/// - it checks and has not run, and what it draws — bodies, a protein, a fluid — only exists once
+/// - it checks and has not run, and what it draws — a protein, a fluid, an orbit — only exists once
 ///   a run has placed it;
 /// - it has run and still has nothing to draw — no panel, and no reading to chart either, since a
 ///   run with readings is drawn as them (see [`chart`]).
@@ -442,6 +483,19 @@ pub fn check(text: &str, files: &dyn Parts) -> Checked {
             .get(spec.name())
             .copied()
             .unwrap_or_else(|| spec.placement());
+        let pose = pantometry::scene::Placed::of(placement.pose);
+        for ball in spec.starting_balls() {
+            let row = match ball.ball {
+                Some(k) => format!("clumps/{}/balls/{k}", ball.entry),
+                None => format!("balls/{}", ball.entry),
+            };
+            out.balls.push(PlacedBall {
+                name: spec.name().to_string(),
+                path: format!("/domains/{}/{row}", spec.name()),
+                at: place(pose, ball.at_m),
+                radius_m: ball.radius_m,
+            });
+        }
         let Some(extent) = placement.extent else {
             continue;
         };
@@ -1845,7 +1899,7 @@ pub fn tree(checked: &Checked, run: Option<&viewer_core::Run>, frame: usize) -> 
                     detail: vec![("entries".into(), l.entries.len().to_string())],
                 });
                 for (j, e) in l.entries.iter().enumerate() {
-                    push(Node {
+                    let entry = push(Node {
                         path: format!("/domains/{}/{}/{j}", d.name, l.key),
                         name: e.clone(),
                         kind: NodeKind::Entry,
@@ -1856,6 +1910,37 @@ pub fn tree(checked: &Checked, run: Option<&viewer_core::Run>, frame: usize) -> 
                         unit: String::new(),
                         detail: Vec::new(),
                     });
+                    // The lists inside the entry: the balls of a body, one row each.
+                    let within = format!("{}/{j}/", l.key);
+                    for m in &d.inner {
+                        let Some(key) = m.key.strip_prefix(&within) else {
+                            continue;
+                        };
+                        let sub = push(Node {
+                            path: format!("/domains/{}/{}", d.name, m.key),
+                            name: format!("{} ({})", title_case(key), m.entries.len()),
+                            kind: NodeKind::List,
+                            tag: None,
+                            parent: Some(entry),
+                            depth: 5,
+                            bounds: None,
+                            unit: String::new(),
+                            detail: vec![("entries".into(), m.entries.len().to_string())],
+                        });
+                        for (k, e) in m.entries.iter().enumerate() {
+                            push(Node {
+                                path: format!("/domains/{}/{}/{k}", d.name, m.key),
+                                name: e.clone(),
+                                kind: NodeKind::Entry,
+                                tag: None,
+                                parent: Some(sub),
+                                depth: 6,
+                                bounds: None,
+                                unit: String::new(),
+                                detail: Vec::new(),
+                            });
+                        }
+                    }
                 }
             }
         }

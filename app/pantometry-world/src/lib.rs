@@ -636,6 +636,19 @@ pub struct MemberSpec {
 }
 
 impl ClumpSpec {
+    /// The turn the body is given before anything moves.
+    fn turned(&self, name: &str, index: usize) -> Result<glam::DQuat, String> {
+        match &self.turn {
+            Some(turn) => turn.rotation(&format!("{name}: body {index}")),
+            None => Ok(glam::DQuat::IDENTITY),
+        }
+    }
+
+    /// Where `ball`'s centre starts, in metres, with the body turned by `turn`.
+    fn centre(&self, turn: glam::DQuat, ball: &MemberSpec) -> glam::DVec3 {
+        glam::DVec3::from(self.at_m) + turn * (glam::DVec3::from(ball.at_mm) * 1e-3)
+    }
+
     /// The body, or which ball of it was never given a size.
     fn build(
         &self,
@@ -644,11 +657,7 @@ impl ClumpSpec {
         radius_mm: Option<f64>,
         mass_kg: Option<f64>,
     ) -> Result<Clump, String> {
-        let from = glam::DVec3::from(self.at_m);
-        let turn = match &self.turn {
-            Some(turn) => turn.rotation(&format!("{name}: body {index}"))?,
-            None => glam::DQuat::IDENTITY,
-        };
+        let turn = self.turned(name, index)?;
         let mut balls = Vec::with_capacity(self.balls.len());
         for (j, ball) in self.balls.iter().enumerate() {
             let given = |own: Option<f64>, all: Option<f64>, key: &str| {
@@ -661,7 +670,7 @@ impl ClumpSpec {
             };
             let radius = Length::from_si(given(ball.radius_mm, radius_mm, "radius_mm")? * 1e-3);
             let mass = Mass::kg(given(ball.mass_kg, mass_kg, "mass_kg")?);
-            let at = LengthVec::from_si(from + turn * (glam::DVec3::from(ball.at_mm) * 1e-3));
+            let at = LengthVec::from_si(self.centre(turn, ball));
             balls.push(match ball.filled {
                 Filled::Solid => Sphere::solid(mass, radius, at),
                 Filled::Shell => Sphere::shell(mass, radius, at),
@@ -671,6 +680,19 @@ impl ClumpSpec {
             .with_velocity(VelocityVec::from_si(self.velocity_m_per_s.into()))
             .with_spin(self.spin_rad_per_s.into()))
     }
+}
+
+/// One ball of a `balls` or a `clumps` domain, where the scene says it starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartingBall {
+    /// Which entry of the domain's list: the ball of a `balls`, the body of a `clumps`.
+    pub entry: usize,
+    /// Which ball of that body, and `None` in a `balls` domain, where the entry is the ball.
+    pub ball: Option<usize>,
+    /// Its centre in the domain's own frame, in metres.
+    pub at_m: [f64; 3],
+    /// Its radius, in metres.
+    pub radius_m: f64,
 }
 
 /// One flat wall of a `balls` or a `clumps` domain: a whole plane, solid behind it.
@@ -8959,6 +8981,58 @@ impl World {
 pub use pantometry::scene::{Extent, Frame, Panel, PanelData, Placement};
 
 impl DomainSpec {
+    /// The balls of a `balls` or a `clumps` domain where they start, in the order a run lists them.
+    /// Empty for every other kind.
+    ///
+    /// Read from the scene and not from a built world, so a scene the build refuses, for two bodies
+    /// that start overlapping for one, can still be looked at. A ball with no size, and a body whose
+    /// turn points nowhere, are left out: the build says why.
+    pub fn starting_balls(&self) -> Vec<StartingBall> {
+        let sized = |own: Option<f64>, all: Option<f64>| {
+            own.or(all)
+                .map(|mm| mm * 1e-3)
+                .filter(|r| r.is_finite() && *r > 0.0)
+        };
+        let whole = |at: &[f64; 3]| at.iter().all(|v| v.is_finite());
+        match self {
+            DomainSpec::Balls {
+                radius_mm, balls, ..
+            } => balls
+                .iter()
+                .enumerate()
+                .filter_map(|(entry, b)| {
+                    Some(StartingBall {
+                        entry,
+                        ball: None,
+                        at_m: Some(b.at_m).filter(whole)?,
+                        radius_m: sized(b.radius_mm, *radius_mm)?,
+                    })
+                })
+                .collect(),
+            DomainSpec::Clumps {
+                name,
+                radius_mm,
+                clumps,
+                ..
+            } => clumps
+                .iter()
+                .enumerate()
+                .filter_map(|(entry, c)| Some((entry, c, c.turned(name, entry).ok()?)))
+                .flat_map(|(entry, c, turn)| {
+                    c.balls.iter().enumerate().filter_map(move |(k, b)| {
+                        Some(StartingBall {
+                            entry,
+                            ball: Some(k),
+                            at_m: Some(c.centre(turn, b).to_array()).filter(whole)?,
+                            radius_m: sized(b.radius_mm, *radius_mm)?,
+                        })
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Where this domain sits, and how much of it to sample.
     ///
     /// **The only place in this application that matches on a domain type to draw one**, and it

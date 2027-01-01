@@ -481,6 +481,7 @@ pub fn ui_dump(asked: Dump) -> Result<String, Refused> {
             let rows: Vec<&str> = tree.nodes.iter().map(|n| n.path.as_str()).collect();
             return Err(format!("--select: no row {path} in this scene; it has {rows:?}").into());
         }
+        app.reveal(&path);
         app.selected = Some(path);
     }
     if let Some(spec) = sweep {
@@ -1304,7 +1305,8 @@ struct App {
     /// check and every streamed frame, and a selection keyed by row number moves under the hand
     /// that made it.
     selected: Option<String>,
-    /// Paths collapsed in the outliner. Collapsed rather than expanded, so a tree that grows a
+    /// Paths collapsed in the outliner, and for a list inside an entry, [`App::folded`], the ones
+    /// opened. Collapsed rather than expanded, so a tree that grows a
     /// branch shows it instead of hiding it.
     collapsed: std::collections::BTreeSet<String>,
     /// Paths the reader has hidden. Everything under one is hidden with it.
@@ -3592,6 +3594,31 @@ impl App {
         }
     }
 
+    /// Whether a row's children are out of sight.
+    ///
+    /// A list inside an entry starts shut, where every other row starts open: scene 48's three
+    /// bodies have forty-eight balls, and open they put the domain after them two screens down.
+    fn folded(&self, path: &str) -> bool {
+        self.collapsed.contains(path) != within_an_entry(path)
+    }
+
+    /// Open every row above `path`, so what was just added or picked is there to be seen.
+    fn reveal(&mut self, path: &str) {
+        for (at, _) in path.match_indices('/').skip(1) {
+            let above = &path[..at];
+            if self.folded(above) {
+                self.fold(above);
+            }
+        }
+    }
+
+    /// Shut a row that is open, or open one that is shut.
+    fn fold(&mut self, path: &str) {
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_string());
+        }
+    }
+
     /// The outliner: what is in this scene, as a tree you can select, hide and collapse.
     fn outliner(&mut self, ui: &mut egui::Ui, tree: &editor_core::Tree) {
         ui.horizontal(|ui| {
@@ -3616,7 +3643,7 @@ impl App {
                         hide_below = None;
                     }
                     let has_children = tree.nodes.get(i + 1).is_some_and(|n| n.depth > node.depth);
-                    let is_collapsed = self.collapsed.contains(&node.path);
+                    let is_collapsed = self.folded(&node.path);
                     if has_children && is_collapsed {
                         hide_below = Some(node.depth);
                     }
@@ -3641,11 +3668,7 @@ impl App {
                             let openness = if is_collapsed { 0.0 } else { 1.0 };
                             egui::collapsing_header::paint_default_icon(ui, openness, &icon);
                             if icon.clicked() {
-                                if is_collapsed {
-                                    self.collapsed.remove(&node.path);
-                                } else {
-                                    self.collapsed.insert(node.path.clone());
-                                }
+                                self.fold(&node.path);
                             }
                         } else {
                             ui.add_space(14.0);
@@ -3976,6 +3999,7 @@ impl App {
                 self.dirty = true;
                 self.recheck();
                 if let Some(path) = select {
+                    self.reveal(&path);
                     self.selected = Some(path);
                 }
                 if !said.is_empty() {
@@ -4267,11 +4291,8 @@ impl App {
                         if let Some(note) = note {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(format!(
-                                        "{domain} {key} {}{note}",
-                                        j + 1
-                                    ))
-                                    .color(crate::edit::caution(ui.visuals())),
+                                    egui::RichText::new(format!("{domain} {key} {}{note}", j + 1))
+                                        .color(crate::edit::caution(ui.visuals())),
                                 )
                                 .wrap(),
                             );
@@ -4289,7 +4310,11 @@ impl App {
                             action = Some((
                                 editor_core::duplicate_entry(&self.text, domain, key, *j),
                                 Some(format!("/domains/{domain}/{key}/{}", j + 1)),
-                                format!("copied {domain}'s {key} entry {}", j + 1),
+                                format!(
+                                    "copied {domain}'s {} entry {}",
+                                    editor_core::edit::list_name(key),
+                                    j + 1
+                                ),
                             ));
                         }
                         if ui
@@ -4308,20 +4333,26 @@ impl App {
                                 .iter()
                                 .find(|d| d.name == *domain);
                             let last = listed
-                                .and_then(|d| d.lists.iter().find(|l| l.key == *key))
+                                .and_then(|d| d.list(key))
                                 .is_some_and(|l| l.entries.len() == 1);
-                            let stays = listed.is_some_and(|d| {
-                                pantometry_world::templates::entry(&d.kind, key).is_some()
-                            });
+                            let stays =
+                                listed.is_some_and(|d| editor_core::edit::can_add(&d.kind, key));
+                            let row = format!("/domains/{domain}/{key}");
+                            // What holds the list: the domain, or the entry it is inside.
+                            let holder = row.rsplit_once('/').map_or("/", |(up, _)| up);
                             let row = if last && !stays {
-                                format!("/domains/{domain}")
+                                holder.to_string()
                             } else {
-                                format!("/domains/{domain}/{key}")
+                                row
                             };
                             action = Some((
                                 editor_core::remove_entry(&self.text, domain, key, *j),
                                 Some(row),
-                                format!("removed {domain}'s {key} entry {}", j + 1),
+                                format!(
+                                    "removed {domain}'s {} entry {}",
+                                    editor_core::edit::list_name(key),
+                                    j + 1
+                                ),
                             ));
                         }
                     });
@@ -4339,16 +4370,20 @@ impl App {
                                     .domains
                                     .iter()
                                     .find(|d| d.name == *domain)
-                                    .and_then(|d| d.lists.iter().find(|l| l.key == *key))
+                                    .and_then(|d| d.list(key))
                                     .map_or(0, |l| l.entries.len());
-                                if ui
-                                    .button(format!("+ {key}"))
-                                    .on_hover_text(format!(
-                                        "add a {key} entry to {domain}, from the format's own \
+                                // A list inside an entry by its own name: whose it is, the row
+                                // above already says.
+                                let word = key.rsplit('/').next().unwrap_or(key);
+                                let hint = if at > 0 && word != key {
+                                    "add another like the last, touching it".to_string()
+                                } else {
+                                    format!(
+                                        "add a {word} entry to {domain}, from the format's own \
                                          starting point"
-                                    ))
-                                    .clicked()
-                                {
+                                    )
+                                };
+                                if ui.button(format!("+ {word}")).on_hover_text(hint).clicked() {
                                     // Told which faces the part reaches, when the build said:
                                     // a new cooled face on one it does not is refused.
                                     let solid = self
@@ -4362,7 +4397,10 @@ impl App {
                                             &self.text, domain, key, solid,
                                         ),
                                         Some(format!("/domains/{domain}/{key}/{at}")),
-                                        format!("added a {key} entry to {domain}"),
+                                        format!(
+                                            "added a {} entry to {domain}",
+                                            editor_core::edit::list_name(key)
+                                        ),
                                     ));
                                 }
                             }
@@ -4440,10 +4478,14 @@ impl App {
                             }
                             ui.end_row();
                         });
-                } else if editor_core::domain_named(&path).is_some() {
+                } else if let Some(domain) = editor_core::domain_named(&path) {
                     ui.add_space(6.0);
                     ui.separator();
-                    ui.weak("no placement: this domain is not at anywhere, so a pose would move nothing");
+                    ui.weak(if self.checked.balls.iter().any(|b| b.name == domain) {
+                        "no placement of its own: each of its balls or bodies says where it starts"
+                    } else {
+                        "no placement: this domain is not at anywhere, so a pose would move nothing"
+                    });
                 }
             });
 
@@ -4649,7 +4691,27 @@ impl App {
                 }
             }
         }
-        bounds
+        match editor_core::around(self.starting()) {
+            Some(b) => Some(union(bounds, b)),
+            None => bounds,
+        }
+    }
+
+    /// The balls drawn from the scene: those of every domain no run has drawn. With a run its own
+    /// are in the same place at the start and not after it, and a reader looking at results is
+    /// asking where they went.
+    fn starting(&self) -> impl Iterator<Item = &editor_core::PlacedBall> {
+        let ran = self.run.as_ref().and_then(|v| v.run.frames.first());
+        self.checked.balls.iter().filter(move |b| {
+            self.draws(&b.name) && !ran.is_some_and(|f| f.panels.iter().any(|p| p.name() == b.name))
+        })
+    }
+
+    /// Whether the selected row is `ball`, or the body, the list or the domain it is in.
+    fn selects(&self, ball: &editor_core::PlacedBall) -> bool {
+        self.selected.as_deref().is_some_and(|sel| {
+            sel.starts_with("/domains/") && editor_core::Tree::contains(sel, &ball.path)
+        })
     }
 
     /// The three batches the shaded pass draws: surfaces, lines, and a dot in each small ball.
@@ -4745,6 +4807,32 @@ impl App {
                 .indices
                 .extend(surface.indices.iter().map(|i| base + i));
             notes.push((m.name.clone(), "part: as designed, not as rasterised"));
+        }
+
+        // **The balls of a body, where it starts**, in the parts' grey for the parts' reason, and
+        // as big and as round as the run will draw them.
+        for b in self.starting() {
+            let c = if self.selects(b) {
+                picked_colour
+            } else {
+                [0.55f32, 0.57, 0.60]
+            };
+            let sphere = pantometry::view::mesh::sized_spheres(
+                &[b.at],
+                &[b.radius_m],
+                pantometry::view::mesh::BALL,
+            );
+            if b.radius_m < 0.01 * framing.span {
+                dots.indices.push(dots.vertices());
+                dots.push(framing.local(b.at), [0.0, 0.0, 1.0], c);
+            }
+            let base = solid.vertices();
+            for (p, n) in sphere.positions.iter().zip(&sphere.normals) {
+                solid.push(framing.local(p.map(f64::from)), *n, c);
+            }
+            solid
+                .indices
+                .extend(sphere.indices.iter().map(|k| base + k));
         }
 
         let Some(view) = &self.run else {
@@ -5985,6 +6073,36 @@ impl App {
         // coloured by value on the run-wide scale — one scale across the run, never per frame,
         // for the reason viewer-core states; while a run streams, "the run" is the run so far,
         // and the colours settle when it does.
+        // **The balls of a body before any run**, for the painter when the shaded pass is off, and
+        // for the pointer either way: the one under it says which row it is, and a click opens it.
+        let starts: Vec<&editor_core::PlacedBall> = self.starting().collect();
+        let depths: Vec<f64> = starts.iter().map(|b| project(b.at).1).collect();
+        for i in editor_core::far_to_near(&depths) {
+            let b = starts[i];
+            if !kept(b.at) {
+                continue;
+            }
+            let at = to_screen(b.at);
+            let up = self.camera.looks(b.radius_m, depths[i], &framing) as f32;
+            let size = (up * rect.height() * 0.5).max(1.0);
+            if !self.shaded {
+                let fill = if self.selects(b) {
+                    highlight
+                } else {
+                    egui::Color32::from_gray(150)
+                };
+                painter.circle(at, size, fill, egui::Stroke::new(1.0_f32, wire));
+            }
+            // A ring on the one ball selected, over the shaded pass: behind the rest of its body
+            // its colour alone is a sliver of it.
+            if self.selected.as_deref() == Some(b.path.as_str()) {
+                painter.circle_stroke(at, size, egui::Stroke::new(2.0_f32, highlight));
+            }
+            probe.offer(pointer, at, size.max(6.0), depths[i], &b.path, || {
+                starting_label(b)
+            });
+        }
+
         // Answered before `self.run` is borrowed mutably below: `draws` reads `self`, and the
         // borrow checker is right that it cannot do so while `view` is out.
         let visible_names: Vec<String> = self
@@ -6446,15 +6564,22 @@ impl App {
         // egui, so letting go of a handle over nothing would clear the selection and take the
         // handles away from under the pointer that was just using them.
         //
-        // **And not at all without a run.** Everything that offers itself to the probe is a run
-        // panel, so with no run `probe.path` is always `None` and this would clear the selection
-        // on every click in the viewport — including the click that just selected something. It
-        // was unreachable before the block above stopped being an early `return`, which is the
-        // sort of thing removing a `return` quietly switches on.
-        if response.clicked() && self.grabbed.is_none() && self.run.is_some() && !consumed {
+        // **And without a run only on something.** All that offers itself to the probe then is a
+        // ball where it starts, so in most scenes `probe.path` is always `None` and this would
+        // clear the selection on every click in the viewport — including the click that just
+        // selected something. It was unreachable before the block above stopped being an early
+        // `return`, which is the sort of thing removing a `return` quietly switches on.
+        if response.clicked()
+            && self.grabbed.is_none()
+            && (self.run.is_some() || probe.path.is_some())
+            && !consumed
+        {
             // A click on nothing clears the selection, which is what every outliner does and is
             // the only way to get back to "no selection" without a keyboard.
             self.selected = probe.path.clone();
+            if let Some(path) = &probe.path {
+                self.reveal(path);
+            }
         }
         // One readout at a time: over the domain being pointed at, the pointing's says what a
         // click would do, which is the question the pointer is asking there.
@@ -6464,6 +6589,33 @@ impl App {
             }
         }
     }
+}
+
+/// What the pointer says of a ball that has not run: which it is, and how big across.
+fn starting_label(b: &editor_core::PlacedBall) -> String {
+    let row: Vec<&str> = b.path.rsplit('/').collect();
+    let nth = |i: usize| {
+        row.get(i)
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(0)
+            + 1
+    };
+    let which = if row.get(1) == Some(&"balls") && row.get(3) == Some(&"clumps") {
+        format!("body {}, ball {}", nth(2), nth(0))
+    } else {
+        format!("ball {}", nth(0))
+    };
+    format!(
+        "{} {which}   {} mm across, before any run",
+        b.name,
+        editor_core::magnitude(2e3 * b.radius_m)
+    )
+}
+
+/// Whether a tree path is a list inside an entry of a list: `/domains/columns/clumps/0/balls`.
+fn within_an_entry(path: &str) -> bool {
+    path.strip_prefix("/domains/")
+        .is_some_and(|rest| rest.split('/').count() == 4)
 }
 
 /// The box a tree path refers to, for framing it.

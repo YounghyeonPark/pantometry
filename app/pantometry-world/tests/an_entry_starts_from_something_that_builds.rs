@@ -54,6 +54,41 @@ fn lists_the_scenes_use() -> std::collections::BTreeSet<(String, String)> {
     out
 }
 
+/// **The lists inside an entry are the two [`templates::INNER`] says there are**, the balls of a
+/// body, which it has a start for, and a shape's turns, which it says it has not. A third is a list
+/// with rows in the tree and no button to add to it, and nobody having decided that.
+#[test]
+fn the_lists_inside_an_entry_are_known() {
+    let mut found = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(scenes()).expect("the scenes directory reads") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a scene reads");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("a scene is JSON");
+        for domain in value["domains"].as_array().into_iter().flatten() {
+            let kind = domain["kind"].as_str().unwrap_or("");
+            for (key, list) in domain.as_object().into_iter().flatten() {
+                for held in list.as_array().into_iter().flatten() {
+                    for (inner, member) in held.as_object().into_iter().flatten() {
+                        if member
+                            .as_array()
+                            .is_some_and(|l| !l.is_empty() && l.iter().all(|x| x.is_object()))
+                        {
+                            found.insert(format!("{kind} {key} {inner}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let found: Vec<String> = found.into_iter().collect();
+    assert_eq!(found, ["block shapes turns", "clumps clumps balls"]);
+    assert!(templates::inner("clumps", "clumps", "balls").is_some());
+    assert!(templates::inner("block", "shapes", "turns").is_none());
+}
+
 /// **Every list a shipped scene uses has a starting entry.**
 ///
 /// Fifteen, measured when this was written. The other direction — an entry for a list no scene

@@ -167,6 +167,14 @@ protects nothing.
   nothing said, and scenes 18 and 33 had theirs written over the model. The scale bar and the colour
   bar share a line when they clear each other. A window made narrower keeps the model inside it, and
   the axes are drawn in the top left.
+- **A body made of balls is put together in the editor.** A body's form listed every coordinate of
+  every ball, nothing but the text could add one, and until a run the view was empty. Each ball has a
+  row and a form of its own now. `+ balls` puts one more beside the last, touching it and in no
+  other ball, and `duplicate` does the same beside the one it copies: left where it was, a copy is
+  drawn as nothing and weighs as much again, and the build takes it. The balls of `balls` and
+  `clumps` are drawn where they start before anything runs, and from a scene that is refused. In the
+  view the pointer says which ball it is over and a click opens its row. The browser editor has
+  none of this yet.
 - **A ball too small to see is a dot** in the editor, three points across and hidden by whatever is
   in front of it. Scene 46's golf balls are a pixel or two across, and stand out from the
   background five to eleven times as much with it.

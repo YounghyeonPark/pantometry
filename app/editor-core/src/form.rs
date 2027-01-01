@@ -10,7 +10,8 @@
 //! # Built from the shape of the file, not from a list of domains
 //!
 //! A row is made for every domain the scene states, placed or not, and under it a row for every
-//! list of objects it holds — `cooling`, `regions`, `nodes`, `perfusions` — with one per entry. A
+//! list of objects it holds — `cooling`, `regions`, `nodes`, `perfusions` — with one per entry, and
+//! under an entry that holds a list of its own, the balls of a body, the same again. A
 //! scene-level map whose values are objects (`materials`, `poses`) is a group of its own. Nothing
 //! here names a domain kind, so a domain written out of tree gets the same tree. The one place the
 //! format is consulted by kind is for the entry a list's **add** starts from, which is
@@ -75,6 +76,17 @@ pub struct ModelDomain {
     pub kind: String,
     /// Its lists of entries, in file order.
     pub lists: Vec<Listing>,
+    /// The lists inside those entries, in file order, each keyed by where it is:
+    /// `clumps/0/balls`. One level, which is as deep as the format goes: a list inside one of these
+    /// stays on its entry's form.
+    pub inner: Vec<Listing>,
+}
+
+impl ModelDomain {
+    /// The list `key`, its own or one inside an entry.
+    pub fn list(&self, key: &str) -> Option<&Listing> {
+        self.lists.iter().chain(&self.inner).find(|l| l.key == key)
+    }
 }
 
 /// The model tree of `text`. Empty when the text is not JSON: there is nothing to point at, and
@@ -115,6 +127,7 @@ pub fn model(text: &str) -> Model {
             .to_string();
         let base = format!("/domains/{i}");
         let mut lists = Vec::new();
+        let mut inner = Vec::new();
         if let Some(members) = d.as_object() {
             for key in in_file_order(text, &base, members.keys()) {
                 let member = &members[&key];
@@ -122,13 +135,23 @@ pub fn model(text: &str) -> Model {
                     continue;
                 }
                 let at = format!("{base}/{}", escape(&key));
-                let entries = member
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(j, x)| entry_name(text, &format!("{at}/{j}"), x, &key, j))
-                    .collect();
+                for (j, entry) in member.as_array().into_iter().flatten().enumerate() {
+                    let Some(held) = entry.as_object() else {
+                        continue;
+                    };
+                    let within = format!("{at}/{j}");
+                    for sub in in_file_order(text, &within, held.keys()) {
+                        let path = format!("{key}/{j}/{sub}");
+                        if is_list(&kind, &path, &held[&sub]) {
+                            let at = format!("{within}/{}", escape(&sub));
+                            inner.push(Listing {
+                                entries: entry_names(text, &at, &held[&sub], &sub),
+                                key: path,
+                            });
+                        }
+                    }
+                }
+                let entries = entry_names(text, &at, member, &key);
                 lists.push(Listing { key, entries });
             }
         }
@@ -136,9 +159,20 @@ pub fn model(text: &str) -> Model {
             name: name.to_string(),
             kind,
             lists,
+            inner,
         });
     }
     Model { groups, domains }
+}
+
+/// What each entry of the list `key`, at `at`, is called in the tree.
+fn entry_names(text: &str, at: &str, list: &serde_json::Value, key: &str) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(j, x)| entry_name(text, &format!("{at}/{j}"), x, key, j))
+        .collect()
 }
 
 /// Keys of the object at `base`, in the order the file writes them.
@@ -171,10 +205,10 @@ fn is_group(member: &serde_json::Value) -> bool {
 
 /// A domain's member that is a list of entries: every element an object, or no elements and a
 /// starting entry the format keeps for it — an empty `[]` is a list somebody emptied, and it can
-/// be added to again.
+/// be added to again. `key` may be a list inside an entry, as [`Listing::key`] names one.
 fn is_list(kind: &str, key: &str, member: &serde_json::Value) -> bool {
     match member.as_array() {
-        Some(items) if items.is_empty() => pantometry_world::templates::entry(kind, key).is_some(),
+        Some(items) if items.is_empty() => edit::can_add(kind, key),
         Some(items) => items.iter().all(|x| x.is_object()),
         None => false,
     }
@@ -224,9 +258,11 @@ pub struct Form {
     pub domain: Option<String>,
     /// The lists of [`Form::domain`] that **add** can start an entry in: for a domain row, each
     /// list its kind has a starting entry for and the domain does not hold yet; for a list row,
-    /// that list.
+    /// that list; for an entry row, each list inside it that it does not hold yet. As
+    /// [`Listing::key`] names them.
     pub adds: Vec<String>,
-    /// For an entry row, which list it is in and where, so it can be duplicated and removed.
+    /// For an entry row, which list it is in and where, so it can be duplicated and removed. The
+    /// list as [`Listing::key`] names it.
     pub entry: Option<(String, usize)>,
 }
 
@@ -328,24 +364,47 @@ pub fn form(text: &str, path: &str) -> Form {
                     .collect();
             }
         }
-        ["domains", name, key] => {
+        ["domains", name, rest @ ..] if matches!(rest.len(), 1 | 3) => {
+            let key = rest.join("/");
             if let Ok((_, d, kind)) = domain(&root, name) {
-                if d.get(*key).is_some_and(|m| is_list(kind, key, m)) {
+                if listed(d, kind, &key).is_some() {
                     form.domain = Some(name.to_string());
-                    if pantometry_world::templates::entry(kind, key).is_some() {
-                        form.adds = vec![key.to_string()];
+                    if edit::can_add(kind, &key) {
+                        form.adds = vec![key];
                     }
                 }
             }
         }
-        ["domains", name, key, j] => {
+        ["domains", name, rest @ .., j] if matches!(rest.len(), 1 | 3) => {
+            let key = rest.join("/");
             if let (Ok((i, d, kind)), Ok(j)) = (domain(&root, name), j.parse::<usize>()) {
-                let list = d.get(*key).filter(|m| is_list(kind, key, m));
-                if let Some(entry) = list.and_then(|l| l.get(j)) {
-                    let at = format!("/domains/{i}/{}/{j}", escape(key));
-                    collect(entry, &at, "", &choices, &mut out);
+                let entry = listed(d, kind, &key).and_then(|l| l.get(j));
+                if let Some(members) = entry.and_then(|x| x.as_object()) {
+                    let parts: String = rest.iter().map(|p| format!("/{}", escape(p))).collect();
+                    let at = format!("/domains/{i}{parts}/{j}");
+                    // A list inside this entry has rows of its own, as one inside a domain does.
+                    let held = |sub: &str| {
+                        rest.len() == 1
+                            && members
+                                .get(sub)
+                                .is_some_and(|m| is_list(kind, &format!("{key}/{j}/{sub}"), m))
+                    };
+                    for (sub, member) in members {
+                        if STRUCTURAL.contains(&sub.as_str()) || held(sub) {
+                            continue;
+                        }
+                        let at = format!("{at}/{}", escape(sub));
+                        collect(member, &at, sub, &choices, &mut out);
+                    }
                     form.domain = Some(name.to_string());
-                    form.entry = Some((key.to_string(), j));
+                    if rest.len() == 1 {
+                        form.adds = pantometry_world::templates::INNER
+                            .iter()
+                            .filter(|e| e.kind == kind && e.key == key && !held(e.inner))
+                            .map(|e| format!("{key}/{j}/{}", e.inner))
+                            .collect();
+                    }
+                    form.entry = Some((key, j));
                 }
             }
         }
@@ -364,6 +423,15 @@ pub fn form(text: &str, path: &str) -> Form {
     out.sort_by_key(|f| value_span(text, &f.pointer).map_or(usize::MAX, |r| r.start));
     form.rows = rows(out);
     form
+}
+
+/// List `key` of domain `d`, when it has rows in the tree: the domain's own, or one inside an entry
+/// of a list that has.
+fn listed<'a>(d: &'a serde_json::Value, kind: &str, key: &str) -> Option<&'a serde_json::Value> {
+    if let Some((outer, _)) = key.split_once('/') {
+        d.get(outer).filter(|m| is_list(kind, outer, m))?;
+    }
+    edit::list_in(d, key).filter(|m| is_list(kind, key, m))
 }
 
 /// Domain `name`: where it is in `domains`, the object, and its kind.

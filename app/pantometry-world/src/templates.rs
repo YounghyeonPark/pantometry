@@ -397,8 +397,7 @@ pub struct Entry {
 /// **Every list a domain states, not only the ones a scene uses.** Twenty-five lists of objects across
 /// six kinds of domain, which is what the kinds' own `Vec<…Spec>` fields come to; the shipped scenes
 /// use twenty-three of them, and `infusions` and `pressed` appear in none. A list inside an entry,
-/// the balls of a clump, is not here: the editor adds to a domain's own lists, and a clump's entry
-/// arrives with its balls. A test holds the shipped
+/// the balls of a clump, is in [`INNER`]. A test holds the shipped
 /// scenes' lists against this table, and another adds each entry to its kind's template and builds
 /// the result.
 ///
@@ -540,6 +539,150 @@ pub const ENTRIES: [Entry; 25] = [
 /// The starting entry for `kind`'s list `key`, if the format has one.
 pub fn entry(kind: &str, key: &str) -> Option<&'static Entry> {
     ENTRIES.iter().find(|e| e.kind == kind && e.key == key)
+}
+
+/// One entry of a list an [`Entry`] holds: a ball of a body.
+pub struct InnerEntry {
+    /// The `kind` of the domain.
+    pub kind: &'static str,
+    /// The domain's list, as the format spells it.
+    pub key: &'static str,
+    /// The list inside one of its entries.
+    pub inner: &'static str,
+    /// What the first entry of an empty one is, as text.
+    pub json: &'static str,
+}
+
+/// The lists inside an entry that the editor can add to.
+///
+/// One of the two the shipped scenes use. The other is a shape's `turns`, and a turn added to a
+/// shape changes what is cut out of a part, with nothing to say by how much.
+pub const INNER: [InnerEntry; 1] = [InnerEntry {
+    kind: "clumps",
+    key: "clumps",
+    inner: "balls",
+    json: r#"{ "at_mm": [0.0, 0.0, 0.0] }"#,
+}];
+
+/// The starting entry for the list `inner` inside an entry of `kind`'s list `key`, if the format
+/// has one.
+pub fn inner(kind: &str, key: &str, inner: &str) -> Option<&'static InnerEntry> {
+    INNER
+        .iter()
+        .find(|e| e.kind == kind && e.key == key && e.inner == inner)
+}
+
+/// The first entry of an empty list inside an entry, as text, fitted to `domain`.
+///
+/// A ball takes its size and its mass from the domain when the domain states them for all, and is
+/// refused when neither does, so one that would be is given the template's.
+pub fn inner_entry_for(
+    kind: &str,
+    key: &str,
+    list: &str,
+    domain: &serde_json::Value,
+) -> Option<String> {
+    let start = inner(kind, key, list)?.json;
+    let mut said = start.trim_end_matches('}').trim_end().to_string();
+    for (own, value) in [("radius_mm", "20.0"), ("mass_kg", "0.1")] {
+        if domain.get(own).is_none() {
+            said.push_str(&format!(r#", "{own}": {value}"#));
+        }
+    }
+    Some(said + " }")
+}
+
+/// Where a copy of ball `of` goes so that it touches `of` and lies in no other ball of its body:
+/// the key that says it, and its value as text.
+///
+/// On from the ball before `of`, so a row grows along itself; else the first of `x`, `-x`, `y`,
+/// `-y`, `z` and `-z` that is free. With none free, `of` is inside the body, and the copy goes past
+/// the whole of it along `x`.
+///
+/// **A copy left where `of` is would be drawn as nothing and weigh as much again**: two balls of one
+/// body may overlap, and the mass of each counts in full.
+///
+/// `None` for a list whose entries are not balls of a body, and for a ball with no size or place.
+pub fn beside(
+    kind: &str,
+    key: &str,
+    list: &str,
+    domain: &serde_json::Value,
+    entry: &serde_json::Value,
+    of: usize,
+) -> Option<(&'static str, String)> {
+    if (kind, key, list) != ("clumps", "clumps", "balls") {
+        return None;
+    }
+    let balls = entry.get(list)?.as_array()?;
+    let place = |b: &serde_json::Value| -> Option<glam::DVec3> {
+        let at: Vec<f64> = b
+            .get("at_mm")?
+            .as_array()?
+            .iter()
+            .map(serde_json::Value::as_f64)
+            .collect::<Option<_>>()?;
+        Some(glam::DVec3::from(<[f64; 3]>::try_from(at).ok()?))
+    };
+    let size = |b: &serde_json::Value| {
+        b.get("radius_mm")
+            .or_else(|| domain.get("radius_mm"))?
+            .as_f64()
+            .filter(|r| r.is_finite() && *r > 0.0)
+    };
+    let (at, radius) = (place(balls.get(of)?)?, size(&balls[of])?);
+    let others: Vec<(glam::DVec3, f64)> = balls
+        .iter()
+        .filter_map(|b| Some((place(b)?, size(b)?)))
+        .collect();
+    let step = 2.0 * radius;
+    let on = of
+        .checked_sub(1)
+        .and_then(|k| place(&balls[k]))
+        .and_then(|before| (at - before).try_normalize());
+    let to = on
+        .into_iter()
+        .chain([
+            glam::DVec3::X,
+            glam::DVec3::NEG_X,
+            glam::DVec3::Y,
+            glam::DVec3::NEG_Y,
+            glam::DVec3::Z,
+            glam::DVec3::NEG_Z,
+        ])
+        .map(|along| at + along * step)
+        // Touching is not overlapping, and two that touch are apart by their radii only to
+        // rounding.
+        .find(|to| {
+            others
+                .iter()
+                .all(|(c, r)| to.distance(*c) >= (r + radius) * (1.0 - 1e-9))
+        })
+        .unwrap_or_else(|| {
+            let past = others.iter().map(|(c, r)| c.x + r).fold(at.x, f64::max);
+            glam::DVec3::new(past + radius, at.y, at.z)
+        });
+    // Nine figures of the ball's own size, so a ball of 20 mm goes to 60.0 and not to
+    // 60.00000000000001, and one of a micron still touches.
+    let places = (9.0 - step.log10().floor()).clamp(1.0, 300.0) as usize;
+    let text = |v: f64| {
+        let said = format!("{v:.places$}");
+        let short = said.trim_end_matches('0');
+        let short = if short.ends_with('.') {
+            format!("{short}0")
+        } else {
+            short.to_string()
+        };
+        if short == "-0.0" {
+            "0.0".to_string()
+        } else {
+            short
+        }
+    };
+    Some((
+        "at_mm",
+        format!("[{}, {}, {}]", text(to.x), text(to.y), text(to.z)),
+    ))
 }
 
 /// How an entry says where on its domain's grid it is, which is what a click in a viewport can
