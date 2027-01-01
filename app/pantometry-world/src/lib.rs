@@ -1720,6 +1720,12 @@ pub enum DomainSpec {
         /// turned the body before the second is there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contact_stiffness_n_per_m: Option<f64>,
+        /// How hard the contacts are, if they stiffen as they sink, which round ones do: Hertz's
+        /// modulus of the two that touch, `1/E = (1 - v1^2) / E1 + (1 - v2^2) / E2` of their own.
+        /// Steel on steel it is about 110. In place of a stiffness, which is the same however hard
+        /// they are pressed; a file with both is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact_modulus_gpa: Option<f64>,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -3486,6 +3492,7 @@ impl DomainSpec {
                 walls,
                 contact_step_ms,
                 contact_stiffness_n_per_m,
+                contact_modulus_gpa,
             } => {
                 if clumps.is_empty() {
                     return Err(format!(
@@ -3520,6 +3527,9 @@ impl DomainSpec {
                 }
                 if let Some(k) = contact_stiffness_n_per_m {
                     system = system.with_contact_stiffness(Stiffness::from_si(*k));
+                }
+                if let Some(modulus) = contact_modulus_gpa {
+                    system = system.with_contact_modulus(Pressure::from_si(modulus * 1e9));
                 }
                 if let Some(why) = system.refusal() {
                     return Err(why.to_string());

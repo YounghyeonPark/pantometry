@@ -37,6 +37,7 @@ fn a_key_reads_as_what_it_is() {
         ("spin_rad_per_s", "spin"),
         ("contact_step_ms", "contact step"),
         ("contact_stiffness_n_per_m", "contact stiffness"),
+        ("contact_modulus_gpa", "contact modulus"),
         ("rolling_resistance_mm", "rolling resistance"),
         ("spinning_resistance_mm", "spinning resistance"),
     ] {
@@ -64,6 +65,21 @@ fn a_spin_is_in_radians_a_second() {
         units.contains(&("spin_rad_per_s".to_string(), "rad/s")),
         "{units:?}"
     );
+}
+
+/// A contact's modulus is in gigapascals, which no key was before it and no shipped scene is.
+#[test]
+fn a_modulus_is_in_gigapascals() {
+    let text = r#"{ "title": "a hit", "duration_s": 1, "frames": 1, "domains": [
+        { "kind": "clumps", "name": "one", "radius_mm": 10, "mass_kg": 1,
+          "clumps": [ { "at_m": [0, 0, 1], "balls": [ { "at_mm": [0, 0, 0] } ] } ],
+          "restitution": 1, "friction": 0, "contact_step_ms": 1, "contact_modulus_gpa": 110 } ] }"#;
+    let rows = form(text, "/domains/one").rows;
+    let unit = rows.iter().find_map(|r| match r {
+        Row::One(e) if e.label == "contact_modulus_gpa" => Some(e.unit),
+        _ => None,
+    });
+    assert_eq!(unit, Some("GPa"));
 }
 
 /// Numbers that carry no unit, and why each: a count, a ratio, a reduced quantity, or a property

@@ -282,6 +282,41 @@ fn contacts_that_give_let_the_late_end_share_the_hit() {
     assert!(soft.abs() < hard.abs() / 20.0, "{soft} of {hard}");
 }
 
+/// Three steel balls in a row and touching, the first coming at 1 m/s. On round contacts the last has
+/// 0.995 of it, where on springs it has 0.980, and one of them is at a wall for 70 us.
+#[test]
+fn a_modulus_in_the_file_is_hertzs() {
+    let of = |rest: &str, step: f64| {
+        text(
+            0.001,
+            FREE,
+            &format!(
+                r#"{rest} "radius_mm": 10, "mass_kg": 0.0327, "restitution": 1, "friction": 0,
+                "clumps": [ {{ "at_m": [0, 0, 0], "velocity_m_per_s": [1, 0, 0],
+                    "balls": [ {{ "at_mm": [0, 0, 0] }} ] }},
+                    {{ "at_m": [0.02, 0, 0], "balls": [ {{ "at_mm": [0, 0, 0] }} ] }},
+                    {{ "at_m": [0.04, 0, 0], "balls": [ {{ "at_mm": [0, 0, 0] }} ] }} ],
+                "contact_step_ms": {step}"#
+            ),
+            "",
+        )
+    };
+    let went = |rest: &str| {
+        let all = frames(&of(rest, 1.0));
+        places(all.last().unwrap()).0[2][0] - places(&all[0]).0[2][0]
+    };
+    let round = went(r#""contact_modulus_gpa": 110,"#);
+    let sprung = went(r#""contact_stiffness_n_per_m": 1e7,"#);
+    println!("the last went {round} m on round contacts and {sprung} m on springs");
+    assert!((round - 0.99455e-3).abs() < 2e-7, "{round}");
+    assert!((sprung - 0.98003e-3).abs() < 2e-7, "{sprung}");
+    // The three are longer about it than one is on a wall, and by a modulus a thousand times less
+    // `1000^(2/5)` longer, which is 1.5 ms or more.
+    let soft = of(r#""contact_modulus_gpa": 0.11,"#, 1.0);
+    let why = build(&soft).unwrap().run().unwrap_err().to_string();
+    assert!(why.contains("lasts longer than the contact step"), "{why}");
+}
+
 /// A ball that comes down midway on two side by side goes to one side of it, and to which is by the
 /// order the file has them in. With contacts that give it comes straight back at 0.2 m/s.
 #[test]
@@ -406,6 +441,12 @@ fn what_cannot_be_is_refused_before_anything_runs() {
         let rest = format!(r#"{all} "contact_stiffness_n_per_m": {k},"#);
         refused(&of(&rest, good, "1"), &["stiffness of a contact", k]);
     }
+    for modulus in ["0", "-110"] {
+        let rest = format!(r#"{all} "contact_modulus_gpa": {modulus},"#);
+        refused(&of(&rest, good, "1"), &["modulus of a contact", modulus]);
+    }
+    let both = format!(r#"{all} "contact_stiffness_n_per_m": 1e6, "contact_modulus_gpa": 110,"#);
+    refused(&of(&both, good, "1"), &["and not both"]);
     // A key nobody reads would be a body that ran without it, and there is no default for the step.
     refused(
         &of(

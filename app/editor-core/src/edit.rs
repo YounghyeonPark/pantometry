@@ -120,7 +120,7 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
     // settings form since it existed, and on a sweep's axis the moment one was drawn against them.
     // Every `_per_` key the format has is here, and `a_rate_is_labelled_as_a_rate` holds the next
     // one to having a ratio for a unit.
-    const SUFFIXES: [(&str, &str); 40] = [
+    const SUFFIXES: [(&str, &str); 41] = [
         ("m_per_s2", "m/s²"),
         ("w_per_m_k", "W/m·K"),
         ("w_per_m2_k", "W/m²·K"),
@@ -146,6 +146,7 @@ fn unit_and_suffix(key: &str) -> Option<(&'static str, usize)> {
         ("_mm2", "mm²"),
         ("_cm3", "cm³"),
         ("_deg", "°"),
+        ("_gpa", "GPa"),
         ("_mpa", "MPa"),
         ("_nm", "nm"),
         ("_um", "µm"),

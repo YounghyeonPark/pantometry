@@ -122,6 +122,25 @@ protects nothing.
   the first one's speed, which is what the closed form has, and rows of up to six keep to theirs to
   `1e-5` m/s. A tenth of a second of a ball dropped on a pyramid of thirty took 2.3 s to run and
   takes 0.23, since the blow is one hit and not hundreds.
+- **`Clumps::with_contact_modulus`**, and `contact_modulus_gpa` in a scene: contacts that stiffen as
+  they sink, as round ones do. With one stiffness a hit lasted as long however hard it was, and the
+  stiffness was a number no table of materials has. The force is now Hertz's,
+  `4/3 E sqrt(R) d^(3/2)`, from the modulus of the two that touch and their radii: a steel ball of
+  10 mm radius meets a wall at 1 m/s for 70 us and sinks 24 um, and at 10 m/s for 44 us and 151 um. Coming
+  out it gives back `e^2` of the work, as before. How deep a hit goes is within a thousandth of the
+  closed form and how long it lasts within a hundredth, on a wall and between unlike balls. A
+  hit at `s` times the speed is the same one `s^(4/5)` as deep, which the speeds of a leaning bar
+  keep to with friction and whatever is lost. Three alike in a row and touching go at -0.071, 0.076
+  and 0.995, where on springs they go at -0.13, 0.15 and 0.98.
+
+  The slower such a hit the longer, so a stop that left `1e-9` m/s was followed for longer than the
+  contact step and refused. What goes less than a millionth of a radius in a step is taken on a
+  spring stiff enough to be done in it, unless something faster strikes what creeps before it is done.
+  And a hit that loses nothing is made larger or smaller at the end to lose nothing, by some
+  ten-thousandths; where what was exchanged was less than the rounding that came to -635 times, and is
+  now left alone, with a stiffness too. One modulus serves every contact, walls too, and the
+  restitution does not fall with speed as a dented metal's does. Without the key nothing changes, to
+  the bit in five piles run before and after.
 - **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
   instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
   of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at
