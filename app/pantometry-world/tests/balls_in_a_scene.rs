@@ -403,6 +403,14 @@ fn what_cannot_be_is_refused_before_anything_runs() {
         ))
     };
     let step = r#", "contact_step_ms": 1"#;
+    // A hit takes no time here with a step or without, so what a wall is made of would go unread.
+    let steel = r#", "youngs_modulus_gpa": 206, "poisson_ratio": 0.3"#;
+    for step in ["", step] {
+        refused(
+            &rolls("", steel, step),
+            &["wall 1", "made of", "takes no time"],
+        );
+    }
     for kind in ["rolling", "spinning"] {
         let some = &format!(r#", "{kind}_resistance_mm": 1"#);
         let less = &format!(r#", "{kind}_resistance_mm": -1"#);

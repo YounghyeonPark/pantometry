@@ -57,8 +57,17 @@
 //! them push back as Hertz has it, with `4/3 E sqrt(R) d^(3/2)` at a depth `d`, so a harder hit is a
 //! shorter one, by the fifth root of the speed. Coming out they push with `1/e^3` of that times
 //! what is left of the depth, which is again `e^2` of the work. One so slow that it goes less than a
-//! millionth of a radius in a contact step would last too long, and is taken on a stiff spring. The three in a row go at -0.071,
-//! 0.076 and 0.995 then, whatever they are made of and however fast they met.
+//! millionth of a radius in a contact step would last too long, and is taken on a stiff spring. The
+//! three in a row go at -0.071, 0.076 and 0.995 then, whatever they are all made of and however fast
+//! they met, if not so slow as that.
+//!
+//! [`Clump::with_elasticity`] and [`Wall::with_elasticity`] say what each is made of instead, and a
+//! contact's modulus is then of the two that touch. In such a row it does matter: with a last one far
+//! softer than the others the blow is through the first two before it feels the third, and only that
+//! one goes, and with a first one far softer it strikes the other two as one body, and goes back at a
+//! third of its speed. So slow that they creep, they go as on springs whatever they are made of. A
+//! hit is followed in parts as short as the hardest contact in it needs, so one of steel on steel and
+//! on rubber takes tens of times the parts.
 //!
 //! A hit is followed in four hundred parts of a swing or more. Without friction that is within a
 //! ten-thousandth of the speed they met at; with it, or with nothing given back, a thousandth.
@@ -69,13 +78,14 @@
 //! - Two ends of a rod land together only if they are both there: within a hundredth of `g h^2`,
 //!   which at a millisecond is a tenth of a micron, and less in what a hit leaves of a step. Further
 //!   apart one lands first and spins the rod onto the other, unless the contacts give.
-//! - Contacts that give have one stiffness or one modulus for all of them, walls too. What is lost
-//!   goes by the restitution and not by how fast they met, where metal that is hit hard dents and
-//!   gives back less. The bodies stay where they are for as long as a hit lasts, gravity does nothing
-//!   in it, and a restitution under a hundredth is none. One that is still pressing harder than a
-//!   landing when the contact step is out, or that sinks, turns a body or takes two round each
-//!   other too far for that, is refused. The more bodies pass a hit on, the longer it lasts, so a
-//!   heap needs stiffer contacts than a ball does.
+//! - Contacts that give have one stiffness or one modulus for all of them, or go by what each body
+//!   and wall is made of, which is one thing all through. What is lost goes by the restitution and
+//!   not by how fast they met, where metal that is hit hard dents and gives back less, and not by
+//!   what they are made of. The bodies stay where they are for as long as a hit lasts, gravity does
+//!   nothing in it, and a restitution under a hundredth is none. One that is still pressing harder
+//!   than a landing when the contact step is out, or that sinks, turns a body or takes two round
+//!   each other too far for that, is refused. The more bodies pass a hit on, the longer it lasts, so
+//!   a heap needs stiffer contacts than a ball does.
 //! - Where friction jams a heap, one hit in fifty in several places does not settle as one, and is
 //!   taken a place at a time.
 //! - Two bodies that meet a third at one instant are taken one after the other, and which is first
@@ -99,7 +109,7 @@ use pantometry_units::{
     AccelerationVec, Energy, Length, LengthVec, Mass, Pressure, Stiffness, Time, VelocityVec,
 };
 
-use crate::collision::{Sphere, Surface};
+use crate::collision::{Elasticity, Sphere, Surface};
 use crate::lasting::against;
 use crate::spheres::{bad_surface, Wall};
 use crate::{conserved, HEAT};
@@ -132,7 +142,8 @@ const STRUCK: f64 = 1e-6;
 
 /// Parts of the period of a contact that gives which a hit is followed in, going in and coming out,
 /// the most parts one hit may take, and the restitution below which nothing is given back. A hit
-/// takes a few thousand parts, or a few tens of thousands at the least restitution.
+/// takes a few hundred parts to a few thousand, or a few tens of thousands at the least restitution or
+/// where one contact in it is ten thousand times softer than another.
 const FOLLOWED: f64 = 400.0;
 const RETURNS: f64 = 40.0;
 const FOLLOWS: usize = 1_000_000;
@@ -210,6 +221,7 @@ pub struct Clump {
     /// Furthest a ball's middle is from the clump's, and furthest any of it is, m.
     arm: f64,
     reach: f64,
+    elasticity: Option<Elasticity>,
     now: Pace,
 }
 
@@ -259,6 +271,7 @@ impl Clump {
             inertia,
             gives,
             eases,
+            elasticity: None,
             now: Pace {
                 at,
                 velocity: DVec3::ZERO,
@@ -279,6 +292,49 @@ impl Clump {
         let own = self.now.facing.conjugate() * spin;
         self.now.whirl = self.now.facing * (self.inertia * own);
         self
+    }
+
+    /// Say what it is made of, all through, so that its hits take time and go by it.
+    ///
+    /// Two that touch then push back as [`Clumps::with_contact_modulus`] has it, by the modulus
+    /// [`Elasticity::against`] makes of the two. Every body and every wall has to say, or none of
+    /// them; and a [`Clumps`] whose bodies do has no one stiffness or modulus besides.
+    ///
+    /// ```
+    /// use glam::DVec3;
+    /// use pantometry_core::{Domain, Exchange};
+    /// use pantometry_mechanics::{Clump, Clumps, Elasticity, Sphere, Surface};
+    /// use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Pressure, Time};
+    /// use pantometry_units::VelocityVec;
+    ///
+    /// // Three balls alike but for what they are made of, in a row and touching.
+    /// let steel = Elasticity::new(Pressure::from_si(206e9), 0.3);
+    /// let nylon = Elasticity::new(Pressure::from_si(3e9), 0.4);
+    /// let last = |made_of: [Elasticity; 3]| {
+    ///     let ball = |i: usize| {
+    ///         let at = LengthVec::m(0.02 * i as f64, 0.0, 0.0);
+    ///         let v = if i == 0 { 0.1 } else { 0.0 };
+    ///         Clump::new(&[Sphere::solid(Mass::kg(0.03), Length::mm(10.0), at)])
+    ///             .with_velocity(VelocityVec::m_per_s(v, 0.0, 0.0))
+    ///             .with_elasticity(made_of[i])
+    ///     };
+    ///     let row = [ball(0), ball(1), ball(2)];
+    ///     let bouncy = Surface::new(1.0, 0.0);
+    ///     let mut row = Clumps::new("row", &row, AccelerationVec::ZERO, bouncy, Time::ms(2.0));
+    ///     row.step(Time::ZERO, Time::ms(2.0), &mut Exchange::new()).unwrap();
+    ///     row.clump(2).velocity().to_si().x / 0.1
+    /// };
+    /// assert!(last([steel, steel, nylon]) > 0.99);
+    /// assert!(last([nylon, steel, steel]) < 0.9);
+    /// ```
+    pub fn with_elasticity(mut self, elasticity: Elasticity) -> Clump {
+        self.elasticity = Some(elasticity);
+        self
+    }
+
+    /// What it was said to be made of.
+    pub fn elasticity(&self) -> Option<Elasticity> {
+        self.elasticity
     }
 
     /// How much of it there is.
@@ -453,13 +509,14 @@ struct Touch {
     drag: f64,
 }
 
-/// What the contacts of these bodies give by: N/m, or Pa, or N/m for as long as all that meet creep
-/// and would have the modulus if they did not.
+/// What the contacts of these bodies give by: N/m, or Pa, or what the two that touch are made of, or
+/// N/m for as long as all that meet creep and would go by one of the last two if they did not.
 #[derive(Clone, Copy, Debug)]
 enum Give {
     Stiffness(f64),
     Modulus(f64),
-    Creep { stiffness: f64, modulus: f64 },
+    Each,
+    Creep(f64),
 }
 
 /// How a contact that gives pushes back: with this much for each metre, or for each metre to the
@@ -685,7 +742,8 @@ impl Clumps {
     /// `4/3 E sqrt(R) d^(3/2)`. `R` is `r1 r2 / (r1 + r2)` between two balls and the ball's own radius
     /// at a wall, and `E` is this modulus, which is of the two that touch:
     /// `1/E = (1 - v1^2) / E1 + (1 - v2^2) / E2` of their Young's moduli and Poisson ratios. Steel on
-    /// steel it is about 110 GPa. Every contact has the same one.
+    /// steel it is about 110 GPa. Every contact has the same one, and where they are not all alike
+    /// [`Clump::with_elasticity`] says of each what it is made of.
     ///
     /// A ball of mass `m` that meets a wall at `v` sinks by `d = (15 m v^2 / (16 E sqrt(R)))^(2/5)`,
     /// and with nothing lost is there for `2.943 d / v`, so ten times the speed is 0.63 of the time.
@@ -804,6 +862,9 @@ impl Clumps {
                     modulus,
                 ));
             }
+        }
+        if let Some(why) = self.made_of_nothing() {
+            return Some(why);
         }
         if !(self.step > 0.0 && self.step.is_finite()) {
             return Some(self.refuse("the contact step", self.step));
@@ -1004,24 +1065,76 @@ impl Clumps {
         }
     }
 
+    /// What is wrong with what the bodies and walls are made of, if they say.
+    fn made_of_nothing(&self) -> Option<Violation> {
+        let bodies = (self.bodies.iter().enumerate()).map(|(i, c)| ("body", i, c.elasticity));
+        let walls = (self.walls.iter().enumerate()).map(|(w, wall)| ("wall", w, wall.elasticity));
+        let (mut says, mut silent) = (None, None);
+        for (what, n, elasticity) in bodies.chain(walls) {
+            let Some(elasticity) = elasticity else {
+                silent = silent.or(Some((what, n)));
+                continue;
+            };
+            if let Some((which, value)) = elasticity.wrong() {
+                return Some(self.refuse(format!("{which} of {what} {n}"), value));
+            }
+            says = says.or(Some((what, n, elasticity.youngs_modulus.to_si())));
+        }
+        let (what, n, modulus) = says?;
+        if let Some((other, m)) = silent {
+            return Some(self.refuse(
+                format!(
+                    "{what} {n} says what it is made of and {other} {m} does not, and a contact goes \
+                     by both; the Young's modulus of the first, Pa"
+                ),
+                modulus,
+            ));
+        }
+        let one = (self.stiffness.map(|k| ("stiffness, N/m", k)))
+            .or(self.modulus.map(|e| ("modulus, Pa", e)));
+        one.map(|(which, value)| {
+            self.refuse(
+                format!(
+                    "the contacts have one {which}, and the bodies say what they are made of; one or \
+                     the other"
+                ),
+                value,
+            )
+        })
+    }
+
     /// What the contacts give by, if they do.
     fn give(&self) -> Option<Give> {
-        (self.stiffness.map(Give::Stiffness)).or(self.modulus.map(Give::Modulus))
+        let each = self.bodies.iter().any(|c| c.elasticity.is_some());
+        (self.stiffness.map(Give::Stiffness))
+            .or(self.modulus.map(Give::Modulus))
+            .or(each.then_some(Give::Each))
+    }
+
+    /// The modulus of a contact from what the two that touch are made of, Pa.
+    fn modulus_at(&self, hit: Hit) -> f64 {
+        let (one, other) = match hit {
+            Hit::Pair((i, _), (j, _)) => (self.bodies[i].elasticity, self.bodies[j].elasticity),
+            Hit::Wall((i, _), w) => (self.bodies[i].elasticity, self.walls[w].elasticity),
+        };
+        // Refused before any step where one does not say, and nothing that is not a number is taken.
+        let modulus = one.zip(other).map(|(a, b)| a.against(b).to_si());
+        modulus.unwrap_or(f64::NAN)
     }
 
     /// How a contact pushes back while a hit lasts.
     fn law(&self, hit: Hit, give: Give) -> Law {
         let radius = |(i, k): (usize, usize)| self.bodies[i].balls[k].1;
-        match give {
-            Give::Stiffness(k) | Give::Creep { stiffness: k, .. } => Law::Spring(k),
-            Give::Modulus(modulus) => {
-                let r = match hit {
-                    Hit::Pair(a, b) => radius(a) / (1.0 + radius(a) / radius(b)),
-                    Hit::Wall(a, _) => radius(a),
-                };
-                Law::Round(4.0 / 3.0 * modulus * r.sqrt())
-            }
-        }
+        let modulus = match give {
+            Give::Stiffness(k) | Give::Creep(k) => return Law::Spring(k),
+            Give::Modulus(modulus) => modulus,
+            Give::Each => self.modulus_at(hit),
+        };
+        let r = match hit {
+            Hit::Pair(a, b) => radius(a) / (1.0 + radius(a) / radius(b)),
+            Hit::Wall(a, _) => radius(a),
+        };
+        Law::Round(4.0 / 3.0 * modulus * r.sqrt())
     }
 
     /// The speed below which bodies creep onto a round contact and do not hit it.
@@ -2089,10 +2202,10 @@ impl Clumps {
                     p.wakes = time - depth / p.fastest;
                     continue;
                 }
-                if let Give::Creep { modulus, .. } = give {
+                if let (Give::Creep(_), Some(give)) = (give, self.give()) {
                     if -rate >= self.creep(t.hit) {
                         // This one does not creep, and what creeps is no reason to have it on a spring.
-                        return self.followed(was, hit, Give::Modulus(modulus));
+                        return self.followed(was, hit, give);
                     }
                 }
                 p.met = true;
@@ -2341,14 +2454,15 @@ impl Clumps {
         }
         let surface = self.surface_at(hit);
         if let Some(give) = self.give() {
-            // So slow, nothing tells how stiff it was from where they go.
+            // So slow, one spring does for every contact of it, whatever they are made of. That is not
+            // how unlike ones share a blow, but this is ten microns a second, for
+            // 10 mm and a millisecond.
             let give = match give {
-                Give::Modulus(modulus) if -opening < self.creep(hit) => {
+                Give::Modulus(_) | Give::Each if -opening < self.creep(hit) => {
                     let (answers, n) = (self.answers(&motion.paces), spot.normal);
                     let light = Clumps::yields(&answers, hit, &spot, n).dot(n);
                     let quick = SHORT * std::f64::consts::PI / self.step;
-                    let stiffness = quick * quick / light;
-                    Give::Creep { stiffness, modulus }
+                    Give::Creep(quick * quick / light)
                 }
                 give => give,
             };

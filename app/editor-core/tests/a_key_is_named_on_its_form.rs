@@ -38,6 +38,7 @@ fn a_key_reads_as_what_it_is() {
         ("contact_step_ms", "contact step"),
         ("contact_stiffness_n_per_m", "contact stiffness"),
         ("contact_modulus_gpa", "contact modulus"),
+        ("youngs_modulus_gpa", "youngs modulus"),
         ("rolling_resistance_mm", "rolling resistance"),
         ("spinning_resistance_mm", "spinning resistance"),
     ] {

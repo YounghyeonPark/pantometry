@@ -35,7 +35,7 @@
 use glam::DVec3;
 use pantometry_core::conserved::quantity;
 use pantometry_core::{Domain, Exchange, Kind, Ledger, Violation};
-use pantometry_units::{Energy, Length, LengthVec, Mass, Time, VelocityVec};
+use pantometry_units::{Energy, Length, LengthVec, Mass, Pressure, Time, VelocityVec};
 
 use crate::rigid::Inertia;
 
@@ -200,6 +200,67 @@ impl Surface {
             restitution: restitution.clamp(0.0, 1.0),
             friction: friction.max(0.0),
         }
+    }
+}
+
+/// How a material gives under a load, as a table of materials has it.
+///
+/// Given to every [`Clump`](crate::Clump) and [`Wall`](crate::Wall) of a
+/// [`Clumps`](crate::Clumps), it is what their contacts push back by while a hit lasts:
+/// [`Clumps::with_contact_modulus`](crate::Clumps::with_contact_modulus) has the law, and the modulus
+/// there is this one of each of the two that touch.
+///
+/// ```
+/// use pantometry_mechanics::Elasticity;
+/// use pantometry_units::Pressure;
+///
+/// let steel = Elasticity::new(Pressure::from_si(206e9), 0.3);
+/// let glass = Elasticity::new(Pressure::from_si(70e9), 0.22);
+/// assert!((steel.against(steel).to_si() - 113.2e9).abs() < 0.1e9);
+/// assert!((steel.against(glass).to_si() - 55.5e9).abs() < 0.1e9);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elasticity {
+    /// Young's modulus.
+    pub youngs_modulus: Pressure,
+    /// Poisson's ratio, over -1 and up to a half, which rubber nearly has.
+    pub poisson_ratio: f64,
+}
+
+impl Elasticity {
+    /// A material of this Young's modulus and Poisson's ratio.
+    pub fn new(youngs_modulus: Pressure, poisson_ratio: f64) -> Elasticity {
+        Elasticity {
+            youngs_modulus,
+            poisson_ratio,
+        }
+    }
+
+    /// The modulus a round contact of this on another has, `1/E = (1 - v1^2) / E1 + (1 - v2^2) / E2`.
+    ///
+    /// Not a number if either is what no material is, which whoever is given it refuses.
+    pub fn against(self, other: Elasticity) -> Pressure {
+        if self.wrong().or(other.wrong()).is_some() {
+            return Pressure::from_si(f64::NAN);
+        }
+        Pressure::from_si(1.0 / (self.yields() + other.yields()))
+    }
+
+    /// `(1 - v^2) / E`, 1/Pa.
+    fn yields(self) -> f64 {
+        (1.0 - self.poisson_ratio * self.poisson_ratio) / self.youngs_modulus.to_si()
+    }
+
+    /// What of it no material has, if anything.
+    pub(crate) fn wrong(self) -> Option<(&'static str, f64)> {
+        let (e, v) = (self.youngs_modulus.to_si(), self.poisson_ratio);
+        if !(e > 0.0 && e.is_finite()) {
+            return Some(("the Young's modulus, Pa,", e));
+        }
+        if !(v > -1.0 && v <= 0.5) {
+            return Some(("the Poisson's ratio, over -1 and up to a half,", v));
+        }
+        None
     }
 }
 

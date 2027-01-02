@@ -141,6 +141,22 @@ protects nothing.
   now left alone, with a stiffness too. One modulus serves every contact, walls too, and the
   restitution does not fall with speed as a dented metal's does. Without the key nothing changes, to
   the bit in five piles run before and after.
+- **`Clump::with_elasticity` and `Wall::with_elasticity`**, and `youngs_modulus_gpa` with
+  `poisson_ratio` in a scene, on a body, a wall or the whole domain: what each is made of. One modulus
+  served every contact, so a steel ball met a rubber wall as it met a steel one, and the number to
+  state was of a pair, which no table of materials has. A contact now goes by
+  `1/E = (1 - v1^2) / E1 + (1 - v2^2) / E2` of the two that touch. How deep a hit goes is within four
+  ten-thousandths of Hertz's closed form and how long it lasts within a hundredth, for five pairs from
+  steel on steel to cork on rubber. Of three alike in a row and touching, a last one a hundred
+  thousand times softer takes all of it, and a first one as soft comes back at a third of its speed from
+  the other two as from one body: both are exact in the limit, and the first is out by 0.12 times how
+  much softer it is. Where all are of one thing it is the one modulus that makes, to the bit.
+
+  A body and a wall all state it or none does, and not beside a stiffness or a modulus of the
+  contacts; a wall of `HardSpheres`, where a hit takes no time, is refused for stating it. A body is of
+  one thing all through, and what is lost still goes by the restitution and not by the material. A
+  hit with a soft and a hard contact in it is followed in parts short enough for the hard one: 3 ms for
+  three balls with one a hundred thousand times softer, against 0.2 ms alike.
 - **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
   instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
   of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at

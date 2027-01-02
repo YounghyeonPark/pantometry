@@ -20,7 +20,7 @@
 
 use pantometry::core::mixture::Mix;
 // `Surface` is one of this format's own words already, for what a face radiates or a cut follows.
-use pantometry::mechanics::{Clump, Clumps, Sphere, Surface as Bounciness, Wall};
+use pantometry::mechanics::{Clump, Clumps, Elasticity, Sphere, Surface as Bounciness, Wall};
 use pantometry::prelude::*;
 use pantometry::units::{DynamicViscosity, ThermalConductivity};
 // `Reading` belongs below the layers, because it crosses one: a domain produces it and a view
@@ -614,6 +614,13 @@ pub struct ClumpSpec {
     /// How fast it starts turning, about each of the scene's axes.
     #[serde(default, skip_serializing_if = "at_rest")]
     pub spin_rad_per_s: [f64; 3],
+    /// Young's modulus of what it is made of, as a table of materials has it, in place of the
+    /// domain's. Said together with `poisson_ratio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youngs_modulus_gpa: Option<f64>,
+    /// Poisson's ratio of what it is made of: 0.3 for most metals and near a half for rubber.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poisson_ratio: Option<f64>,
     /// The balls it is made of.
     pub balls: Vec<MemberSpec>,
 }
@@ -656,8 +663,11 @@ impl ClumpSpec {
         index: usize,
         radius_mm: Option<f64>,
         mass_kg: Option<f64>,
+        all: Option<Elasticity>,
     ) -> Result<Clump, String> {
         let turn = self.turned(name, index)?;
+        let whose = || format!("{name}: body {index}");
+        let own = made_of(whose, self.youngs_modulus_gpa, self.poisson_ratio)?;
         let mut balls = Vec::with_capacity(self.balls.len());
         for (j, ball) in self.balls.iter().enumerate() {
             let given = |own: Option<f64>, all: Option<f64>, key: &str| {
@@ -676,9 +686,13 @@ impl ClumpSpec {
                 Filled::Shell => Sphere::shell(mass, radius, at),
             });
         }
-        Ok(Clump::new(&balls)
+        let body = Clump::new(&balls)
             .with_velocity(VelocityVec::from_si(self.velocity_m_per_s.into()))
-            .with_spin(self.spin_rad_per_s.into()))
+            .with_spin(self.spin_rad_per_s.into());
+        Ok(match own.or(all) {
+            Some(elasticity) => body.with_elasticity(elasticity),
+            None => body,
+        })
     }
 }
 
@@ -719,11 +733,38 @@ pub struct WallSpec {
     /// `contact_step_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spinning_resistance_mm: Option<f64>,
+    /// Young's modulus of what it is made of, as a table of materials has it, in place of the
+    /// domain's. Said together with `poisson_ratio`, and only in a `clumps` domain: a hit in a `balls`
+    /// takes no time, and one whose wall says is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youngs_modulus_gpa: Option<f64>,
+    /// Poisson's ratio of what it is made of: 0.3 for most metals and near a half for rubber.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poisson_ratio: Option<f64>,
+}
+
+/// What a body or a wall says it is made of, if it does. `whose` is who is asked, and one that states
+/// half of it is told so and not given the other half from somewhere else.
+fn made_of(
+    whose: impl Fn() -> String,
+    youngs_modulus_gpa: Option<f64>,
+    poisson_ratio: Option<f64>,
+) -> Result<Option<Elasticity>, String> {
+    let (has, not) = match (youngs_modulus_gpa, poisson_ratio) {
+        (None, None) => return Ok(None),
+        (Some(e), Some(v)) => return Ok(Some(Elasticity::new(Pressure::from_si(e * 1e9), v))),
+        (Some(_), None) => ("youngs_modulus_gpa", "poisson_ratio"),
+        (None, Some(_)) => ("poisson_ratio", "youngs_modulus_gpa"),
+    };
+    Err(format!(
+        "{} has a `{has}` and no `{not}`, and a contact takes both",
+        whose()
+    ))
 }
 
 impl WallSpec {
-    /// The wall, or that its normal points nowhere.
-    fn build(&self, name: &str, index: usize) -> Result<Wall, String> {
+    /// The wall, or that its normal points nowhere. `all` is what it is made of if it does not say.
+    fn build(&self, name: &str, index: usize, all: Option<Elasticity>) -> Result<Wall, String> {
         let stated = glam::DVec3::from(self.normal);
         let length = stated.length();
         // Below the least normal number a division loses the direction it is for.
@@ -745,9 +786,13 @@ impl WallSpec {
             },
         );
         let lever = |mm: Option<f64>| Length::mm(mm.unwrap_or(0.0));
-        Ok(wall
+        let mut wall = wall
             .with_rolling_resistance(lever(self.rolling_resistance_mm))
-            .with_spinning_resistance(lever(self.spinning_resistance_mm)))
+            .with_spinning_resistance(lever(self.spinning_resistance_mm));
+        let whose = || format!("{name}: wall {index}");
+        let own = made_of(whose, self.youngs_modulus_gpa, self.poisson_ratio)?;
+        wall.elasticity = own.or(all);
+        Ok(wall)
     }
 }
 
@@ -1726,6 +1771,14 @@ pub enum DomainSpec {
         /// they are pressed; a file with both is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contact_modulus_gpa: Option<f64>,
+        /// Young's modulus of every body and wall that does not state its own. With what each is made
+        /// of stated, a contact's modulus is the one above worked out for the two that touch, so this
+        /// is in place of it and of a stiffness. All of them have one or none has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        youngs_modulus_gpa: Option<f64>,
+        /// Poisson's ratio of every body and wall that does not state its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poisson_ratio: Option<f64>,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -3463,7 +3516,7 @@ impl DomainSpec {
                     },
                 );
                 for (w, wall) in walls.iter().enumerate() {
-                    system = system.with_wall(wall.build(name, w)?);
+                    system = system.with_wall(wall.build(name, w, None)?);
                 }
                 if let Some(mm) = rolling_resistance_mm {
                     system = system.with_rolling_resistance(Length::mm(*mm));
@@ -3493,17 +3546,20 @@ impl DomainSpec {
                 contact_step_ms,
                 contact_stiffness_n_per_m,
                 contact_modulus_gpa,
+                youngs_modulus_gpa,
+                poisson_ratio,
             } => {
                 if clumps.is_empty() {
                     return Err(format!(
                         "{name}: `clumps` is empty, so there is nothing to move"
                     ));
                 }
+                let all = made_of(|| name.clone(), *youngs_modulus_gpa, *poisson_ratio)?;
                 let g = environment.map_or(G0.to_si(), |e| e.gravity_m_per_s2);
                 let set = clumps
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| c.build(name, i, *radius_mm, *mass_kg))
+                    .map(|(i, c)| c.build(name, i, *radius_mm, *mass_kg, all))
                     .collect::<Result<Vec<_>, _>>()?;
                 // As `Balls`: the fields and not `Surface::new`, which clamps.
                 let mut system = Clumps::new(
@@ -3517,7 +3573,7 @@ impl DomainSpec {
                     Time::from_si(contact_step_ms * 1e-3),
                 );
                 for (w, wall) in walls.iter().enumerate() {
-                    system = system.with_wall(wall.build(name, w)?);
+                    system = system.with_wall(wall.build(name, w, all)?);
                 }
                 if let Some(mm) = rolling_resistance_mm {
                     system = system.with_rolling_resistance(Length::mm(*mm));

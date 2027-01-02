@@ -47,7 +47,7 @@ pub mod spheres;
 pub mod tree;
 
 pub use clumps::{Clump, Clumps};
-pub use collision::{rebound, resolve, Rolling, Sphere, Surface};
+pub use collision::{rebound, resolve, Elasticity, Rolling, Sphere, Surface};
 pub use rigid::{Inertia, RigidBody};
 pub use spheres::{HardSpheres, Wall};
 pub use tree::TreeNBody;

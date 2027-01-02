@@ -317,6 +317,79 @@ fn a_modulus_in_the_file_is_hertzs() {
     assert!(why.contains("lasts longer than the contact step"), "{why}");
 }
 
+/// What each is made of, as the file has it: the domain's for whatever does not say, and its own for a
+/// body or a wall that does. A steel ball is on a steel wall for 69.5 us at 1 m/s, which Hertz has for
+/// 206 GPa and 0.3. Of three in a row with the last of rubber, that one goes and the others stay; with
+/// the first of rubber it comes back at a third of its speed.
+#[test]
+fn what_each_is_made_of_is_in_the_file() {
+    let steel = r#""youngs_modulus_gpa": 206, "poisson_ratio": 0.3"#;
+    let rubber = r#""youngs_modulus_gpa": 0.01, "poisson_ratio": 0.5"#;
+    let on_wall = |body: &str, wall: &str, step: f64| {
+        let json = text(
+            0.02,
+            FREE,
+            &format!(
+                r#"{steel}, "radius_mm": 10, "mass_kg": 0.0327, "restitution": 1, "friction": 0,
+                "clumps": [ {{ "at_m": [0, 0, 0.0101], "velocity_m_per_s": [0, 0, -1] {body},
+                    "balls": [ {{ "at_mm": [0, 0, 0] }} ] }} ],
+                "walls": [ {{ "normal": [0, 0, 1], "restitution": 1, "friction": 0 {wall} }} ],
+                "contact_step_ms": {step}"#
+            ),
+            "",
+        );
+        let ran = build(&json).unwrap_or_else(|w| panic!("{w}")).run();
+        ran.map(|_| ()).map_err(|w| w.to_string())
+    };
+    let own = format!(", {rubber}");
+    assert_eq!(on_wall("", "", 0.0702), Ok(()));
+    // On either of them it is there for 2.6 ms.
+    for (body, wall, step) in [("", "", 0.0688), (&own, "", 2.5), ("", &own, 2.5)] {
+        let why = on_wall(body, wall, step).unwrap_err();
+        assert!(why.contains("lasts longer than the contact step"), "{why}");
+    }
+    assert_eq!(on_wall(&own, "", 2.7), Ok(()));
+    assert_eq!(on_wall("", &own, 2.7), Ok(()));
+
+    let row = |soft: usize| {
+        let body = |i: usize| {
+            let (x, v) = (0.02 * i as f64, if i == 0 { 1 } else { 0 });
+            let own = if i == soft { &own } else { "" };
+            format!(
+                r#"{{ "at_m": [{x}, 0, 0], "velocity_m_per_s": [{v}, 0, 0] {own},
+                    "balls": [ {{ "at_mm": [0, 0, 0] }} ] }}"#
+            )
+        };
+        let json = text(
+            0.02,
+            FREE,
+            &format!(
+                r#"{steel}, "radius_mm": 10, "mass_kg": 0.0327, "restitution": 1, "friction": 0,
+                "clumps": [ {}, {}, {} ], "contact_step_ms": 10"#,
+                body(0),
+                body(1),
+                body(2)
+            ),
+            "",
+        );
+        let all = frames(&json);
+        let (was, now) = (places(&all[0]).0, places(all.last().unwrap()).0);
+        [0, 1, 2].map(|i| (now[i][0] - was[i][0]) * 1e3)
+    };
+    let (last, first) = (row(2), row(0));
+    println!("gone, mm: {last:?} with the last soft, {first:?} with the first");
+    // In 20 ms. Steel on rubber is 8490 times softer than on steel, and the speeds are within a
+    // thousandth of what they come to with no end to that.
+    for (went, want) in [
+        (last, [0.0, 0.0, 20.0]),
+        (first, [-20.0 / 3.0, 40.0 / 3.0, 40.0 / 3.0]),
+    ] {
+        for (x, y) in went.iter().zip(want) {
+            assert!((x - y).abs() < 1e-3 * 20.0, "{went:?}");
+        }
+    }
+}
+
 /// A ball that comes down midway on two side by side goes to one side of it, and to which is by the
 /// order the file has them in. With contacts that give it comes straight back at 0.2 m/s.
 #[test]
@@ -447,6 +520,31 @@ fn what_cannot_be_is_refused_before_anything_runs() {
     }
     let both = format!(r#"{all} "contact_stiffness_n_per_m": 1e6, "contact_modulus_gpa": 110,"#);
     refused(&of(&both, good, "1"), &["and not both"]);
+    // What they are made of: half of it, on any of the three that can say; what nothing is; only some
+    // of them; and a modulus of the contacts besides.
+    let (e, v) = (r#""youngs_modulus_gpa": 206"#, r#""poisson_ratio": 0.3"#);
+    let metal = |half: &str| good.replace("1], ", &format!("1], {half}, "));
+    assert_ne!(metal(e), good);
+    let slab = |made: &str| {
+        format!(r#"{{ "normal": [1, 0, 0], "restitution": 1, "friction": 0, {made} }}"#)
+    };
+    for (half, rest) in [(e, "no `poisson_ratio`"), (v, "no `youngs_modulus_gpa`")] {
+        refused(&of(&format!("{all} {half},"), good, "1"), &[rest]);
+        refused(&of(all, &metal(half), "1"), &["body 0", rest]);
+        refused(&wall(&slab(half)), &["wall 1", rest]);
+    }
+    let both = format!("{e}, {v}");
+    refused(
+        &of(all, &format!("{}, {}", stated, metal(&both)), "1"),
+        &["body 1 says", "body 0 does not"],
+    );
+    refused(&wall(&slab(&both)), &["wall 1 says", "body 0 does not"]);
+    let none = format!(r#"{all} "youngs_modulus_gpa": -206, {v},"#);
+    refused(&of(&none, good, "1"), &["Young's modulus", "body 0"]);
+    let none = format!(r#"{all} {e}, "poisson_ratio": 0.6,"#);
+    refused(&of(&none, good, "1"), &["Poisson's ratio", "body 0"]);
+    let twice = format!(r#"{all} {both}, "contact_modulus_gpa": 110,"#);
+    refused(&of(&twice, good, "1"), &["one or the other"]);
     // A key nobody reads would be a body that ran without it, and there is no default for the step.
     refused(
         &of(

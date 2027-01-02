@@ -75,7 +75,7 @@ use pantometry_core::conserved::quantity;
 use pantometry_core::{Bodies, Domain, Exchange, Kind, Ledger, Reading, Violation};
 use pantometry_units::{AccelerationVec, Energy, Length, LengthVec, Time, VelocityVec};
 
-use crate::collision::{rebound, strike, turning, Sphere, Surface};
+use crate::collision::{rebound, strike, turning, Elasticity, Sphere, Surface};
 use crate::lasting::{press, Half, Hit, Touch};
 use crate::{conserved, Ground, HEAT};
 
@@ -139,6 +139,8 @@ pub struct Wall {
     /// The lever of the wall's resistance to a ball spinning on the spot; zero lets it spin for
     /// ever.
     pub spinning: Length,
+    /// What it is made of, which [`Clumps`](crate::Clumps) has its contacts give by.
+    pub elasticity: Option<Elasticity>,
 }
 
 impl Wall {
@@ -149,6 +151,7 @@ impl Wall {
             surface,
             rolling: Length::ZERO,
             spinning: Length::ZERO,
+            elasticity: None,
         }
     }
 
@@ -221,6 +224,16 @@ impl Wall {
     /// ```
     pub fn with_spinning_resistance(mut self, lever: Length) -> Wall {
         self.spinning = lever;
+        self
+    }
+
+    /// Say what it is made of, so that what hits it is there for a time.
+    ///
+    /// For a wall of [`Clumps`](crate::Clumps), as [`Clump::with_elasticity`](crate::Clump::with_elasticity)
+    /// is for a body. In [`HardSpheres`] a hit takes no time whatever the wall is made of, and one
+    /// with this is refused.
+    pub fn with_elasticity(mut self, elasticity: Elasticity) -> Wall {
+        self.elasticity = Some(elasticity);
         self
     }
 }
@@ -516,6 +529,15 @@ impl HardSpheres {
             }
             if let Some((what, value)) = bad_surface(&wall.surface) {
                 return Some(self.refuse(format!("{what} of wall {w}"), value));
+            }
+            if let Some(elasticity) = wall.elasticity {
+                return Some(self.refuse(
+                    format!(
+                        "wall {w} says what it is made of, and a hit takes no time here, so nothing \
+                         would go by it; `Clumps` has hits that do. Its Young's modulus, Pa"
+                    ),
+                    elasticity.youngs_modulus.to_si(),
+                ));
             }
             for (kind, lever) in [("rolling", wall.rolling), ("spinning", wall.spinning)] {
                 let lever = lever.to_si();
