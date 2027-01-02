@@ -208,7 +208,8 @@ impl Surface {
 /// Given to every [`Clump`](crate::Clump) and [`Wall`](crate::Wall) of a
 /// [`Clumps`](crate::Clumps), it is what their contacts push back by while a hit lasts:
 /// [`Clumps::with_contact_modulus`](crate::Clumps::with_contact_modulus) has the law, and the modulus
-/// there is this one of each of the two that touch.
+/// there is this one of each of the two that touch. With [`Elasticity::with_yield_strength`] a hit that is
+/// hard enough dents it, and gives back less the harder it is.
 ///
 /// ```
 /// use pantometry_mechanics::Elasticity;
@@ -225,6 +226,8 @@ pub struct Elasticity {
     pub youngs_modulus: Pressure,
     /// Poisson's ratio, over -1 and up to a half, which rubber nearly has.
     pub poisson_ratio: f64,
+    /// The stress it yields at, pulled one way. Without one nothing dents it.
+    pub yield_strength: Option<Pressure>,
 }
 
 impl Elasticity {
@@ -233,7 +236,49 @@ impl Elasticity {
         Elasticity {
             youngs_modulus,
             poisson_ratio,
+            yield_strength: None,
         }
+    }
+
+    /// Say what stress it yields at, so that a hard hit leaves a dent in it.
+    ///
+    /// Where two touch, the one that yields at less is the one that dents. Its contact goes by
+    /// Hertz until the middle of it presses at 1.6 times this, and no part of it presses harder than
+    /// that from there on. What made the dent is not given back. A ball of radius `R` and mass `m` that
+    /// meets a wall faster than `V = sqrt(16/15 (pi/2)^5 p^5 R^3 / (E^4 m))`, with `p` that pressure
+    /// and `E` the modulus of the two, leaves it at
+    /// `sqrt(6 sqrt(3) / 5) sqrt(1 - x^2 / 6) (x / (x + 2 sqrt(6/5 - x^2 / 5)))^(1/4)` of its speed for
+    /// `x = V / v`: 1 at `V`, and far past it `1.185 x^(1/4)`. That is Thornton's, of elastic and then
+    /// perfectly plastic spheres. The restitution of the [`Surface`] is what else is lost, and the two
+    /// are multiplied.
+    ///
+    /// ```
+    /// use pantometry_core::{Domain, Exchange};
+    /// use pantometry_mechanics::{Clump, Clumps, Elasticity, Ground, Sphere, Surface, Wall};
+    /// use pantometry_units::{AccelerationVec, Length, LengthVec, Mass, Pressure, Time};
+    /// use pantometry_units::VelocityVec;
+    ///
+    /// // A 10 mm steel ball on a steel wall, which yields at 1 GPa: from 0.14 m/s it dents it.
+    /// let steel = Elasticity::new(Pressure::from_si(206e9), 0.3)
+    ///     .with_yield_strength(Pressure::from_si(1e9));
+    /// let bouncy = Surface::new(1.0, 0.0);
+    /// let back = |v: f64| {
+    ///     let at = LengthVec::m(0.0, 0.0, 0.01);
+    ///     let ball = Clump::new(&[Sphere::solid(Mass::kg(0.0327), Length::mm(10.0), at)])
+    ///         .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -v))
+    ///         .with_elasticity(steel);
+    ///     let mut floor = Clumps::new("floor", &[ball], AccelerationVec::ZERO, bouncy, Time::ms(1.0))
+    ///         .with_wall(Wall::new(Ground::floor(), bouncy).with_elasticity(steel));
+    ///     floor.step(Time::ZERO, Time::ms(1.0), &mut Exchange::new()).unwrap();
+    ///     floor.clump(0).velocity().to_si().z / v
+    /// };
+    /// assert!((back(0.1) - 1.0).abs() < 1e-9);
+    /// assert!((back(1.0) - 0.714).abs() < 1e-3);
+    /// assert!((back(5.0) - 0.484).abs() < 1e-3);
+    /// ```
+    pub fn with_yield_strength(mut self, yield_strength: Pressure) -> Elasticity {
+        self.yield_strength = Some(yield_strength);
+        self
     }
 
     /// The modulus a round contact of this on another has, `1/E = (1 - v1^2) / E1 + (1 - v2^2) / E2`.
@@ -260,7 +305,8 @@ impl Elasticity {
         if !(v > -1.0 && v <= 0.5) {
             return Some(("the Poisson's ratio, over -1 and up to a half,", v));
         }
-        None
+        let strength = self.yield_strength.map(Pressure::to_si);
+        (strength.filter(|y| !(*y > 0.0 && y.is_finite()))).map(|y| ("the yield strength, Pa,", y))
     }
 }
 

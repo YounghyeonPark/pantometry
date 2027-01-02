@@ -390,6 +390,51 @@ fn what_each_is_made_of_is_in_the_file() {
     }
 }
 
+/// What each yields at, as the file has it. A 10 mm steel ball comes off a steel wall at 1 m/s with 0.714
+/// of its speed where they yield at 1000 MPa and with 0.342 at 300, by Thornton's closed form, the
+/// restitution multiplies that, and of two that touch the one that yields at less is the one that says.
+/// A body or wall that states its own modulus is not of the domain's metal, and nothing dents it.
+#[test]
+fn what_each_yields_at_is_in_the_file() {
+    let steel = r#""youngs_modulus_gpa": 206, "poisson_ratio": 0.3"#;
+    let back = |all: &str, body: &str, wall: &str, e: f64| {
+        let json = text(
+            0.02,
+            FREE,
+            &format!(
+                r#"{all} "radius_mm": 10, "mass_kg": 0.0327, "restitution": 1, "friction": 0,
+                "clumps": [ {{ "at_m": [0, 0, 0.01], "velocity_m_per_s": [0, 0, -1] {body},
+                    "balls": [ {{ "at_mm": [0, 0, 0] }} ] }} ],
+                "walls": [ {{ "normal": [0, 0, 1], "restitution": {e}, "friction": 0 {wall} }} ],
+                "contact_step_ms": 1"#
+            ),
+            LUMP,
+        );
+        let all = frames(&json);
+        (places(all.last().unwrap()).0[0][2] - places(&all[0]).0[0][2]) / 0.02
+    };
+    let hard = format!(r#"{steel}, "yield_strength_mpa": 1000,"#);
+    let (plain, own) = (format!("{steel},"), format!(", {steel}"));
+    let soft = format!(r#", {steel}, "yield_strength_mpa": 300"#);
+    for (all, body, wall, e, want) in [
+        (&plain, "", "", 1.0, 1.0),
+        (&hard, "", "", 1.0, 0.71427),
+        (&hard, "", "", 0.8, 0.8 * 0.71427),
+        (&hard, &soft, "", 1.0, 0.34202),
+        (&hard, "", &soft, 1.0, 0.34202),
+        (&plain, "", &soft, 1.0, 0.34202),
+        (&hard, &own, "", 1.0, 0.71427),
+        (&hard, &own, &own, 1.0, 1.0),
+    ] {
+        let went = back(all, body, wall, e);
+        // The ball here is a thousandth heavier than the closed form's.
+        assert!(
+            (went - want).abs() < 3e-4,
+            "{all} {body} {wall} {e}: {went}"
+        );
+    }
+}
+
 /// A ball that comes down midway on two side by side goes to one side of it, and to which is by the
 /// order the file has them in. With contacts that give it comes straight back at 0.2 m/s.
 #[test]
@@ -543,6 +588,21 @@ fn what_cannot_be_is_refused_before_anything_runs() {
     refused(&of(&none, good, "1"), &["Young's modulus", "body 0"]);
     let none = format!(r#"{all} {e}, "poisson_ratio": 0.6,"#);
     refused(&of(&none, good, "1"), &["Poisson's ratio", "body 0"]);
+    let y = r#""yield_strength_mpa": 300"#;
+    let rest = "no `youngs_modulus_gpa`";
+    refused(
+        &of(&format!("{all} {y},"), good, "1"),
+        &["`yield_strength_mpa`", rest],
+    );
+    refused(
+        &of(&format!("{all} {both},"), &metal(y), "1"),
+        &["body 0", rest],
+    );
+    refused(&wall(&slab(y)), &["wall 1", rest]);
+    for none in ["0", "-300"] {
+        let rest = format!(r#"{all} {both}, "yield_strength_mpa": {none},"#);
+        refused(&of(&rest, good, "1"), &["yield strength", "body 0"]);
+    }
     let twice = format!(r#"{all} {both}, "contact_modulus_gpa": 110,"#);
     refused(&of(&twice, good, "1"), &["one or the other"]);
     // A key nobody reads would be a body that ran without it, and there is no default for the step.

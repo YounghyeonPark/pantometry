@@ -154,9 +154,25 @@ protects nothing.
 
   A body and a wall all state it or none does, and not beside a stiffness or a modulus of the
   contacts; a wall of `HardSpheres`, where a hit takes no time, is refused for stating it. A body is of
-  one thing all through, and what is lost still goes by the restitution and not by the material. A
+  one thing all through, and what is lost goes by the restitution and not by the material, but for the
+  dent below. A
   hit with a soft and a hard contact in it is followed in parts short enough for the hard one: 3 ms for
   three balls with one a hundred thousand times softer, against 0.2 ms alike.
+- **`Elasticity::with_yield_strength`**, and `yield_strength_mpa` in a scene, beside the modulus it is
+  said with: metal that is hit hard dents, and gives back less the harder. A steel ball came off a steel
+  wall with the same part of its speed at 0.1 m/s and at 5. Where they yield at 1000 MPa it is now all of
+  it up to 0.14 m/s, 0.71 at 1 m/s and 0.48 at 5, and where at 300, 0.60, 0.34 and 0.23 at 0.1, 1 and 5.
+  A contact is Hertz's until its middle presses at 1.6 times what the softer of the two yields at, presses
+  no harder than that anywhere from there on, and comes out as the flatter cap the dent leaves, which
+  is Thornton's model. What they part at is within 2e-4 of the speed they met at of its closed form, from
+  half the speed at which a dent begins to a thousand times it, and a row of three that dent is within
+  1e-5 of the same row followed by itself. The restitution is what is lost besides, and multiplies it.
+
+  A dent is there for one hit and the next finds the metal new. Nothing hardens, a deep dent is
+  held by more than 1.6 times in fact, so less is lost there than this has it, and rubber's and
+  plastic's own losses are not in it. The 1.6 is for a Poisson's ratio of 0.3, and at 0.4 it is 1.74, so a
+  dent begins there at 1.2 times the speed it does here. With a restitution of 1 what is too slow to
+  dent anything, and not so slow that it has landed, bounces for ever. Without the key nothing changes, to the bit.
 - **A block dropped flat comes up flat.** Where the same two bodies touch in several places at one
   instant, `Clumps` finds the impulses of all of them together. Taken one after the other, a block
   of eight balls dropped flat from 50 mm with nothing to spring back came up at 0.25 m/s turning at

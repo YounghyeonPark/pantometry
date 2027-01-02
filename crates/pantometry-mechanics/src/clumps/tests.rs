@@ -2874,7 +2874,7 @@ fn a_round_contact_takes_and_gives_what_it_should() {
         "work",
     );
     for e in [0.01, 0.3, 1.0] {
-        let (back, left) = (law.back(e), e * e * d);
+        let (back, left) = (law.back(e, d), e * e * d);
         close(back.at(left), law.at(d), "where it turns");
         let gives = back.over(0.5 * left, 0.5 * left) * left;
         close(gives, e * e * 0.4 * k * d.powf(2.5), "given back");
@@ -3453,4 +3453,454 @@ fn what_is_made_of_nothing_is_refused() {
         why.contains("wall 0") && why.contains("takes no time"),
         "{why}"
     );
+}
+
+/// As [`made_of`], of something that yields at this many pascals.
+fn yielding(of: (f64, f64), strength: f64) -> Elasticity {
+    made_of(of).with_yield_strength(Pressure::from_si(strength))
+}
+
+/// The speed from which a mass `m` on a round contact dents it, and the part of its speed it leaves one
+/// with at `v`: Thornton's, for a pressure of 1.6 times what the metal yields at.
+fn dents_from(modulus: f64, r: f64, m: f64, strength: f64) -> f64 {
+    let p = 1.6 * strength;
+    let half = std::f64::consts::FRAC_PI_2;
+    (16.0 / 15.0 * half.powi(5) * p.powi(5) * r.powi(3) / (modulus.powi(4) * m)).sqrt()
+}
+
+fn dented(x: f64) -> f64 {
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let wide = x + 2.0 * (1.2 - 0.2 * x * x).sqrt();
+    (1.2 * 3f64.sqrt() * (1.0 - x * x / 6.0)).sqrt() * (x / wide).powf(0.25)
+}
+
+/// A hard hit dents what yields first and is given back less of: by how much is Thornton's closed form,
+/// from where it begins to a thousand times as fast, on a wall and on another ball, whichever of the two
+/// yields, and with a restitution besides, which multiplies it.
+#[test]
+fn a_dent_is_not_given_back() {
+    let none = AccelerationVec::ZERO;
+    let [steel, glass, nylon] = MADE_OF;
+    let alu = (69e9, 0.33);
+    let (mut worst, mut ran) = (0.0f64, [0; 3]);
+    for (first, other, strength) in [
+        (yielding(steel, 1e9), yielding(steel, 1e9), 1e9),
+        (yielding(steel, 2e9), yielding(alu, 270e6), 270e6),
+        (yielding(alu, 270e6), yielding(steel, 2e9), 270e6),
+        (made_of(glass), yielding(steel, 300e6), 300e6),
+        (yielding(nylon, 60e6), made_of(steel), 60e6),
+    ] {
+        let modulus = first.against(other).to_si();
+        for second in [None, Some((0.3, 0.03))] {
+            let (m, r): (f64, f64) = second.map_or((0.1, 0.02), |(m, r)| {
+                (0.1 * m / (0.1 + m), 0.02 * r / (0.02 + r))
+            });
+            let from = dents_from(modulus, r, m, strength);
+            let speeds = [0.5, 0.99, 1.01, 1.38, 3.0, 11.0, 25.0, 51.0, 100.0, 1000.0];
+            let every = speeds
+                .iter()
+                .flat_map(|by| [1.0, 0.9, 0.4, 0.1].map(|e| (*by, e)));
+            for (by, e) in every {
+                let v = by * from;
+                // Past a tenth of the radius it is refused. Three of the ten are still clear of that at
+                // a thousand times, and all but nylon on the wall at a hundred.
+                let past = (m / (std::f64::consts::PI * 1.6 * strength * r)).sqrt() * v;
+                if past > 0.095 * second.map_or(0.02, |(_, r)| r.min(0.02)) {
+                    continue;
+                }
+                ran[usize::from(by >= 100.0) + usize::from(by >= 1000.0)] += 1;
+                let surface = Surface::new(e, 0.0);
+                let mut set = vec![Clump::new(&[ball(0.1, 0.02, DVec3::Z * 0.02)])
+                    .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -v))
+                    .with_elasticity(first)];
+                set.extend(
+                    second.map(|(m, r)| {
+                        Clump::new(&[ball(m, r, DVec3::Z * -r)]).with_elasticity(other)
+                    }),
+                );
+                let mut land = Clumps::new("one", &set, none, surface, Time::ms(5.0));
+                if second.is_none() {
+                    land = land.with_wall(floor(surface).with_elasticity(other));
+                }
+                let heat = run(&mut land, 5e-3, 1);
+                let up = |i: usize| land.clump(i).velocity().to_si().z;
+                let back = (up(0) - second.map_or(0.0, |_| up(1))) / v;
+                let want = e * dented(1.0 / by);
+                worst = worst.max((back - want).abs());
+                // Coming out is followed in parts a tenth as fine as going in where little is given
+                // back, and where in one of them it turns round is out by as much.
+                assert!(
+                    (back - want).abs() < 2e-4,
+                    "{by}, {e}, {second:?}: {back} and not {want}"
+                );
+                let lost = 0.5 * m * v * v * (1.0 - want * want);
+                assert!((heat - lost).abs() < 2e-4 * m * v * v, "{heat} {lost}");
+            }
+        }
+    }
+    println!("out by {worst:e} of the speed at the most, {ran:?} hits");
+    assert_eq!(ran, [320, 36, 12]);
+}
+
+/// How deep it goes is from the work of it, `1/2 m v^2`, and what is given back has no part in that:
+/// the pressure is the same all over past where it yields.
+#[test]
+fn a_dent_is_as_deep_as_the_work_makes_it() {
+    let soft = yielding(MADE_OF[0], 100e6);
+    let (m, r, p) = (0.1, 0.02, 160e6);
+    let modulus = soft.against(soft).to_si();
+    let wide = std::f64::consts::FRAC_PI_2 * p / modulus;
+    let from = r * wide * wide;
+    let hard = std::f64::consts::PI * p * r;
+    // As far as it is elastic, and a force that grows from there by `pi p R` for each metre.
+    let deep = 0.1 * r;
+    let first = 8.0 / 15.0 * modulus * r.sqrt() * from.powf(2.5);
+    let held = 4.0 / 3.0 * modulus * r.sqrt() * from.powf(1.5);
+    let work = first + held * (deep - from) + 0.5 * hard * (deep - from) * (deep - from);
+    let v = (2.0 * work / m).sqrt();
+    for e in [1.0, 0.5, 0.0] {
+        let sinks = |by: f64| {
+            let surface = Surface::new(e, 0.0);
+            let c = Clump::new(&[ball(m, r, DVec3::Z * r)])
+                .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -v * by))
+                .with_elasticity(soft);
+            let mut land = Clumps::new("one", &[c], down(), surface, Time::ms(5.0))
+                .with_wall(floor(surface).with_elasticity(soft));
+            land.step(Time::ZERO, Time::ms(5.0), &mut Exchange::new())
+                .map_err(|w| w.to_string())
+        };
+        assert_eq!(sinks(1.0 - 4e-4), Ok(()), "{e}");
+        let why = sinks(1.0 + 4e-4).unwrap_err();
+        assert!(why.contains("sinks further"), "{why}");
+    }
+}
+
+/// The law by itself: the force and how fast it grows meet where it yields, what it takes is the sum of
+/// its two parts, and what it gives back goes by the flatter cap the dent leaves, `R' F = R F'` with
+/// `F'` what the same width would take if nothing yielded.
+#[test]
+fn a_dented_contact_takes_and_gives_what_it_should() {
+    let (modulus, r, p) = (110e9, 0.01f64, 1.6e9);
+    let k = 4.0 / 3.0 * modulus * r.sqrt();
+    let wide = std::f64::consts::FRAC_PI_2 * p / modulus;
+    let (from, hard) = (r * wide * wide, std::f64::consts::PI * p * r);
+    let law = Law::Dents { k, from, hard };
+    let close =
+        |a: f64, b: f64, what: &str| assert!((a / b - 1.0).abs() < 1e-12, "{what}: {a} {b}");
+    close(hard, 1.5 * k * from.sqrt(), "how fast it grows");
+    close(
+        hard * from * 2.0 / 3.0,
+        k * from.powf(1.5),
+        "where it yields",
+    );
+    for by in [0.3, 1.000_001, 2.0, 50.0] {
+        let deep = by * from;
+        let force = if by > 1.0 {
+            k * from.powf(1.5) + hard * (deep - from)
+        } else {
+            k * deep.powf(1.5)
+        };
+        close(law.at(deep), force, "force");
+        let work = |deep: f64| {
+            let past = (deep - from).max(0.0);
+            0.4 * k * deep.min(from).powf(2.5)
+                + k * from.powf(1.5) * past
+                + 0.5 * hard * past * past
+        };
+        // A part that is wholly on one side of it has the mean exactly, down to where the two works
+        // have too few figures left to take one from the other.
+        let h = 0.5 * (deep - from).abs().min(deep);
+        if h > 1e-3 * from {
+            close(
+                law.over(deep, h) * 2.0 * h,
+                work(deep + h) - work(deep - h),
+                "mean",
+            );
+        }
+        // The width is as it would be with nothing yielding, and the cap is flatter.
+        let around = (r * deep).sqrt();
+        let flat = 4.0 * modulus * around.powi(3) / (3.0 * force);
+        let left = around * around / flat;
+        for e in [1.0, 0.3] {
+            let back = law.back(e, deep);
+            let depth = e * e * left;
+            close(law.left(deep) * e * e, depth, "left");
+            close(back.at(depth), force, "where it turns");
+            let gives = back.over(0.5 * depth, 0.5 * depth) * depth;
+            close(gives, e * e * 0.4 * force * left, "given back");
+        }
+        // And how fast a landing that goes so deep is, and how stiff the cap is then.
+        let (parts, v) = (30.0, (2.0 * 30.0 * work(deep)).sqrt());
+        close(law.lands_at(force, parts), v, "landing");
+        let stiff = 1.5 * force / left;
+        close(law.stiffest(0.0, v, parts), stiff, "stiffest");
+        close(law.stiffest(deep, 0.0, parts), stiff, "there");
+        assert_eq!(law.dented(deep), by > 1.0);
+    }
+    // A part that straddles nothing at the start, longer than all it goes before it yields. What is
+    // elastic of it is taken as the spring past it, which is out by 3.7e-5 of the whole here.
+    let (middle, either) = (20.0 * from, 30.0 * from);
+    let mean = law.over(middle, either);
+    let all = 0.4 * k * from.powf(2.5)
+        + k * from.powf(1.5) * 49.0 * from
+        + 0.5 * hard * (49.0 * from).powi(2);
+    assert!((mean * 2.0 * either / all - 1.0).abs() < 1e-4, "{mean}");
+}
+
+/// What is not hit hard enough to dent goes as if nothing could, to the bit: in a row, on a floor, and
+/// rubbing. And what creeps does not dent, whatever it is of.
+#[test]
+fn what_does_not_dent_is_as_it_was() {
+    let none = AccelerationVec::ZERO;
+    let ends = |made: Elasticity, e: f64, v: f64| {
+        let surface = Surface::new(e, 0.2);
+        let set: Vec<Clump> = balls(&[[0.0, 0.011, 0.5 * v, -v], [0.0, 0.031, 0.0, -v]])
+            .into_iter()
+            .map(|c| c.with_elasticity(made))
+            .collect();
+        let mut land = Clumps::new("x", &set, none, surface, Time::ms(1.0))
+            .with_wall(floor(surface).with_elasticity(made));
+        run(&mut land, 2e-3 / v, 4);
+        [0, 1].map(|i| {
+            let c = land.clump(i);
+            (c.position().to_si(), c.velocity().to_si(), c.spin())
+        })
+    };
+    let steel = MADE_OF[0];
+    for e in [1.0, 0.7] {
+        let plain = ends(made_of(steel), e, 0.5);
+        assert!(plain[1].1.z > 0.0, "{plain:?}");
+        assert_eq!(ends(yielding(steel, 5e9), e, 0.5), plain);
+        assert_ne!(ends(yielding(steel, 5e8), e, 0.5), plain);
+    }
+    let lead = (16e9, 0.44);
+    assert_eq!(
+        ends(yielding(lead, 1e5), 0.7, 1e-6),
+        ends(made_of(lead), 0.7, 1e-6)
+    );
+}
+
+/// A cap as Thornton has it, for what follows: its force as the two go in and out of each other.
+struct Cap {
+    modulus: f64,
+    r: f64,
+    p: f64,
+    e: f64,
+    deep: f64,
+}
+
+impl Cap {
+    fn force(&mut self, d: f64) -> f64 {
+        use std::f64::consts::PI;
+        let (k, p) = (4.0 / 3.0 * self.modulus, self.p);
+        let from = self.r * (PI * p / (2.0 * self.modulus)).powi(2);
+        let held = k * self.r.sqrt() * from.powf(1.5);
+        let into = |d: f64| {
+            if d > from {
+                held + PI * p * self.r * (d - from)
+            } else {
+                k * self.r.sqrt() * d.max(0.0).powf(1.5)
+            }
+        };
+        if d >= self.deep {
+            self.deep = d.max(0.0);
+            return into(d);
+        }
+        if self.deep == 0.0 {
+            return 0.0;
+        }
+        let most = into(self.deep);
+        let flat = if self.deep > from {
+            k / most * ((2.0 * most + held) / (2.0 * PI * p)).powf(1.5)
+        } else {
+            self.r
+        };
+        let left = (most / (k * flat.sqrt())).powf(2.0 / 3.0) * self.e * self.e;
+        most * ((d - self.deep + left).max(0.0) / left).powf(1.5)
+    }
+}
+
+/// Balls of these masses in a row and touching, the first at `v`, followed in parts so short that what
+/// is left of them is nothing here. How each goes when it is over. Once nothing presses that hit is
+/// done: they are where they were when it began, and two that meet again find no dent.
+fn a_row_that_dents(m: [f64; 3], v: f64, mut caps: [Cap; 2], part: f64) -> ([f64; 3], bool) {
+    let (mut x, mut u) = ([0.0; 3], [v, 0.0, 0.0]);
+    let (mut free, mut was, mut again) = (0, [0.0f64; 2], false);
+    while free < 2000 {
+        for i in 0..3 {
+            x[i] += 0.5 * part * u[i];
+        }
+        let f = [0, 1].map(|i| {
+            let d = x[i] - x[i + 1];
+            // Pressed once more after it had begun to come out.
+            again |= d > was[i] && was[i] > 0.0 && d < caps[i].deep * (1.0 - 1e-9);
+            was[i] = d;
+            caps[i].force(d)
+        });
+        if f == [0.0; 2] {
+            caps.iter_mut().for_each(|c| c.deep = 0.0);
+            x = [0.0; 3];
+        }
+        u[0] -= part * f[0] / m[0];
+        u[1] += part * (f[0] - f[1]) / m[1];
+        u[2] += part * f[1] / m[2];
+        for i in 0..3 {
+            x[i] += 0.5 * part * u[i];
+        }
+        let over = f == [0.0; 2] && u[0] <= u[1] && u[1] <= u[2];
+        free = if over { free + 1 } else { 0 };
+    }
+    (u, again)
+}
+
+/// A row in which both contacts dent, and where a light one in the middle is thrown back and forth so
+/// that a contact that has begun to come out is pressed again: it goes back in the way it came out, and
+/// dents further only past where it was. Against the three followed by themselves with Thornton's caps,
+/// which they are within 1e-5 of, by the parts a hit is followed in.
+#[test]
+fn a_blow_down_a_row_dents_all_it_goes_through() {
+    let none = AccelerationVec::ZERO;
+    let steel = MADE_OF[0];
+    let mut pressed_again = 0;
+    for (m, strengths, e) in [
+        ([0.0327; 3], [1e9, 1e9, 1e9], 1.0),
+        ([0.0327; 3], [1e9, 3e8, 2e9], 0.9),
+        ([0.0327, 0.003, 0.05], [1e9, 1e9, 1e9], 1.0),
+        ([0.0327, 0.01, 0.0327], [5e8, 1e9, 1e9], 0.8),
+    ] {
+        let v = 1.0;
+        let set: Vec<Clump> = (0..3)
+            .map(|i| {
+                Clump::new(&[ball(m[i], 0.01, DVec3::X * 0.02 * i as f64)])
+                    .with_velocity(VelocityVec::m_per_s(if i == 0 { v } else { 0.0 }, 0.0, 0.0))
+                    .with_elasticity(yielding(steel, strengths[i]))
+            })
+            .collect();
+        let surface = Surface::new(e, 0.0);
+        let mut row = Clumps::new("row", &set, none, surface, Time::ms(5.0));
+        run(&mut row, 5e-3, 1);
+        let went = [0, 1, 2].map(|i| row.clump(i).velocity().to_si().x);
+        let modulus = made_of(steel).against(made_of(steel)).to_si();
+        let caps = [0, 1].map(|i| Cap {
+            modulus,
+            r: 0.005,
+            p: 1.6 * f64::min(strengths[i], strengths[i + 1]),
+            e,
+            deep: 0.0,
+        });
+        let (want, again) = a_row_that_dents(m, v, caps, 2e-9);
+        pressed_again += usize::from(again);
+        println!("{went:?} against {want:?}, {again}");
+        for i in 0..3 {
+            assert!((went[i] - want[i]).abs() < 3e-5, "{went:?} {want:?}");
+        }
+    }
+    assert!(pressed_again > 0, "none was pressed again");
+}
+
+/// A heap that dents and rubs keeps its books, and comes to rest where one that does not dent does.
+#[test]
+fn a_heap_that_dents_keeps_its_books_and_comes_to_rest() {
+    let surface = Surface::new(0.9, 0.3);
+    let steel = MADE_OF[0];
+    let hits = |strength: f64| {
+        let set: Vec<Clump> = balls(&[
+            [0.0, 0.03, 0.0, -1.0],
+            [0.001, 0.055, 0.0, -1.0],
+            [-0.3, 0.1, 0.1, 0.0],
+        ])
+        .into_iter()
+        .map(|c| c.with_elasticity(yielding(steel, strength)))
+        .collect();
+        let mut land = Clumps::new("heap", &set, down(), surface, Time::ms(1.0))
+            .with_wall(floor(surface).with_elasticity(made_of(steel)));
+        // The books are asked of in `run`.
+        let heat = run(&mut land, 3.0, 300);
+        assert!(heat > 0.0);
+        for i in 0..3 {
+            let lies = land.clump(i);
+            let (up, falls) = (lies.position().to_si().z, lies.velocity().to_si().z);
+            assert!(
+                (up - 0.01).abs() < KEPT && falls.abs() < 1e-9,
+                "{i}: {up} {falls:e}"
+            );
+        }
+        land.hits()
+    };
+    let (soft, hard) = (hits(2e8), hits(1e11));
+    assert!(soft < hard, "{soft} {hard}");
+}
+
+/// What nothing yields at is refused by name, on a body and on a wall, and no modulus is had of it.
+#[test]
+fn what_yields_at_nothing_is_refused() {
+    let surface = Surface::new(0.5, 0.0);
+    let steel = MADE_OF[0];
+    let land = |body: Elasticity, wall: Elasticity| {
+        let c = Clump::new(&[ball(0.1, 0.01, DVec3::Z * 0.01)]).with_elasticity(body);
+        Clumps::new("one", &[c], down(), surface, Time::ms(1.0))
+            .with_wall(floor(surface).with_elasticity(wall))
+    };
+    let why = |land: Clumps| land.refusal().map(|w| w.to_string()).unwrap_or_default();
+    let fine = yielding(steel, 1e9);
+    assert_eq!(why(land(fine, made_of(steel))), "");
+    for y in [0.0, -1e9, f64::NAN, f64::INFINITY] {
+        let bad = yielding(steel, y);
+        let (body, wall) = (why(land(bad, fine)), why(land(fine, bad)));
+        assert!(
+            body.contains("yield strength") && body.contains("body 0"),
+            "{body}"
+        );
+        assert!(
+            wall.contains("yield strength") && wall.contains("wall 0"),
+            "{wall}"
+        );
+        assert!(fine.against(bad).to_si().is_nan());
+    }
+}
+
+/// A dent under something that rubs, and under each foot of a body that stands on four. A ball that
+/// slides all through a hit is slowed by `mu (1 + e) v` across, with the `e` the dent leaves. A plate
+/// that lands flat on four alike has a quarter of its mass on each, so it dents from another speed.
+#[test]
+fn a_dent_is_what_rubs_and_what_each_foot_makes() {
+    let none = AccelerationVec::ZERO;
+    let of = yielding(MADE_OF[0], 1e9);
+    let modulus = of.against(of).to_si();
+    for (e, v) in [(1.0, 1.0), (0.6, 3.0)] {
+        let surface = Surface::new(e, 0.2);
+        let c = Clump::new(&[ball(0.1, 0.02, DVec3::Z * 0.02)])
+            .with_velocity(VelocityVec::m_per_s(20.0, 0.0, -v))
+            .with_elasticity(of);
+        let on = floor(surface).with_elasticity(of);
+        let mut land = Clumps::new("one", &[c], none, surface, Time::ms(1.0)).with_wall(on);
+        run(&mut land, 1e-3, 1);
+        let went = land.clump(0).velocity().to_si();
+        let want = e * dented(dents_from(modulus, 0.02, 0.1, 1e9) / v);
+        assert!((went.z / v - want).abs() < 2e-4, "{went} {want}");
+        let slowed = (20.0 - went.x) / v;
+        assert!(
+            (slowed - 0.2 * (1.0 + want)).abs() < 1e-4,
+            "{slowed} {want}"
+        );
+
+        let foot = |x: f64, y: f64| ball(0.025, 0.02, DVec3::new(x, y, 0.02));
+        let plate = [
+            foot(-0.1, -0.1),
+            foot(0.1, -0.1),
+            foot(-0.1, 0.1),
+            foot(0.1, 0.1),
+        ];
+        let c = Clump::new(&plate)
+            .with_velocity(VelocityVec::m_per_s(0.0, 0.0, -v))
+            .with_elasticity(of);
+        let mut land = Clumps::new("four", &[c], none, surface, Time::ms(1.0)).with_wall(on);
+        run(&mut land, 1e-3, 1);
+        let (went, spin) = (land.clump(0).velocity().to_si(), land.clump(0).spin());
+        let want = e * dented(dents_from(modulus, 0.02, 0.025, 1e9) / v);
+        assert!((went.z / v - want).abs() < 2e-4, "{went} {want}");
+        assert!(spin.length() < 1e-9, "{spin}");
+    }
 }

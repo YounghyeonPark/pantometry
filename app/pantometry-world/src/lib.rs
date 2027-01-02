@@ -621,6 +621,11 @@ pub struct ClumpSpec {
     /// Poisson's ratio of what it is made of: 0.3 for most metals and near a half for rubber.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poisson_ratio: Option<f64>,
+    /// The stress it yields at when pulled. A hit hard enough to press at 1.6 times that leaves a
+    /// dent and gives back less, on top of what the restitution loses. Said with the two above, since
+    /// one that states those is not made of what the domain is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_strength_mpa: Option<f64>,
     /// The balls it is made of.
     pub balls: Vec<MemberSpec>,
 }
@@ -667,7 +672,12 @@ impl ClumpSpec {
     ) -> Result<Clump, String> {
         let turn = self.turned(name, index)?;
         let whose = || format!("{name}: body {index}");
-        let own = made_of(whose, self.youngs_modulus_gpa, self.poisson_ratio)?;
+        let own = made_of(
+            whose,
+            self.youngs_modulus_gpa,
+            self.poisson_ratio,
+            self.yield_strength_mpa,
+        )?;
         let mut balls = Vec::with_capacity(self.balls.len());
         for (j, ball) in self.balls.iter().enumerate() {
             let given = |own: Option<f64>, all: Option<f64>, key: &str| {
@@ -741,6 +751,10 @@ pub struct WallSpec {
     /// Poisson's ratio of what it is made of: 0.3 for most metals and near a half for rubber.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poisson_ratio: Option<f64>,
+    /// The stress it yields at when pulled, which a hard enough hit dents it past. Said with the two
+    /// above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_strength_mpa: Option<f64>,
 }
 
 /// What a body or a wall says it is made of, if it does. `whose` is who is asked, and one that states
@@ -749,10 +763,24 @@ fn made_of(
     whose: impl Fn() -> String,
     youngs_modulus_gpa: Option<f64>,
     poisson_ratio: Option<f64>,
+    yield_strength_mpa: Option<f64>,
 ) -> Result<Option<Elasticity>, String> {
     let (has, not) = match (youngs_modulus_gpa, poisson_ratio) {
+        (None, None) if yield_strength_mpa.is_some() => {
+            return Err(format!(
+            "{} has a `yield_strength_mpa` and no `youngs_modulus_gpa` and `poisson_ratio` beside \
+                 it, and how hard a hit presses goes by those",
+            whose()
+        ))
+        }
         (None, None) => return Ok(None),
-        (Some(e), Some(v)) => return Ok(Some(Elasticity::new(Pressure::from_si(e * 1e9), v))),
+        (Some(e), Some(v)) => {
+            let made = Elasticity::new(Pressure::from_si(e * 1e9), v);
+            return Ok(Some(match yield_strength_mpa {
+                Some(mpa) => made.with_yield_strength(Pressure::from_si(mpa * 1e6)),
+                None => made,
+            }));
+        }
         (Some(_), None) => ("youngs_modulus_gpa", "poisson_ratio"),
         (None, Some(_)) => ("poisson_ratio", "youngs_modulus_gpa"),
     };
@@ -790,7 +818,12 @@ impl WallSpec {
             .with_rolling_resistance(lever(self.rolling_resistance_mm))
             .with_spinning_resistance(lever(self.spinning_resistance_mm));
         let whose = || format!("{name}: wall {index}");
-        let own = made_of(whose, self.youngs_modulus_gpa, self.poisson_ratio)?;
+        let own = made_of(
+            whose,
+            self.youngs_modulus_gpa,
+            self.poisson_ratio,
+            self.yield_strength_mpa,
+        )?;
         wall.elasticity = own.or(all);
         Ok(wall)
     }
@@ -1779,6 +1812,11 @@ pub enum DomainSpec {
         /// Poisson's ratio of every body and wall that does not state its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         poisson_ratio: Option<f64>,
+        /// The stress at which every body and wall that does not say what it is made of yields when
+        /// pulled: 250 for mild steel, 2000 for a bearing's. The harder two meet the smaller the part
+        /// of their speed they then part at, and the restitution is what is lost besides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        yield_strength_mpa: Option<f64>,
     },
     /// A Lennard-Jones fluid in a periodic box.
     ///
@@ -3548,13 +3586,19 @@ impl DomainSpec {
                 contact_modulus_gpa,
                 youngs_modulus_gpa,
                 poisson_ratio,
+                yield_strength_mpa,
             } => {
                 if clumps.is_empty() {
                     return Err(format!(
                         "{name}: `clumps` is empty, so there is nothing to move"
                     ));
                 }
-                let all = made_of(|| name.clone(), *youngs_modulus_gpa, *poisson_ratio)?;
+                let all = made_of(
+                    || name.clone(),
+                    *youngs_modulus_gpa,
+                    *poisson_ratio,
+                    *yield_strength_mpa,
+                )?;
                 let g = environment.map_or(G0.to_si(), |e| e.gravity_m_per_s2);
                 let set = clumps
                     .iter()

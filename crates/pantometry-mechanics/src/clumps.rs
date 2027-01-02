@@ -69,8 +69,15 @@
 //! hit is followed in parts as short as the hardest contact in it needs, so one of steel on steel and
 //! on rubber takes tens of times the parts.
 //!
+//! Metal that is hit hard dents. [`Elasticity::with_yield_strength`] says what it yields at, and a round
+//! contact that presses at 1.6 times that in its middle presses no harder anywhere: past there the force
+//! grows by as much for each metre as for the last, and coming out it is a flatter one that gives back
+//! less. So the faster two meet the smaller the part of it they part at, by the fourth root of the
+//! speed far past where it begins. The restitution is then what is lost besides, and the two are multiplied.
+//!
 //! A hit is followed in four hundred parts of a swing or more. Without friction that is within a
-//! ten-thousandth of the speed they met at; with it, or with nothing given back, a thousandth.
+//! ten-thousandth of the speed they met at, or two where it dents; with it, or with nothing given
+//! back, a thousandth.
 //!
 //! # What it does not do
 //!
@@ -80,8 +87,14 @@
 //!   apart one lands first and spins the rod onto the other, unless the contacts give.
 //! - Contacts that give have one stiffness or one modulus for all of them, or go by what each body
 //!   and wall is made of, which is one thing all through. What is lost goes by the restitution and
-//!   not by how fast they met, where metal that is hit hard dents and gives back less, and not by
-//!   what they are made of. The bodies stay where they are for as long as a hit lasts, gravity does
+//!   not by how fast they met or what they are made of, but for a dent.
+//! - A dent is there for the one hit, and the next finds the metal round and new. It does not harden,
+//!   nor is it stronger for being struck fast, and a deep dent is held by more than 1.6 times what it
+//!   yields at, so less is lost there than this has it. The 1.6 is for a Poisson's ratio of 0.3: at 0.4 a
+//!   dent begins at 1.2 times the speed it does here, and at 0.22 at 0.9. What creeps does not dent. With a
+//!   restitution of 1 what is too slow to dent anything loses nothing, and bounces for ever unless it is
+//!   so slow that it has landed.
+//! - While a hit lasts the bodies stay where they are, gravity does
 //!   nothing in it, and a restitution under a hundredth is none. One that is still pressing harder
 //!   than a landing when the contact step is out, or that sinks, turns a body or takes two round
 //!   each other too far for that, is refused. The more bodies pass a hit on, the longer it lasts, so
@@ -163,6 +176,11 @@ const DEEP: f64 = 0.1;
 
 /// The most of itself a hit that loses nothing is made larger or smaller by, to lose nothing.
 const MENDS: f64 = 0.5;
+
+/// How hard the middle of a round contact presses when the metal under it begins to yield, over the
+/// stress it yields at when pulled. By von Mises it is 1.61 for a Poisson's ratio of 0.3, and it is
+/// taken as this for all, though it is 1.52 at 0.22 and 1.74 at 0.4.
+const YIELDS: f64 = 1.6;
 
 /// The part of a radius that bodies which meet on round contacts go in a contact step, below which
 /// they creep, and how many times over such a hit would fit into the step. The slower the longer on
@@ -298,7 +316,8 @@ impl Clump {
     ///
     /// Two that touch then push back as [`Clumps::with_contact_modulus`] has it, by the modulus
     /// [`Elasticity::against`] makes of the two. Every body and every wall has to say, or none of
-    /// them; and a [`Clumps`] whose bodies do has no one stiffness or modulus besides.
+    /// them; and a [`Clumps`] whose bodies do has no one stiffness or modulus besides. What states a
+    /// yield strength too is dented by a hard hit, whether or not the other does.
     ///
     /// ```
     /// use glam::DVec3;
@@ -520,11 +539,12 @@ enum Give {
 }
 
 /// How a contact that gives pushes back: with this much for each metre, or for each metre to the
-/// three halves.
+/// three halves, or so until it is `from` deep and then, as it dents, with `hard` for each metre more.
 #[derive(Clone, Copy, Debug)]
 enum Law {
     Spring(f64),
     Round(f64),
+    Dents { k: f64, from: f64, hard: f64 },
 }
 
 impl Law {
@@ -532,7 +552,8 @@ impl Law {
     fn at(self, depth: f64) -> f64 {
         match self {
             Law::Spring(k) => k * depth,
-            Law::Round(k) => k * depth * depth.sqrt(),
+            Law::Dents { from, hard, .. } if depth > from => hard * (depth - from / 3.0),
+            Law::Round(k) | Law::Dents { k, .. } => k * depth * depth.sqrt(),
         }
     }
 
@@ -540,28 +561,72 @@ impl Law {
     fn over(self, middle: f64, either: f64) -> f64 {
         match self {
             Law::Spring(k) => k * pressed(middle, either),
-            Law::Round(k) => k * pressed_round(middle, either),
+            // Past `from` it is a spring that has been pressed since a third of that.
+            Law::Dents { from, hard, .. } if middle + either > from => {
+                hard * pressed(middle - from / 3.0, either)
+            }
+            Law::Round(k) | Law::Dents { k, .. } => k * pressed_round(middle, either),
         }
     }
 
-    /// Coming out of a dent, where `e^2` of the depth is left and it starts from the same force, so
-    /// that `e^2` of the work is given back.
-    fn back(self, e: f64) -> Law {
+    /// Whether going `deep` has left a dent.
+    fn dented(self, deep: f64) -> bool {
+        matches!(self, Law::Dents { from, .. } if deep > from)
+    }
+
+    /// How much of the depth is given back, if nothing but the dent is lost. What is left touching is
+    /// as wide as it was and flatter, so it comes out as one of a larger radius does.
+    fn left(self, deep: f64) -> f64 {
+        match self {
+            Law::Dents { k, .. } if self.dented(deep) => self.at(deep) / (k * deep.sqrt()),
+            _ => deep,
+        }
+    }
+
+    /// Coming out from `deep`, where `e^2` of what would be is left of the depth and it starts from
+    /// the same force, so that `e^2` of the work is given back.
+    fn back(self, e: f64, deep: f64) -> Law {
         match self {
             Law::Spring(k) => Law::Spring(k / (e * e)),
-            Law::Round(k) => Law::Round(k / (e * e * e)),
+            Law::Dents { .. } if self.dented(deep) => {
+                let left = self.left(deep);
+                Law::Round(self.at(deep) / (left * left.sqrt()) / (e * e * e))
+            }
+            Law::Round(k) | Law::Dents { k, .. } => Law::Round(k / (e * e * e)),
         }
+    }
+
+    /// The work of going `deep` into it where it dents, J.
+    fn work(from: f64, hard: f64, deep: f64) -> f64 {
+        let past = deep - from / 3.0;
+        hard * (0.5 * past * past + 2.0 / 45.0 * from * from)
     }
 
     /// The most it pushes for each metre more, on the way to where a place `depth` deep and closing
-    /// at `speed` comes to if nothing else is pressed. `parts` is how far a unit impulse parts the
-    /// two, 1/kg.
+    /// at `speed` comes to if nothing else is pressed, and back out if only a dent is lost. `parts` is
+    /// how far a unit impulse parts the two, 1/kg.
     fn stiffest(self, depth: f64, speed: f64, parts: f64) -> f64 {
         match self {
             Law::Spring(k) => k,
             Law::Round(k) => {
                 let far = depth * depth * depth.sqrt() + 1.25 * speed * speed / (k * parts);
                 1.5 * k * exp(0.2 * ln(far))
+            }
+            Law::Dents { k, from, hard } => {
+                let round = Law::Round(k);
+                let most = round.stiffest(depth, speed, parts);
+                // No stiffer than where it yields, so it has not.
+                if depth <= from && most <= 1.5 * k * from.sqrt() {
+                    return most;
+                }
+                let had = if depth > from {
+                    Law::work(from, hard, depth)
+                } else {
+                    0.4 * depth * round.at(depth)
+                };
+                let all = had + 0.5 * speed * speed / parts;
+                let past = (2.0 * all / hard - 4.0 / 45.0 * from * from).sqrt();
+                1.5 * k * (from / 3.0 + past).sqrt()
             }
         }
     }
@@ -570,7 +635,13 @@ impl Law {
     fn lands_at(self, force: f64, parts: f64) -> f64 {
         match self {
             Law::Spring(k) => force * (parts / k).sqrt(),
-            Law::Round(k) => (0.8 * parts * force * exp(2.0 / 3.0 * ln(force / k))).sqrt(),
+            Law::Dents { from, hard, .. } if force > self.at(from) => {
+                let deep = force / hard + from / 3.0;
+                (2.0 * parts * Law::work(from, hard, deep)).sqrt()
+            }
+            Law::Round(k) | Law::Dents { k, .. } => {
+                (0.8 * parts * force * exp(2.0 / 3.0 * ln(force / k))).sqrt()
+            }
         }
     }
 }
@@ -1111,15 +1182,27 @@ impl Clumps {
             .or(each.then_some(Give::Each))
     }
 
-    /// The modulus of a contact from what the two that touch are made of, Pa.
+    /// What the two that touch are made of.
+    fn made_at(&self, hit: Hit) -> [Option<Elasticity>; 2] {
+        match hit {
+            Hit::Pair((i, _), (j, _)) => [self.bodies[i].elasticity, self.bodies[j].elasticity],
+            Hit::Wall((i, _), w) => [self.bodies[i].elasticity, self.walls[w].elasticity],
+        }
+    }
+
+    /// The modulus of a contact from that, Pa.
     fn modulus_at(&self, hit: Hit) -> f64 {
-        let (one, other) = match hit {
-            Hit::Pair((i, _), (j, _)) => (self.bodies[i].elasticity, self.bodies[j].elasticity),
-            Hit::Wall((i, _), w) => (self.bodies[i].elasticity, self.walls[w].elasticity),
-        };
+        let [one, other] = self.made_at(hit);
         // Refused before any step where one does not say, and nothing that is not a number is taken.
         let modulus = one.zip(other).map(|(a, b)| a.against(b).to_si());
         modulus.unwrap_or(f64::NAN)
+    }
+
+    /// The stress at which the one that yields first does, Pa, if either does.
+    fn strength_at(&self, hit: Hit) -> Option<f64> {
+        let each = self.made_at(hit).into_iter().flatten();
+        each.filter_map(|e| e.yield_strength.map(Pressure::to_si))
+            .reduce(f64::min)
     }
 
     /// How a contact pushes back while a hit lasts.
@@ -1134,7 +1217,19 @@ impl Clumps {
             Hit::Pair(a, b) => radius(a) / (1.0 + radius(a) / radius(b)),
             Hit::Wall(a, _) => radius(a),
         };
-        Law::Round(4.0 / 3.0 * modulus * r.sqrt())
+        let k = 4.0 / 3.0 * modulus * r.sqrt();
+        match give {
+            Give::Each => self.strength_at(hit).map_or(Law::Round(k), |strength| {
+                let most = YIELDS * strength;
+                let wide = std::f64::consts::FRAC_PI_2 * most / modulus;
+                Law::Dents {
+                    k,
+                    from: r * wide * wide,
+                    hard: std::f64::consts::PI * most * r,
+                }
+            }),
+            _ => Law::Round(k),
+        }
     }
 
     /// The speed below which bodies creep onto a round contact and do not hit it.
@@ -2064,8 +2159,8 @@ impl Clumps {
     /// are and only what the contacts give by is kept, since that is small.
     ///
     /// A place pushes back by its `law` for what it has given by, and coming out by the stiffer one
-    /// for what is left of it, so that the work it gives back is `e^2` of what it took. At a
-    /// restitution of nothing it holds with as much of the first as stops it, and gives none back.
+    /// for what is left of it, so that the work it gives back is `e^2` of what it took, or of what it
+    /// took but for making a dent. At a restitution of nothing it holds with as much of the first as stops it, and gives none back.
     fn followed(&self, was: &[Pace], hit: Hit, give: Give) -> Result<Landed, Violation> {
         let answers = self.answers(was);
         let mut pace: Vec<(DVec3, DVec3)> = was
@@ -2085,14 +2180,15 @@ impl Clumps {
             .sum();
 
         /// How a place stands: when it could first be there, how far they were into each other when
-        /// it came to be in the hit, whether they have met in it, how deep its dent is, and how
-        /// stiff it has been or was about to get.
+        /// it came to be in the hit, whether they have met in it, how deep it has been and how deep
+        /// its dent is, and how stiff it has been or was about to get.
         struct Press {
             law: Law,
             gives: f64,
             wakes: f64,
             fastest: f64,
             sunk: f64,
+            deepest: f64,
             dent: f64,
             met: bool,
             depth: f64,
@@ -2110,6 +2206,7 @@ impl Clumps {
                 wakes: now + gap.max(0.0) / fastest,
                 fastest,
                 sunk: (-gap).max(0.0),
+                deepest: 0.0,
                 dent: 0.0,
                 met: t.hit == hit,
                 depth: 0.0,
@@ -2278,9 +2375,11 @@ impl Clumps {
                     }
                 } else {
                     let into = p.law.over(p.depth, either);
-                    let back = p.law.back(e).over(p.depth - p.dent, either);
+                    let back = p.law.back(e, p.deepest).over(p.depth - p.dent, either);
                     if back >= into {
-                        p.dent = p.dent.max(p.depth * (1.0 - e * e));
+                        p.deepest = p.deepest.max(p.depth);
+                        let left = p.law.left(p.depth);
+                        p.dent = p.dent.max(p.depth - left + left * (1.0 - e * e));
                     }
                     let force = back.min(into);
                     if force > 0.0 {
@@ -2410,7 +2509,9 @@ impl Clumps {
                     paces
                 };
                 let mut paces = given(&group);
-                let lossless = |(t, p): (&Touch, &Press)| p.gives == 1.0 && t.friction == 0.0;
+                let lossless = |(t, p): (&Touch, &Press)| {
+                    p.gives == 1.0 && t.friction == 0.0 && !p.law.dented(p.deepest)
+                };
                 if group
                     .iter()
                     .zip(&presses)
