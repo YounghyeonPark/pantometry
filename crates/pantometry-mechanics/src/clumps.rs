@@ -99,6 +99,9 @@
 //!   than a landing when the contact step is out, or that sinks, turns a body or takes two round
 //!   each other too far for that, is refused. The more bodies pass a hit on, the longer it lasts, so
 //!   a heap needs stiffer contacts than a ball does.
+//! - How fast a body, or anything in a hit with it, was going before the fastest of its hits is kept,
+//!   and from then on it hits nothing slower than a `1e-13` of that: it is taken as touching, since as
+//!   much can be left of a stop by rounding. That is the speed it has, and not the one it closes at.
 //! - Where friction jams a heap, one hit in fifty in several places does not settle as one, and is
 //!   taken a place at a time.
 //! - Two bodies that meet a third at one instant are taken one after the other, and which is first
@@ -129,6 +132,9 @@ use crate::{conserved, HEAT};
 
 /// How many ulps of its own size a sum of a few terms can be out by.
 const ROUNDING: f64 = 16.0 * f64::EPSILON;
+
+/// The part of a speed that is only the rounding of it, and no motion.
+const NOISE: f64 = 1e-13;
 
 /// The largest position, velocity or acceleration taken, in SI units.
 const LARGEST: f64 = 1e70;
@@ -427,6 +433,11 @@ impl Clump {
         (p.whirl.dot(self.spin_at(p)).max(0.0) * self.eases).sqrt()
     }
 
+    /// The most any of its surface could be moving at, m/s.
+    fn rim(&self, p: &Pace) -> f64 {
+        p.velocity.length() + self.fastest(p) * self.reach
+    }
+
     /// Free flight for `t` seconds.
     fn fly(&self, p: &Pace, gravity: DVec3, t: f64) -> Pace {
         let before = p.facing.conjugate() * p.whirl;
@@ -661,6 +672,10 @@ struct Motion {
     over: f64,
     /// Joules contacts have lent the bodies, never positive.
     unsettled: f64,
+    /// How fast each body may be going from rounding alone, m/s: that of the fastest it, or anything
+    /// in a hit with it, was going before one. One stopped dead at 1 m/s is left with some `1e-16`, which
+    /// beside its own speed is all there is and beside the 1 m/s is nothing.
+    doubt: Vec<f64>,
 }
 
 /// Bodies made of balls, under uniform gravity, touching each other and any number of flat walls.
@@ -739,6 +754,7 @@ impl Clumps {
                 held: Vec::new(),
                 over: 1.0,
                 unsettled: 0.0,
+                doubt: vec![0.0; clumps.len()],
             },
             saved: None,
             refusal: None,
@@ -1491,14 +1507,11 @@ impl Clumps {
     /// Up to `h` seconds: open the contacts that last, fly, close them. A hit on the way ends it
     /// there. Returns the time it took, which is nothing for a hit at once.
     fn stretch(&self, motion: &mut Motion, h: f64, heat: &mut f64) -> Result<f64, Violation> {
-        let speed = self
-            .bodies
-            .iter()
-            .zip(&motion.paces)
-            .map(|(c, p)| p.velocity.length() + c.fastest(p) * c.reach)
+        let speed = (self.bodies.iter().zip(&motion.paces))
+            .map(|(c, p)| c.rim(p))
             .fold(0.0, f64::max);
         // A speed that is only the rounding of the ones there are is no motion.
-        let noise = 1e-13 * speed;
+        let noise = NOISE * speed;
         let started = (motion.paces.clone(), motion.walls.clone());
         let again = |motion: &mut Motion| {
             motion.paces.copy_from_slice(&started.0);
@@ -1517,7 +1530,9 @@ impl Clumps {
             };
             let ahead: Vec<Pace> = self.flown(&motion.paces, t);
             let spot = self.spot(&ahead, hit);
-            let slow = self.slow(&ahead, hit, h) + noise;
+            // No hit, but not nothing either: left to itself it would go on through.
+            let least = motion.noise(hit, noise);
+            let slow = self.slow(&ahead, hit, h) + least;
             let (rate, _) = self.rate(&ahead, hit, &spot);
             let gentle = -rate.dot(spot.normal) <= slow;
             again(motion);
@@ -1528,7 +1543,7 @@ impl Clumps {
             if t <= SLIVER * h {
                 let spot = self.spot(&motion.paces, hit);
                 let (rate, _) = self.rate(&motion.paces, hit, &spot);
-                if -rate.dot(spot.normal) <= noise {
+                if -rate.dot(spot.normal) <= least {
                     // It is the opening that drives them together, so it is theirs to answer.
                     touches.push(self.touch(&motion.paces, hit, h));
                     continue;
@@ -2080,8 +2095,17 @@ impl Clumps {
     }
 
     /// Every place where body `i` could come to touch a body that is not `inside`, or a wall, in a
-    /// hit that has `energy` in it and lasts no longer than the contact step.
-    fn reached(&self, was: &[Pace], i: usize, inside: &[bool], energy: f64) -> Vec<Touch> {
+    /// hit that has `energy` in it and lasts no longer than the contact step. Where it began is one
+    /// of them, `hit`, however slow it is, and so is wherever else the same two touch: how far off those
+    /// are by rounding may be more than that.
+    fn reached(
+        &self,
+        was: &[Pace],
+        i: usize,
+        inside: &[bool],
+        energy: f64,
+        hit: Hit,
+    ) -> Vec<Touch> {
         // Two surfaces close no faster than with all of it in the one motion that closes them.
         let ease = |j: usize| {
             let c = &self.bodies[j];
@@ -2095,7 +2119,8 @@ impl Clumps {
             }
             let most = far(ease(i) + ease(j));
             let a = &self.bodies[i];
-            if (was[j].at - was[i].at).length() - a.reach - b.reach > most {
+            let own = matches!(hit, Hit::Pair((p, _), (q, _)) if (p, q) == (i, j));
+            if !own && (was[j].at - was[i].at).length() - a.reach - b.reach > most {
                 continue;
             }
             for k in 0..a.count() {
@@ -2113,12 +2138,20 @@ impl Clumps {
             hits.extend((0..self.bodies[i].count()).map(|k| (Hit::Wall((i, k), w), far(ease(i)))));
         }
         let mut found = Vec::new();
-        for (hit, most) in hits {
-            let mut t = self.touch(was, hit, self.step);
+        for (other, most) in hits {
+            let mut t = self.touch(was, other, self.step);
             if t.spot.gap > most {
-                continue;
+                let same = match (other, hit) {
+                    (Hit::Pair((a, _), (b, _)), Hit::Pair((c, _), (d, _))) => (a, b) == (c, d),
+                    (Hit::Wall((a, _), v), Hit::Wall((c, _), w)) => (a, v) == (c, w),
+                    _ => false,
+                };
+                if !same || t.spot.gap > 2.0 * t.spot.slack {
+                    continue;
+                }
+                t.spot.gap = 0.0;
             }
-            (t.came, _) = self.rate(was, hit, &t.spot);
+            (t.came, _) = self.rate(was, other, &t.spot);
             found.push(t);
         }
         self.ready(&mut was.to_vec(), &mut found);
@@ -2219,7 +2252,7 @@ impl Clumps {
         let (first, second) = Clumps::sides(hit);
         for i in first.into_iter().chain([second]) {
             inside[i] = true;
-            group.extend(self.reached(was, i, &inside, energy));
+            group.extend(self.reached(was, i, &inside, energy, hit));
         }
         let mut presses: Vec<Press> = Vec::with_capacity(group.len());
         for t in &mut group {
@@ -2321,7 +2354,7 @@ impl Clumps {
                     }
                     inside[i] = true;
                     moved[i] = (came[i].0 * time, came[i].1 * time);
-                    for t in self.reached(was, i, &inside, energy) {
+                    for t in self.reached(was, i, &inside, energy, hit) {
                         let gone = |j: usize| {
                             if inside[j] {
                                 moved[j]
@@ -2544,9 +2577,27 @@ impl Clumps {
         Err(self.refuse("a hit that goes on for ever, s so far", time))
     }
 
-    /// Resolve one hit where the bodies are, returning the heat of it. Wherever else the same two
-    /// touch is part of it.
+    /// Resolve one hit where the bodies are, returning the heat of it, and keep how far what it
+    /// leaves them with can be out.
     fn blow(&self, motion: &mut Motion, hit: Hit, h: f64, noise: f64) -> Result<f64, Violation> {
+        let was = motion.paces.clone();
+        let heat = self.strike(motion, hit, h, noise)?;
+        let changed = |i: &usize| {
+            let (a, b) = (&was[*i], &motion.paces[*i]);
+            a.velocity != b.velocity || a.whirl != b.whirl
+        };
+        let struck: Vec<usize> = (0..was.len()).filter(changed).collect();
+        let doubt = (struck.iter())
+            .map(|&i| f64::max(NOISE * self.bodies[i].rim(&was[i]), motion.doubt[i]))
+            .fold(0.0, f64::max);
+        for i in struck {
+            motion.doubt[i] = doubt;
+        }
+        Ok(heat)
+    }
+
+    /// What [`Clumps::blow`] does to the bodies. Wherever else the same two touch is part of it.
+    fn strike(&self, motion: &mut Motion, hit: Hit, h: f64, noise: f64) -> Result<f64, Violation> {
         let spot = self.spot(&motion.paces, hit);
         let (rate, _) = self.rate(&motion.paces, hit, &spot);
         let opening = rate.dot(spot.normal);
@@ -2605,6 +2656,15 @@ impl Clumps {
         }
         motion.hits += 1;
         Ok(self.lost(&was, &motion.paces))
+    }
+}
+
+impl Motion {
+    /// The closing speed at `hit` that is no more than rounding, where `noise` is for all of them.
+    fn noise(&self, hit: Hit, noise: f64) -> f64 {
+        let (first, second) = Clumps::sides(hit);
+        let other = first.map_or(0.0, |i| self.doubt[i]);
+        noise.max(self.doubt[second]).max(other)
     }
 }
 

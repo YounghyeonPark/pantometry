@@ -3904,3 +3904,225 @@ fn a_dent_is_what_rubs_and_what_each_foot_makes() {
         assert!(spin.length() < 1e-9, "{spin}");
     }
 }
+
+/// The ways a contact may push back, each on what it is given: not at all, as a spring, as a round one,
+/// and as one that is of something that dents.
+fn each_way(system: impl Fn(bool) -> Clumps) -> [(&'static str, Clumps); 4] {
+    [
+        ("rigid", system(false)),
+        (
+            "spring",
+            system(false).with_contact_stiffness(Stiffness::from_si(1e7)),
+        ),
+        (
+            "round",
+            system(false).with_contact_modulus(Pressure::from_si(110e9)),
+        ),
+        ("dents", system(true)),
+    ]
+}
+
+/// Nothing weighs anything and a hit gives nothing back, so what it leaves is rounding and no hit. It was
+/// taken for one, and a ball stopped by a wall hit it a hundred thousand times and was refused.
+#[test]
+fn what_a_stop_leaves_is_no_hit() {
+    let none = AccelerationVec::ZERO;
+    let of = yielding(MADE_OF[0], 1e9);
+    // At 0.7 m/s what stops a rigid one is rounded too, and at 1 it is not.
+    for (e, mu, v) in [
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, 0.7),
+        (0.0, 0.3, 1.0),
+        (0.0, 0.3, 0.7),
+        (0.005, 0.0, 1.0),
+    ] {
+        let surface = Surface::new(e, mu);
+        let make = |set: &[[f64; 4]], made: bool| {
+            let set: Vec<Clump> = balls(set)
+                .into_iter()
+                .map(|c| if made { c.with_elasticity(of) } else { c })
+                .collect();
+            let on = floor(surface);
+            let on = if made { on.with_elasticity(of) } else { on };
+            Clumps::new("stop", &set, none, surface, Time::ms(1.0)).with_wall(on)
+        };
+        let wall = each_way(|made| make(&[[0.0, 0.0101, 0.0, -v]], made));
+        // Two that come at each other as fast, far enough up to touch only to their rounding.
+        let apart = [[0.0, 0.5, 0.0, -0.5 * v], [0.0, 0.48, 0.0, 0.5 * v]];
+        let pair = each_way(|made| make(&apart, made));
+        for (way, mut land) in wall.into_iter().chain(pair) {
+            // A rigid one parts at the restitution however small that is, and the others at none.
+            let back = if way == "rigid" { e } else { 0.0 };
+            run(&mut land, 30e-3, 30);
+            assert_eq!(land.hits(), 1, "{way}, {e}, {mu}, {v}, {}", land.count());
+            for i in 0..land.count() {
+                let went = land.clump(i).velocity().to_si().length();
+                let want = back * v / land.count() as f64;
+                // Some tens of ulps, which is what a few hundred parts of a hit add up to.
+                assert!((went - want).abs() < 1e-14, "{way}: {went}");
+            }
+        }
+    }
+}
+
+/// A hit is one however slow it is. Two balls that touch to their rounding were further apart than they
+/// could go in a contact step, so the place they met at was left out of their hit and nothing came of it.
+#[test]
+fn a_hit_is_one_however_slow() {
+    let none = AccelerationVec::ZERO;
+    let of = yielding(MADE_OF[0], 1e9);
+    for v in [1e-15, 1e-12, 1e-9] {
+        for e in [1.0, 0.5, 0.0] {
+            let surface = Surface::new(e, 0.0);
+            // By themselves, and as the near ends of two that stand on end.
+            for long in [false, true] {
+                let ends = |z: f64, next: f64, v: f64, made: bool| {
+                    let mut set = vec![ball(0.03, 0.01, DVec3::Z * z)];
+                    if long {
+                        set.push(ball(0.03, 0.01, DVec3::Z * (z + next)));
+                    }
+                    let c = Clump::new(&set).with_velocity(VelocityVec::from_si(DVec3::Z * v));
+                    if made {
+                        c.with_elasticity(of)
+                    } else {
+                        c
+                    }
+                };
+                let every = each_way(|made| {
+                    let set = [ends(0.5, 0.02, -v, made), ends(0.48, -0.02, 0.0, made)];
+                    Clumps::new("slow", &set, none, surface, Time::ms(1.0))
+                });
+                for (way, mut land) in every {
+                    run(&mut land, 3e-3, 3);
+                    assert_eq!(land.hits(), 1, "{way}, {v}, {e}, {long}");
+                    let went = |i: usize| land.clump(i).velocity().to_si().z / v;
+                    let (upper, lower) = (-0.5 * (1.0 - e), -0.5 * (1.0 + e));
+                    // As the module has it: a thousandth where nothing is given back.
+                    let near = if e == 0.0 { 1e-3 } else { 1e-4 };
+                    assert!((went(0) - upper).abs() < near, "{way}, {v}: {}", went(0));
+                    assert!((went(1) - lower).abs() < near, "{way}, {v}: {}", went(1));
+                }
+            }
+        }
+    }
+}
+
+/// What a body may be going at by rounding is by the hardest hit it has been in, and by that of whatever
+/// struck it. What nothing has struck keeps none.
+#[test]
+fn what_a_hit_was_known_to_stays_with_both() {
+    let surface = Surface::new(0.5, 0.0);
+    let set = balls(&[
+        [0.0, 0.50, 0.0, -2.0],
+        [0.0, 0.47, 0.0, 0.0],
+        [1.0, 0.50, 0.0, 0.0],
+    ]);
+    let none = AccelerationVec::ZERO;
+    let mut land =
+        Clumps::new("three", &set, none, surface, Time::ms(1.0)).with_wall(floor(surface));
+    run(&mut land, 10e-3, 10);
+    assert_eq!(land.hits(), 1);
+    assert_eq!(land.now.doubt, [2e-13, 2e-13, 0.0]);
+    // The lower one goes on at 1.5 to the floor, and comes back from it at less.
+    run(&mut land, 0.35, 350);
+    assert!(land.hits() > 1);
+    assert_eq!(land.now.doubt, [2e-13, 2e-13, 0.0]);
+
+    // One that is known to no better than that leaves the next one it strikes so, though it is slower.
+    let set = balls(&[[0.0, 0.50, 0.0, -0.5], [0.0, 0.47, 0.0, 0.0]]);
+    let mut land = Clumps::new("two", &set, none, surface, Time::ms(1.0));
+    land.now.doubt[0] = 2e-13;
+    run(&mut land, 30e-3, 30);
+    assert_eq!(land.hits(), 1);
+    assert_eq!(land.now.doubt, [2e-13, 2e-13]);
+}
+
+/// And it is that for what comes back later too: one left some way off by a stop comes up to what it
+/// touches next at a speed that is rounding, and has landed there and not hit it. Either of the two may
+/// be the one it was left to, and one that was in no such hit does hit, as slowly as that.
+#[test]
+fn what_comes_up_by_rounding_has_landed() {
+    let surface = Surface::new(0.5, 0.0);
+    let none = AccelerationVec::ZERO;
+    // The slower goes less than the rounding of where it is in a step, and the other meets inside one.
+    let cases = [1e-14, 1e-10].into_iter().flat_map(|v| {
+        [
+            (v, [0.0, 0.0], 1),
+            (v, [100.0 * v, 0.0], 0),
+            (v, [0.0, 100.0 * v], 0),
+            (v, [0.5 * v, 0.0], 1),
+        ]
+    });
+    for (v, doubt, hits) in cases {
+        let off = 2.00037 * v;
+        let set = balls(&[[0.0, 0.03 + off, 0.0, -v], [0.0, 0.01, 0.0, 0.0]]);
+        let every = each_way(|made| {
+            let of = yielding(MADE_OF[0], 1e9);
+            let made = |c: Clump| if made { c.with_elasticity(of) } else { c };
+            let set: Vec<Clump> = set.iter().cloned().map(made).collect();
+            Clumps::new("late", &set, none, surface, Time::ms(1.0))
+        });
+        for (way, mut land) in every {
+            land.now.doubt = doubt.to_vec();
+            run(&mut land, 1.0, 1000);
+            assert_eq!(land.hits(), 0, "{way}: not there yet");
+            run(&mut land, 4.0, 4000);
+            assert_eq!(land.hits(), hits, "{way}, {v}, {doubt:?}");
+            let apart = (land.clump(0).position() - land.clump(1).position()).to_si();
+            // They go on together, and where each is rounds by half an ulp a step, `2^-59` m. One let
+            // through would be three seconds further in, at `v` or what is left of it.
+            let rounds = 5000.0 * 0.5f64.powi(59);
+            assert!(apart.z > 0.02 - rounds, "{way}, {v}: {apart}");
+        }
+    }
+}
+
+/// What lands flat lands on every foot, however slow: each is off the floor, or off what stands on it, by its
+/// own rounding, which is more than it goes in a step. With one of them alone in the hit it came up turning.
+#[test]
+fn what_lands_flat_and_slow_lands_on_every_foot() {
+    let none = AccelerationVec::ZERO;
+    let of = yielding(MADE_OF[0], 1e9);
+    let surface = Surface::new(0.5, 0.0);
+    let plate = |z: f64, v: f64, made: bool, feet: usize| {
+        let set: Vec<Sphere> = [(-0.1, -0.1), (0.1, -0.1), (-0.1, 0.1), (0.1, 0.1)][..feet]
+            .iter()
+            .map(|(x, y)| ball(0.025, 0.01, DVec3::new(*x, *y, z)))
+            .collect();
+        let c = Clump::new(&set).with_velocity(VelocityVec::from_si(DVec3::Z * v));
+        if made {
+            c.with_elasticity(of)
+        } else {
+            c
+        }
+    };
+    for v in [1e-15, 1e-9, 1e-3] {
+        for feet in [1, 4] {
+            let on_floor = each_way(|made| {
+                let on = plane(DVec3::Z, 0.48, surface);
+                let on = if made { on.with_elasticity(of) } else { on };
+                let set = [plate(0.49, -v, made, feet)];
+                Clumps::new("floor", &set, none, surface, Time::ms(1.0)).with_wall(on)
+            });
+            let on_other = each_way(|made| {
+                let set = [plate(0.5, -v, made, feet), plate(0.48, 0.0, made, feet)];
+                Clumps::new("other", &set, none, surface, Time::ms(1.0))
+            });
+            let every = on_floor.into_iter().map(|w| (w, 0.5));
+            for ((way, mut land), up) in every.chain(on_other.into_iter().map(|w| (w, -0.25))) {
+                let gap = land
+                    .spot(&land.now.paces, land.meetings(&land.now.paces, 1.0)[0])
+                    .gap;
+                assert!(gap > 0.0 && gap < 1e-16, "{gap:e}");
+                run(&mut land, 3e-3, 3);
+                let what = format!("{way}, {v}, {feet}, {}", land.count());
+                assert_eq!(land.hits(), 1, "{what}");
+                let c = land.clump(0);
+                let went = c.velocity().to_si().z / v;
+                assert!((went - up).abs() < 1e-4, "{what}: {went}");
+                // Its feet go by no more than the same ten-thousandth of that.
+                assert!(c.spin().length() * 0.1 < 1e-4 * v, "{what}: {}", c.spin());
+            }
+        }
+    }
+}

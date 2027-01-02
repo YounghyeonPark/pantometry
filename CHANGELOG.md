@@ -254,6 +254,17 @@ protects nothing.
 
 ### Fixed
 
+- **A ball stopped dead where nothing weighs anything hit the wall again a hundred thousand times,
+  and the step was refused.** Two things were wrong in `Clumps`, and with contacts that give they made
+  it endless. What a stop at 1 m/s leaves is some `1e-16` m/s of rounding, and it was held against the
+  speed there still was, which is the same `1e-16`, so it was a hit and left another. Each body keeps
+  how fast it, or what it was in a hit with, has been going, as `HardSpheres` has it, and a `1e-13` of
+  that is no motion. And two balls that touch only to their rounding, `1.7e-17` m apart, were further
+  off than they could go in a contact step at such a speed, so the place they met at was left out of
+  their own hit and nothing came of it, at any restitution; and of four feet that landed flat so slowly
+  only one was in it. `hits` no longer counts the rounding: a rigid ball stopped at 1 m/s by a wall
+  with friction had made twenty-one and makes one. Forty-eight heaps, with gravity and without, are the
+  same to the bit.
 - **A body's books left out what warming it put in.** `Block::stress_free_strain` changes the energy
   the body holds the moment it is called, and only what the solve after it let go of was counted. So
   `work_in` read −7.8 times what a held bar stores, warmed in one step, and −0.78 in ten, where its
